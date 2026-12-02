@@ -1,4 +1,4 @@
-﻿# cargo-deny policy for Forge (cargo-deny 0.22.x).
+# cargo-deny policy for Forge (cargo-deny 0.22.x).
 # Run: cargo deny check
 
 [graph]

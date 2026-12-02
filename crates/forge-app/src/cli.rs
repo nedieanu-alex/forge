@@ -4,6 +4,9 @@ use std::path::PathBuf;
 
 use clap::Parser;
 
+/// Frames rendered before a `--screenshot` is taken, unless `--exit-after-frames` says otherwise.
+pub const DEFAULT_SCREENSHOT_FRAMES: u32 = 30;
+
 /// Forge: run AI coding agents as a team, locally.
 #[derive(Debug, Parser)]
 #[command(name = "forge", version, about)]
@@ -17,7 +20,7 @@ pub struct Cli {
     pub screenshot: Option<PathBuf>,
 
     /// Frames to render before the screenshot is taken (default 30 with `--screenshot`).
-    #[arg(long, value_name = "N")]
+    #[arg(long, value_name = "N", requires = "screenshot")]
     pub exit_after_frames: Option<u32>,
 
     /// Log level: error, warn, info, debug or trace.
@@ -27,11 +30,9 @@ pub struct Cli {
 
 impl Cli {
     /// Frames to render before exit: the flag, else 30 when `--screenshot` is set, else none.
-    // Used by main.rs once slice C wires it in; tests cover it now.
-    #[allow(dead_code)]
     pub fn effective_exit_after_frames(&self) -> Option<u32> {
         self.exit_after_frames
-            .or_else(|| self.screenshot.as_ref().map(|_| 30))
+            .or_else(|| self.screenshot.as_ref().map(|_| DEFAULT_SCREENSHOT_FRAMES))
     }
 }
 
@@ -97,27 +98,52 @@ mod tests {
 
     #[test]
     fn exit_after_frames_zero_is_accepted() {
-        let cli = parse(["forge", "--exit-after-frames", "0"]).expect("parse");
+        let cli =
+            parse(["forge", "--screenshot", "o.png", "--exit-after-frames", "0"]).expect("parse");
         assert_eq!(cli.exit_after_frames, Some(0));
         assert_eq!(cli.effective_exit_after_frames(), Some(0));
     }
 
     #[test]
     fn exit_after_frames_huge_value_bounds() {
-        let max = parse(["forge", "--exit-after-frames", "4294967295"]).expect("u32::MAX");
+        let max = parse([
+            "forge",
+            "--screenshot",
+            "o.png",
+            "--exit-after-frames",
+            "4294967295",
+        ])
+        .expect("u32::MAX");
         assert_eq!(max.exit_after_frames, Some(u32::MAX));
-        let err = parse(["forge", "--exit-after-frames", "4294967296"]).expect_err("overflow");
+        let err = parse([
+            "forge",
+            "--screenshot",
+            "o.png",
+            "--exit-after-frames",
+            "4294967296",
+        ])
+        .expect_err("overflow");
         assert_eq!(err.kind(), ErrorKind::ValueValidation);
     }
 
     #[test]
     fn exit_after_frames_negative_or_garbage_is_rejected() {
         for bad in ["-1", "-5", "abc", "1.5", ""] {
-            let args = ["forge", "--exit-after-frames", bad];
+            let args = ["forge", "--screenshot", "o.png", "--exit-after-frames", bad];
             assert!(parse(args).is_err(), "{bad:?} must be rejected");
         }
-        let eq = parse(["forge", "--exit-after-frames=-1"]).expect_err("negative");
+        let eq =
+            parse(["forge", "--screenshot=o.png", "--exit-after-frames=-1"]).expect_err("negative");
         assert_eq!(eq.kind(), ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn exit_after_frames_requires_screenshot() {
+        let err = parse(["forge", "--exit-after-frames", "5"]).expect_err("needs --screenshot");
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+        let ok = parse(["forge", "--screenshot", "o.png", "--exit-after-frames", "5"])
+            .expect("with screenshot");
+        assert_eq!(ok.effective_exit_after_frames(), Some(5));
     }
 
     #[test]

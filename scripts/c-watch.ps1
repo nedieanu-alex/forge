@@ -4,19 +4,21 @@
 
 .DESCRIPTION
   c-watch.ps1 snapshot <label>   write <Root>\.tmp\c-watch\<label>.tsv
-  c-watch.ps1 diff <a> <b>       write <Root>\.tmp\c-watch\diff-<a>-<b>.txt ; exit 1 if any NEW/CHANGED row is unexplained
+  c-watch.ps1 diff <a> <b>       write <Root>\.tmp\c-watch\diff-<a>-<b>.txt ; exit 1 if any NEW/REMOVED/CHANGED row is unexplained
   c-watch.ps1 -Help              this text
 
   TSV columns: root, relative path, kind (d/f/v), size, LastWriteTimeUtc (ISO-8601).
   Registry rows (root "HKCU\Environment", kind v): size = value length, last column = fingerprint
-  "len=N first40..last40" (no hashing; values whose name looks secret get "len=N" only).
+  "len=N sha256=<hex>" for every value; never any value text (rule 10: secrets never leave the Vault).
+  Snapshots in an older format (value text, or "len=N" only) are compared by length only and the
+  diff says "fingerprint format changed".
   Lines starting with # are comments; the footer comment row counts skipped (access-denied) entries.
 
   Roots come from [Environment]::GetFolderPath of the real user profile, not from $env:TEMP.
   Noise file: scripts\c-watch-noise.txt   (pattern<TAB>reason<TAB>owner[<TAB>mode])
     mode: all (default)  explains NEW, REMOVED and CHANGED rows
-          changed-only   explains CHANGED rows only (a NEW row still fails)
-          present-only   never explains NEW/CHANGED; documents entries that already existed
+          changed-only   explains CHANGED rows only (a NEW or REMOVED row still fails)
+          present-only   never explains NEW/REMOVED/CHANGED; documents entries that already existed
   Patterns are -like globs on <root>\<relative path>, with %VAR% expanded at diff time
   (%LocalAppData%, %AppData%, %UserProfile%, %ProgramData%). Patterns starting with ~/ are macOS-only.
 #>
@@ -105,14 +107,11 @@ function Add-EnvRegistry($Rows, $State) {
             $v = $key.GetValue($n, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
             $s = if ($v -is [string[]]) { $v -join ';' } else { [string]$v }
             $len = $s.Length
-            if ($n -match '(?i)key|token|secret|passw|credential') {
-                $fp = "len=$len"
-            } else {
-                $s1 = $s -replace '[\t\r\n]', ' '
-                $first = $s1.Substring(0, [Math]::Min(40, $s1.Length))
-                $last = if ($s1.Length -gt 40) { $s1.Substring([Math]::Max(40, $s1.Length - 40)) } else { '' }
-                $fp = "len=$len $first..$last"
-            }
+            # Never store any value text: only the length and a SHA-256 of the value.
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            $hex = -join ($sha.ComputeHash($Utf8.GetBytes($s)) | ForEach-Object { $_.ToString('x2') })
+            $sha.Dispose()
+            $fp = "len=$len sha256=$hex"
             $Rows.Add((@('HKCU\Environment', $n, 'v', $len, $fp) -join "`t"))
         }
         $key.Close()
@@ -199,6 +198,11 @@ function Find-Noise($Noise, [string]$Full, [string]$Type) {
     return $null
 }
 
+# True for the current registry fingerprint format "len=N sha256=<64 hex>".
+function Test-RegFingerprint([string]$Text) {
+    return $Text -match '^len=\d+ sha256=[0-9a-f]{64}$'
+}
+
 function Invoke-Diff([string]$From, [string]$To) {
     Test-Label $From; Test-Label $To
     $roots = Get-Roots
@@ -208,6 +212,7 @@ function Invoke-Diff([string]$From, [string]$To) {
 
     $new = @(); $removed = @(); $changed = @(); $explained = @()
     $presentOnly = 0
+    $fpFormatChanged = $false
     foreach ($k in $b.Keys) {
         $r = $b[$k]
         $full = if ($r.Root.StartsWith('HKCU')) { $r.Root + '\' + $r.Rel } else { Join-Path $r.Root $r.Rel }
@@ -217,7 +222,13 @@ function Invoke-Diff([string]$From, [string]$To) {
             if ($e) { $explained += "NEW`t$line`t$($e.Reason) [$($e.Owner)]" } else { $new += $line }
         } else {
             $o = $a[$k]
-            if ($o.Size -ne $r.Size -or $o.Time -ne $r.Time -or $o.Kind -ne $r.Kind) {
+            $timeDiffers = $o.Time -ne $r.Time
+            if ($r.Root.StartsWith('HKCU') -and -not ((Test-RegFingerprint $o.Time) -and (Test-RegFingerprint $r.Time))) {
+                # An older snapshot format on either side: compare lengths only (the Size column).
+                $timeDiffers = $false
+                $fpFormatChanged = $true
+            }
+            if ($o.Size -ne $r.Size -or $timeDiffers -or $o.Kind -ne $r.Kind) {
                 $line = "$full`t$($r.Kind)`tsize $($o.Size) -> $($r.Size)`tmtime $($o.Time) -> $($r.Time)"
                 $e = Find-Noise $noise $full 'CHANGED'
                 if ($e) { $explained += "CHANGED`t$line`t$($e.Reason) [$($e.Owner)]" } else { $changed += $line }
@@ -248,12 +259,16 @@ function Invoke-Diff([string]$From, [string]$To) {
     $out.Add("== EXPLAINED (noise) ($($explained.Count)) ==");  $explained | Sort-Object | ForEach-Object { $out.Add($_) }
     $out.Add('')
     $out.Add("(present-only matches, unchanged in both snapshots: $presentOnly)")
+    if ($fpFormatChanged) {
+        $out.Add('note: fingerprint format changed (HKCU\Environment rows compared by length only)')
+    }
 
     [void][System.IO.Directory]::CreateDirectory($OutDir)
     $path = Join-Path $OutDir "diff-$From-$To.txt"
     [System.IO.File]::WriteAllLines($path, $out, $Utf8)
-    $bad = $new.Count + $changed.Count
-    Write-Host ("diff {0} -> {1}: NEW {2}, REMOVED {3}, CHANGED {4}, EXPLAINED {5} ({6}) -> {7}" -f $From, $To, $new.Count, $removed.Count, $changed.Count, $explained.Count, $(if ($bad -gt 0) { 'UNEXPLAINED NEW/CHANGED' } else { 'clean' }), $path)
+    $bad = $new.Count + $removed.Count + $changed.Count
+    Write-Host ("diff {0} -> {1}: NEW {2}, REMOVED {3}, CHANGED {4}, EXPLAINED {5} ({6}) -> {7}" -f $From, $To, $new.Count, $removed.Count, $changed.Count, $explained.Count, $(if ($bad -gt 0) { 'UNEXPLAINED NEW/REMOVED/CHANGED' } else { 'clean' }), $path)
+    if ($fpFormatChanged) { Write-Host 'note: fingerprint format changed (HKCU\Environment compared by length only)' }
     if ($bad -gt 0) { exit 1 } else { exit 0 }
 }
 

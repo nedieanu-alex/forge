@@ -31,6 +31,9 @@ fn data_dir_rejects_file_path() {
 
 #[test]
 fn relative_data_dir_becomes_absolute() {
+    // nextest runs each test in its own process, so changing the cwd is safe, and nothing can be
+    // left behind in the crate's source folder.
+    std::env::set_current_dir(env!("CARGO_TARGET_TMPDIR")).expect("set cwd");
     let cwd = std::env::current_dir().expect("cwd");
     let rel = PathBuf::from("forge-paths-relative-test");
     let data = DataDir::from_flag(&rel).expect("from_flag");

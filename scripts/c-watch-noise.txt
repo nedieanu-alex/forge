@@ -1,7 +1,7 @@
 # c-watch noise list. Format (TAB separated): pattern<TAB>reason<TAB>owner[<TAB>mode]
 #   pattern  -like glob on <root>\<relative path>; %VAR% expanded at diff time. ~/... patterns apply on macOS only.
-#   mode     all (default) = explains NEW/REMOVED/CHANGED; changed-only = explains CHANGED only (NEW still fails);
-#            present-only = never explains NEW/CHANGED, only documents that the entry pre-existed.
+#   mode     all (default) = explains NEW/REMOVED/CHANGED; changed-only = explains CHANGED only (NEW and REMOVED still fail);
+#            present-only = never explains NEW/REMOVED/CHANGED, only documents that the entry pre-existed.
 # Rule: never add a pattern that would hide .cargo / .rustup / G:\rust changes.
 # Every line below must be separated by real TABs.
 %UserProfile%\.claude*	Claude Code's own config, history and cache	claude-code

@@ -108,19 +108,12 @@ pub struct Theme {
     pub text: TextSizes,
 }
 
-/// Font family name for Inter Medium (500).
-pub const FONT_MEDIUM: &str = "Inter-Medium";
 /// Font family name for Inter SemiBold (600).
 pub const FONT_SEMIBOLD: &str = "Inter-SemiBold";
 
 /// Inter Regular (400) at `size` points.
 pub fn font_regular(size: f32) -> FontId {
     FontId::proportional(size)
-}
-
-/// Inter Medium (500) at `size` points.
-pub fn font_medium(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(FONT_MEDIUM.into()))
 }
 
 /// Inter SemiBold (600) at `size` points.
@@ -204,12 +197,8 @@ impl Theme {
     /// Install the embedded fonts (no egui default fonts are compiled in).
     pub fn install_fonts(ctx: &egui::Context) {
         let mut fonts = FontDefinitions::empty();
-        let faces: [(&str, &'static [u8]); 4] = [
+        let faces: [(&str, &'static [u8]); 3] = [
             ("Inter", include_bytes!("../assets/fonts/Inter-Regular.ttf")),
-            (
-                FONT_MEDIUM,
-                include_bytes!("../assets/fonts/Inter-Medium.ttf"),
-            ),
             (
                 FONT_SEMIBOLD,
                 include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
@@ -232,11 +221,10 @@ impl Theme {
             FontFamily::Monospace,
             vec!["JetBrainsMono".to_owned(), "Inter".to_owned()],
         );
-        for name in [FONT_MEDIUM, FONT_SEMIBOLD] {
-            fonts
-                .families
-                .insert(FontFamily::Name(name.into()), vec![name.to_owned()]);
-        }
+        fonts.families.insert(
+            FontFamily::Name(FONT_SEMIBOLD.into()),
+            vec![FONT_SEMIBOLD.to_owned()],
+        );
         ctx.set_fonts(fonts);
     }
 
