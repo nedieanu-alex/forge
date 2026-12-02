@@ -14,7 +14,7 @@ Read these first, in this order, before any work: `docs/PRODUCT.md`, `docs/ARCHI
 6. **Small edits.** Change files with targeted edits, never by rewriting whole files or via scripts that regenerate them. Never re-type a file from memory.
 7. **Done means proven.** A task is done only when `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo nextest run --workspace` pass, and the milestone's acceptance criteria in `docs/ROADMAP.md` are checked off with evidence (test names, command output, or a screenshot for UI).
 8. **Every bug fix adds a test** that failed before the fix.
-9. **Windows and macOS both.** No platform-specific code without a `#[cfg]` twin or a documented reason. CI runs on `windows-latest` and `macos-latest`.
+9. **Windows and macOS both.** No platform-specific code without a `#[cfg]` twin or a documented reason. The CI workflow (`windows-latest` + `macos-latest`) is manual-only for now (D26); run it when macOS proof is needed.
 10. **Secrets never leave the Vault.** No secret in logs, prompts, URLs, test fixtures or commits.
 
 ## How we work

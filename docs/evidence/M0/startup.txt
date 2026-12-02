@@ -1,0 +1,22 @@
+# M0 startup and memory (2026-12-02, dev PC: Windows 11, NVIDIA dGPU + AMD iGPU, release build)
+
+Source: the perf-bench subagent's measurements during M0, and the `startup_ms` lines Forge logs.
+Numbers are approximate (a few runs each), not a benchmark.
+
+Process start to first ui pass: ~490 ms (budget in ARCHITECTURE: < 400 ms).
+  wgpu Instance creation                     ~14 ms
+  enumerate_adapters (DX12 device per GPU)  ~315 ms
+    NVIDIA                                  ~172 ms
+    AMD iGPU                                ~152 ms
+    WARP (software)                           ~5 ms
+  request_device                             ~67 ms
+  window + surface                           ~95 ms
+  Forge's own code (shell, fonts, theme)    ~2-3 ms
+
+Tried, no gain: wgpu config knobs, pre-warming the adapter on another thread, and
+WgpuSetup::Existing (both made it slower).
+
+Working set when idle: ~215-220 MB, mostly GPU driver memory (budget: 150 MB).
+Idle CPU: 0 ms over 3 s (docs/evidence/M0/local-first.md).
+
+Decision: accepted for M0, revisit in a performance pass (docs/DECISIONS.md D24).

@@ -8,6 +8,7 @@ Snapshots by `scripts/c-watch.ps1` (top level of %LocalAppData%, %AppData%, %Use
 | S1 → S2, rustup-init, Rust 1.100.1, nextest, cargo-deny, fonts | `c-watch-S1-S2-installs.txt` | clean; HKCU\Environment\Path identical, so `--no-modify-path` held |
 | S3pre → S3, Forge app runs only | `c-watch-S3pre-S3-app-runs.txt` | **clean: NEW 0, REMOVED 0, CHANGED 0** |
 | S2 → S3, ~1 h of builds and agents | `c-watch-S2-S3-build-period.txt` | not clean; every row attributed below |
+| S3 → S4, final checks (fmt, clippy, nextest, deny) | `c-watch-S3-S4-final-checks.txt` | clean apart from `%UserProfile%\.codex` (Codex app) |
 
 ## App runs (S3pre → S3)
 - **Screenshot mode, debug:** exit 0, 1.75 s wall.

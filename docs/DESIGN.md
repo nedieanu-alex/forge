@@ -28,8 +28,15 @@ Source of truth for the look is `design/canvases/`. These tokens are what those 
 
 The UI itself is near-monochrome; colour is reserved for state and the brand.
 
+Extra tokens defined in `theme.rs` (M0), beyond the table above. They are a list, not a table, because `tests/ui.rs` reads every table row:
+- `seg_bg` `#121213`: segmented-control background (approximate: one-off canvas value).
+- `text_strong` `#FFFFFF`: active segment, hovered menu rows.
+- `hover_strong` `#1C1C1E`: hover fill of buttons and menu rows (one-off canvas value).
+- `text_disabled` `#6B6B72`: controls not built yet (not in the canvas; chosen for M0).
+- `shadow` black at 50% alpha: popup drop shadow.
+
 ## Type
-- UI: **Inter**, 13 px base (12–12.5 for dense lists, 11–11.5 for meta, 14 for session titles, 18 for page titles), weights 400/500/600.
+- UI: **Inter**, 13 px base (12–12.5 for dense lists, 11–11.5 for meta, 14 for session titles, 18 for page titles), weights 400/500/600. M0 embeds 400 and 600 only; 500 comes when a screen uses it.
 - Code/terminal: **JetBrains Mono** 12.5–13 px, ligatures on.
 - Wordmark: **Geist 600**, letter-spacing −4.5%.
 - Ship fonts embedded (OFL), no network fetch.

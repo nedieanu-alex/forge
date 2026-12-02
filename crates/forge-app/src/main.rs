@@ -49,8 +49,8 @@ struct ForgeApp {
 impl eframe::App for ForgeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if self.frames == 0 {
-            // Dark native title bar (winit window theme). The window starts hidden and is shown
-            // after the first painted frame, and the system theme is already dark here.
+            // Dark native title bar (winit window theme), set on the first frame. The window is
+            // already visible at this point, so the OS bar may show light for one frame.
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
             tracing::info!(

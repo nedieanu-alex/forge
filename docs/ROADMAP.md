@@ -1,12 +1,12 @@
 # Forge — roadmap
 
-Estimates are in **5-hour Claude Code sessions** (the user's unit). Each milestone ends with its acceptance criteria checked off, CI green on Windows and macOS, and a short note in `docs/CHANGELOG.md`. Do one milestone at a time; ask the user to try it before starting the next one.
+Estimates are in **5-hour Claude Code sessions** (the user's unit). Each milestone ends with its acceptance criteria checked off, local checks green (fmt, clippy, nextest, deny; CI is manual-only for now, D26), and a short note in `docs/CHANGELOG.md`. Do one milestone at a time; ask the user to try it before starting the next one.
 
 Status: ☐ not started · ◐ in progress · ☑ done
 
 | # | Milestone | Sessions | Status |
 |---|---|---|---|
-| M0 | Bootstrap | 1 | ☐ |
+| M0 | Bootstrap | 1 | ☑ |
 | M1 | Paths, storage, daemon | 2 | ☐ |
 | M2 | Engines | 2 | ☐ |
 | M3 | Agentic mode UI | 3 | ☐ |
@@ -37,6 +37,18 @@ Dogfooding: from M4 on, use Forge to build Forge where it helps.
 - `forge-app` opens an egui window with the title bar (logo from `design/logo/`, app switch, placeholder project menu) and the **Forge Dark** theme tokens from `docs/DESIGN.md`. Window icon = `design/logo/forge.ico` / PNGs.
 - `tracing` to a rolling file in a data folder passed by flag (no AppData).
 **Accept:** `cargo run -p forge-app` shows the window with logo on both OSes in CI artefacts; CI green; nothing created outside `G:\Forge` (checked with a before/after listing of `%LocalAppData%`, `%AppData%`, `%UserProfile%`).
+
+**Evidence (done 2026-12-02 on Windows; the CI and macOS parts are deferred by D26):**
+- Criterion 1 (toolchain): `docs/evidence/M0/toolchain.txt`; PATH unchanged in `docs/evidence/M0/c-watch-S1-S2-installs.txt`. Nothing missing.
+- Criterion 2 (workspace): `rust-toolchain.toml`, root `Cargo.toml`, 18 crates under `crates/`. Crate list: `docs/evidence/M0/workspace.txt`.
+- Criterion 3 (checks): `deny.toml`. Output of fmt, clippy, nextest (69/69) and deny, all exit 0: `docs/evidence/M0/checks.txt`.
+- Criterion 4 (CI): `.github/workflows/ci.yml` exists for both OSes; manual-only (D26), not run.
+- Criterion 5 (window): tests `forge_dark_matches_design_md`, `no_hardcoded_colours_outside_theme`, `title_bar_is_40px_with_three_apps`, `logo_svg_loads` (`crates/forge-ui/tests/ui.rs`), `window_icon_png_decodes` (`crates/forge-app/src/main.rs`); screenshots `docs/screens/m0-windows.png`, `docs/screens/m0-windows-release.png`.
+- Criterion 6 (logging): `file_log_lands_in_data_dir_logs`, `no_data_dir_means_no_files` (`crates/forge-app/src/logging.rs`); static checks in `docs/evidence/M0/local-first.md`.
+- A1 (window on both OSes): Windows shown in `docs/screens/m0-windows*.png`; macOS deferred (D26).
+- A2 (CI green): deferred (D26). Local checks are green instead: `docs/evidence/M0/checks.txt`.
+- A3 (nothing outside `G:\Forge`): `docs/evidence/M0/c-watch-S1-S2-installs.txt` and `c-watch-S3pre-S3-app-runs.txt` are clean; `c-watch-S2-S3-build-period.txt` has 2 NEW entries, attributed in `local-first.md`. Final S3 → S4 diff (`c-watch-S3-S4-final-checks.txt`): 0 NEW, 0 REMOVED; the 1 CHANGED row is `%UserProfile%\.codex`, another app.
+- Startup and memory are over budget on the dev PC (D24): `docs/evidence/M0/startup.txt`.
 
 ### M1 — Paths, storage, daemon
 - `forge-paths`: data folder (asked on first run, stored in a tiny pointer file next to the exe), project `.forge/` layout, `ProcessFence`, `InstallMap`, C:/home watch.

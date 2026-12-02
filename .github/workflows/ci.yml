@@ -1,9 +1,9 @@
 name: CI
 
+# Manual only, by user decision (docs/DECISIONS.md D26): no CI runs on push or pull request for
+# now. Start it from the Actions tab or with `gh workflow run CI` when it is wanted again.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

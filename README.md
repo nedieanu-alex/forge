@@ -4,10 +4,9 @@
 
 A local-first desktop app, in Rust, that runs a team of AI coding agents on your own PC — with an IDE, a real agent browser, live artifacts, an SEO workspace and automations. Windows and macOS.
 
-**Status:** design phase complete; build starts at milestone M0.
+**Status:** M0 (Bootstrap) done on Windows; CI is manual-only for now (D26). Next: M1.
 
 ## Start here
-- **First:** rename `_claude` to `.claude` (see `START_PROMPT.md` step 0).
 - `START_PROMPT.md` — paste into Claude Code to begin.
 - `CLAUDE.md` — the rules every session and subagent follows.
 - `docs/PRODUCT.md` — what Forge does, screen by screen.

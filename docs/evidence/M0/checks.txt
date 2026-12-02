@@ -1,0 +1,100 @@
+# M0 local checks, 2026-12-02T21:18Z, Windows 11, commit 2ad631b + working tree
+
+$ cargo fmt --all --check
+exit=0
+
+$ cargo clippy --workspace --all-targets -- -D warnings
+    Checking forge-vault v0.1.0 (G:\Forge\crates\forge-vault)
+    Checking forge-app v0.1.0 (G:\Forge\crates\forge-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.81s
+exit=0
+
+$ cargo nextest run --workspace
+   Compiling forge-paths v0.1.0 (G:\Forge\crates\forge-paths)
+   Compiling forge-ui v0.1.0 (G:\Forge\crates\forge-ui)
+   Compiling forge-app v0.1.0 (G:\Forge\crates\forge-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.59s
+────────────
+ Nextest run ID d0f22a9b-6f50-45f8-be74-e1f2e6dd31ca with nextest profile: default
+    Starting 69 tests across 23 binaries
+        PASS [   0.009s] ( 1/69) forge-app::bin/forge cli::tests::cli_parses_all_flags
+        PASS [   0.016s] ( 2/69) forge-app::bin/forge cli::tests::cli_rejects_bad_log_level
+        PASS [   0.020s] ( 3/69) forge-app::bin/forge logging::tests::file_log_lands_in_data_dir_logs
+        PASS [   0.021s] ( 4/69) forge-app::bin/forge cli::tests::unknown_flag_is_a_clap_error
+        PASS [   0.025s] ( 5/69) forge-app::bin/forge cli::tests::cli_screenshot_defaults_exit_after_frames_to_30
+        PASS [   0.028s] ( 6/69) forge-app::bin/forge cli::tests::data_dir_with_spaces_is_one_value
+        PASS [   0.032s] ( 7/69) forge-app::bin/forge cli::tests::exit_after_frames_negative_or_garbage_is_rejected
+        PASS [   0.036s] ( 8/69) forge-app::bin/forge cli::tests::exit_after_frames_huge_value_bounds
+        PASS [   0.040s] ( 9/69) forge-app::bin/forge logging::tests::init_with_unusable_logs_dir_is_an_error_not_a_panic
+        PASS [   0.043s] (10/69) forge-app::bin/forge cli::tests::data_dir_without_value_is_an_error
+        PASS [   0.047s] (11/69) forge-app::bin/forge cli::tests::log_level_is_case_insensitive_and_all_five_levels_work
+        PASS [   0.055s] (12/69) forge-app::bin/forge cli::tests::exit_after_frames_zero_is_accepted
+        PASS [   0.057s] (13/69) forge-app::gui_subsystem built_forge_exe_is_a_gui_subsystem_program
+        PASS [   0.061s] (14/69) forge-app::bin/forge logging::tests::file_layer_on_invalid_dir_returns_error
+        PASS [   0.064s] (15/69) forge-app::gui_subsystem pe_reader_tells_console_from_gui
+        PASS [   0.067s] (16/69) forge-app::bin/forge cli::tests::exit_after_frames_requires_screenshot
+        PASS [   0.065s] (17/69) forge-app::bin/forge logging::tests::log_file_name_is_forge_date_log
+        PASS [   0.062s] (18/69) forge-app::bin/forge logging::tests::logging_writes_nothing_outside_the_data_dir
+        PASS [   0.062s] (19/69) forge-app::bin/forge logging::tests::no_data_dir_means_no_files
+        PASS [   0.067s] (20/69) forge-app::bin/forge logging::tests::log_lines_have_no_ansi_escapes
+        PASS [   0.062s] (21/69) forge-app::bin/forge screenshot::tests::a_late_image_does_not_hide_a_timeout
+        PASS [   0.063s] (22/69) forge-app::bin/forge screenshot::tests::delivered_image_is_saved_and_marks_done
+        PASS [   0.062s] (23/69) forge-app::bin/forge screenshot::tests::dropped_sender_marks_failed
+        PASS [   0.062s] (24/69) forge-app::bin/forge screenshot::tests::frames_are_counted_and_request_waits_for_n
+        PASS [   0.062s] (25/69) forge-app::bin/forge screenshot::tests::on_frame_gives_the_watchdog_its_window
+        PASS [   0.067s] (26/69) forge-app::bin/forge screenshot::tests::save_png_creates_nested_missing_folders
+        PASS [   0.064s] (27/69) forge-app::bin/forge screenshot::tests::save_png_overwrites_an_existing_file
+        PASS [   0.059s] (28/69) forge-app::bin/forge screenshot::tests::save_png_to_impossible_path_is_an_error_not_a_panic
+        PASS [   0.061s] (29/69) forge-app::bin/forge screenshot::tests::save_png_to_relative_bare_file_name_has_no_parent_to_create
+        PASS [   0.061s] (30/69) forge-app::bin/forge screenshot::tests::unwritable_target_marks_failed
+        PASS [   0.061s] (31/69) forge-app::bin/forge screenshot::tests::watchdog_stands_down_when_the_screenshot_finished
+        PASS [   0.057s] (32/69) forge-app::bin/forge screenshot::tests::zero_frames_requests_on_the_first_frame
+        PASS [   0.061s] (33/69) forge-app::bin/forge tests::invalid_overrides_fall_back_to_the_default_without_panicking
+        PASS [   0.060s] (34/69) forge-app::bin/forge tests::main_rs_declares_windows_gui_subsystem
+        PASS [   0.061s] (35/69) forge-app::bin/forge tests::no_override_means_dx12_on_windows
+        PASS [   0.061s] (36/69) forge-app::bin/forge tests::valid_overrides_are_used
+        PASS [   0.061s] (37/69) forge-app::bin/forge tests::window_icon_png_decodes
+        PASS [   0.081s] (38/69) forge-app::bin/forge tests::exit_code_is_two_only_for_failed_or_timed_out_screenshots
+        PASS [   0.057s] (39/69) forge-paths::data_dir data_dir_creates_missing_folder
+        PASS [   0.061s] (40/69) forge-paths::data_dir data_dir_rejects_file_path
+        PASS [   0.061s] (41/69) forge-paths::data_dir logs_dir_is_inside_root
+        PASS [   0.062s] (42/69) forge-paths::data_dir relative_data_dir_becomes_absolute
+        PASS [   0.110s] (43/69) forge-app::bin/forge screenshot::tests::watchdog_timeout_sets_flag_and_requests_close_without_exiting
+        PASS [   0.062s] (44/69) forge-paths::edge_cases from_flag_is_idempotent
+        PASS [   0.059s] (45/69) forge-paths::edge_cases logs_dir_is_idempotent
+        PASS [   0.052s] (46/69) forge-paths::edge_cases logs_path_that_is_a_file_gives_not_a_directory
+        PASS [   0.048s] (47/69) forge-paths::edge_cases logs_path_that_is_a_file_is_an_error
+        PASS [   0.047s] (48/69) forge-paths::edge_cases parent_that_is_a_file_gives_error_not_panic
+        PASS [   0.047s] (49/69) forge-paths::edge_cases trailing_separator_is_the_same_folder
+        PASS [   0.047s] (50/69) forge-paths::edge_cases unicode_and_spaces_in_path
+        PASS [   0.045s] (51/69) forge-ui project_menu::tests::active_row_hint_is_text_muted_not_text_2
+        PASS [   0.049s] (52/69) forge-ui project_menu::tests::other_states_keep_their_colours
+        PASS [   0.048s] (53/69) forge-ui::behaviour app_kind_labels_and_order
+        PASS [   0.056s] (54/69) forge-ui::behaviour app_switch_keeps_its_state_across_frames
+        PASS [   0.053s] (55/69) forge-ui::behaviour body_shows_the_empty_state_for_each_app
+        PASS [   0.052s] (56/69) forge-ui::behaviour clicks_below_the_title_bar_do_not_switch_the_app
+        PASS [   0.057s] (57/69) forge-ui::behaviour disabled_menu_items_do_not_close_the_menu_or_change_anything
+        PASS [   0.057s] (58/69) forge-ui::behaviour escape_with_menu_closed_does_nothing
+        PASS [   0.060s] (59/69) forge-ui::behaviour escape_closes_menu_and_menu_can_reopen
+        PASS [   0.052s] (60/69) forge-ui::ui forge_dark_matches_design_md
+        PASS [   0.053s] (61/69) forge-ui::ui logo_svg_loads
+        PASS [   0.054s] (62/69) forge-ui::ui no_hardcoded_colours_outside_theme
+        PASS [   0.066s] (63/69) forge-ui::behaviour title_bar_is_40_points_at_every_scale_factor
+        PASS [   0.051s] (64/69) forge-ui::ui project_menu_items_are_disabled_except_no_project
+        PASS [   0.053s] (65/69) forge-ui::ui ui_copy_has_no_glyphs_missing_from_inter
+        PASS [   0.058s] (66/69) forge-ui::ui title_bar_is_40px_with_three_apps
+        PASS [   0.063s] (67/69) forge-ui::ui project_menu_opens_on_click_and_closes_on_escape_and_outside_click
+        PASS [   0.375s] (68/69) forge-app::bin/forge screenshot::tests::watchdog_without_a_window_goes_straight_to_the_fallback_exit
+        PASS [   0.433s] (69/69) forge-app::bin/forge screenshot::tests::watchdog_hard_exits_when_the_window_does_not_close
+────────────
+     Summary [   0.497s] 69 tests run: 69 passed, 0 skipped
+exit=0
+
+$ cargo deny check
+          └── tracing-subscriber v0.3.23
+              ├── forge-app v0.1.0 (*)
+              └── tracing-appender v0.2.5
+                  └── forge-app v0.1.0 (*)
+
+advisories ok, bans ok, licenses ok, sources ok
+exit=0

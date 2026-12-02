@@ -1,0 +1,28 @@
+# M0 workspace (cargo metadata --no-deps --offline), 2026-12-02
+rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+
+"name":"forge-app","version":"0.1.0"
+"name":"forge-auto","version":"0.1.0"
+"name":"forge-browser","version":"0.1.0"
+"name":"forge-canvas","version":"0.1.0"
+"name":"forge-core","version":"0.1.0"
+"name":"forge-daemon","version":"0.1.0"
+"name":"forge-engines","version":"0.1.0"
+"name":"forge-evidence","version":"0.1.0"
+"name":"forge-git","version":"0.1.0"
+"name":"forge-hydra","version":"0.1.0"
+"name":"forge-index","version":"0.1.0"
+"name":"forge-mcp","version":"0.1.0"
+"name":"forge-paths","version":"0.1.0"
+"name":"forge-remote","version":"0.1.0"
+"name":"forge-seo","version":"0.1.0"
+"name":"forge-store","version":"0.1.0"
+"name":"forge-ui","version":"0.1.0"
+"name":"forge-vault","version":"0.1.0"
+
+rust-toolchain.toml:
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
