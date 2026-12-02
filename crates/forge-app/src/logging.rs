@@ -20,13 +20,13 @@ pub struct LogGuard {
 /// Build the daily rolling file layer (`forge*.log`, 14 files kept) writing into `dir`.
 ///
 /// The returned guard flushes the background writer when dropped.
-pub fn file_layer<S>(dir: &Path) -> anyhow::Result<(impl Layer<S>, WorkerGuard)>
+pub fn file_layer<S>(dir: &Path, prefix: &str) -> anyhow::Result<(impl Layer<S>, WorkerGuard)>
 where
     S: tracing::Subscriber + for<'a> LookupSpan<'a>,
 {
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
-        .filename_prefix("forge")
+        .filename_prefix(prefix)
         .filename_suffix("log")
         .max_log_files(14)
         .build(dir)
@@ -41,11 +41,11 @@ where
 /// Install the global tracing subscriber.
 ///
 /// Returns an error (never panics) if a global subscriber is already installed.
-pub fn init(data: Option<&DataDir>, level: LevelFilter) -> anyhow::Result<LogGuard> {
+pub fn init(data: Option<&DataDir>, level: LevelFilter, prefix: &str) -> anyhow::Result<LogGuard> {
     let (file_layer, guard) = match data {
         Some(dir) => {
             let logs = dir.logs_dir().context("cannot create the logs folder")?;
-            let (layer, guard) = file_layer(&logs)?;
+            let (layer, guard) = file_layer(&logs, prefix)?;
             (Some(layer), Some(guard))
         }
         None => (None, None),
@@ -57,7 +57,7 @@ pub fn init(data: Option<&DataDir>, level: LevelFilter) -> anyhow::Result<LogGua
         .try_init()
         .context("cannot install the log subscriber")?;
     if data.is_none() {
-        tracing::info!("no --data-dir: file logging off");
+        tracing::debug!("no data folder: file logging off");
     }
     Ok(LogGuard { _file: guard })
 }
@@ -94,7 +94,7 @@ mod tests {
         let root = scratch("file_log");
         let data = DataDir::from_flag(&root).expect("data dir");
         let logs = data.logs_dir().expect("logs dir");
-        let (layer, guard) = file_layer(&logs).expect("file layer");
+        let (layer, guard) = file_layer(&logs, "forge").expect("file layer");
         let subscriber = tracing_subscriber::registry().with(layer);
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!("hello-from-forge-test");
@@ -119,7 +119,7 @@ mod tests {
         std::fs::write(&file, b"x").expect("write file");
         // A folder "under" a file can never be created.
         let bad = file.join("logs");
-        let result = file_layer::<tracing_subscriber::Registry>(&bad);
+        let result = file_layer::<tracing_subscriber::Registry>(&bad, "forge");
         let err = result.err().expect("must be an error, not a panic");
         assert!(
             format!("{err:#}").contains("cannot open the log file"),
@@ -131,7 +131,7 @@ mod tests {
     #[test]
     fn log_file_name_is_forge_date_log() {
         let root = scratch("file_name");
-        let (layer, guard) = file_layer(&root).expect("file layer");
+        let (layer, guard) = file_layer(&root, "forge").expect("file layer");
         let subscriber = tracing_subscriber::registry().with(layer);
         tracing::subscriber::with_default(subscriber, || tracing::info!("name-check"));
         drop(guard);
@@ -157,6 +157,23 @@ mod tests {
     }
 
     #[test]
+    fn daemon_prefix_names_the_log_file() {
+        let root = scratch("daemon_prefix");
+        let (layer, guard) = file_layer(&root, "daemon").expect("file layer");
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || tracing::info!("from-daemon"));
+        drop(guard);
+        let name = entries(&root)
+            .pop()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .expect("log file");
+        assert!(
+            name.starts_with("daemon.") && name.ends_with(".log"),
+            "{name}"
+        );
+    }
+
+    #[test]
     fn logging_writes_nothing_outside_the_data_dir() {
         let parent = scratch("outside");
         let root = parent.join("data");
@@ -164,7 +181,7 @@ mod tests {
         assert!(before.is_empty());
         let data = DataDir::from_flag(&root).expect("data dir");
         let logs = data.logs_dir().expect("logs dir");
-        let (layer, guard) = file_layer(&logs).expect("file layer");
+        let (layer, guard) = file_layer(&logs, "forge").expect("file layer");
         let subscriber = tracing_subscriber::registry().with(layer);
         tracing::subscriber::with_default(subscriber, || tracing::info!("inside-only"));
         drop(guard);
@@ -180,7 +197,7 @@ mod tests {
     #[test]
     fn log_lines_have_no_ansi_escapes() {
         let root = scratch("no_ansi");
-        let (layer, guard) = file_layer(&root).expect("file layer");
+        let (layer, guard) = file_layer(&root, "forge").expect("file layer");
         let subscriber = tracing_subscriber::registry().with(layer);
         tracing::subscriber::with_default(subscriber, || tracing::warn!("plain-text"));
         drop(guard);
@@ -197,7 +214,7 @@ mod tests {
         let root = scratch("init_bad");
         let data = DataDir::from_flag(&root).expect("data dir");
         std::fs::write(root.join("logs"), b"x").expect("logs as file");
-        assert!(init(Some(&data), LevelFilter::INFO).is_err());
+        assert!(init(Some(&data), LevelFilter::INFO, "forge").is_err());
     }
 
     #[test]
@@ -205,9 +222,9 @@ mod tests {
         let watched = scratch("no_files");
         let cwd = std::env::current_dir().expect("cwd");
         let before = entries(&cwd).len();
-        assert!(init(None, LevelFilter::INFO).is_ok());
+        assert!(init(None, LevelFilter::INFO, "forge").is_ok());
         // A second global init returns an error instead of panicking.
-        assert!(init(None, LevelFilter::INFO).is_err());
+        assert!(init(None, LevelFilter::INFO, "forge").is_err());
         assert!(entries(&watched).is_empty());
         assert_eq!(entries(&cwd).len(), before);
         assert!(!cwd.join("logs").exists());

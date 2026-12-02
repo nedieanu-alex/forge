@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 /// Frames rendered before a `--screenshot` is taken, unless `--exit-after-frames` says otherwise.
 pub const DEFAULT_SCREENSHOT_FRAMES: u32 = 30;
@@ -11,8 +11,8 @@ pub const DEFAULT_SCREENSHOT_FRAMES: u32 = 30;
 #[derive(Debug, Parser)]
 #[command(name = "forge", version, about)]
 pub struct Cli {
-    /// Forge data folder. Without it nothing is written to disk (logs go to stderr only).
-    #[arg(long, value_name = "PATH")]
+    /// Forge data folder. Without it the saved choice is used, or you are asked in the app.
+    #[arg(long, value_name = "PATH", global = true)]
     pub data_dir: Option<PathBuf>,
 
     /// Save a PNG of the first frames to this file, then exit.
@@ -24,8 +24,39 @@ pub struct Cli {
     pub exit_after_frames: Option<u32>,
 
     /// Log level: error, warn, info, debug or trace.
-    #[arg(long, value_name = "LEVEL", default_value = "info", value_parser = parse_log_level)]
+    #[arg(long, value_name = "LEVEL", default_value = "info", value_parser = parse_log_level, global = true)]
     pub log_level: String,
+
+    /// Without a subcommand the window opens.
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// Headless subcommands. None of them opens a window or asks a question.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Run the background daemon for the data folder (or stop it with `--stop`).
+    Daemon {
+        /// Ask the running daemon to exit now.
+        #[arg(long)]
+        stop: bool,
+    },
+    /// Check the data folder, the daemon connection and the database.
+    Doctor {
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Connect to the daemon and print one JSON line (diagnostic).
+    #[command(hide = true)]
+    Ping {
+        /// Start the daemon if it is not running.
+        #[arg(long)]
+        spawn: bool,
+        /// Publish one `ping` event with this text.
+        #[arg(long, value_name = "TEXT")]
+        publish: Option<String>,
+    },
 }
 
 impl Cli {
@@ -165,7 +196,26 @@ mod tests {
         let err = parse(["forge", "--bogus"]).expect_err("unknown flag");
         assert_eq!(err.kind(), ErrorKind::UnknownArgument);
         let err = parse(["forge", "positional"]).expect_err("no positionals");
-        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
+        assert_eq!(err.kind(), ErrorKind::InvalidSubcommand);
+    }
+
+    #[test]
+    fn subcommands_parse_and_globals_work_after_them() {
+        let cli = parse(["forge", "daemon", "--stop", "--data-dir", "d"]).expect("daemon");
+        assert!(matches!(cli.command, Some(Command::Daemon { stop: true })));
+        assert_eq!(cli.data_dir, Some(PathBuf::from("d")));
+        let cli = parse(["forge", "doctor", "--json", "--log-level", "warn"]).expect("doctor");
+        assert!(matches!(cli.command, Some(Command::Doctor { json: true })));
+        assert_eq!(cli.log_level, "warn");
+        let cli = parse(["forge", "ping", "--spawn", "--publish", "x"]).expect("ping");
+        match cli.command {
+            Some(Command::Ping { spawn, publish }) => {
+                assert!(spawn);
+                assert_eq!(publish.as_deref(), Some("x"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(parse(["forge"]).expect("plain").command.is_none());
     }
 
     #[test]

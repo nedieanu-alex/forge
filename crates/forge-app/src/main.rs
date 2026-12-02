@@ -2,11 +2,15 @@
 //!
 //! On Windows this is a GUI-subsystem program in every build profile, so no console window opens.
 //! Without a console there is no stderr: logging to it is then a silent no-op (std discards writes
-//! to a missing handle) and the file log under `--data-dir` carries the output. `--help` and CLI
-//! errors print nowhere on Windows for now; errors still exit with a non-zero code.
+//! to a missing handle) and the file log under the data folder carries the output. The headless
+//! subcommands (`doctor`, `ping`, `daemon --stop`), `--help` and CLI errors attach to the parent
+//! console first, so they print there; the window and the daemon never do.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod cli;
+mod daemon_link;
+mod data_folder;
+mod doctor;
 mod logging;
 mod screenshot;
 
@@ -20,7 +24,7 @@ use forge_paths::DataDir;
 use forge_ui::Shell;
 use tracing::level_filters::LevelFilter;
 
-use crate::cli::Cli;
+use crate::cli::{Cli, Command};
 use crate::screenshot::{ScreenshotDriver, ScreenshotStatus};
 
 /// The window icon, embedded from the design folder.
@@ -167,18 +171,47 @@ fn main() -> ExitCode {
 /// flushed) before the process exit code is returned.
 fn run() -> anyhow::Result<ExitCode> {
     let started = Instant::now();
-    let cli = Cli::parse();
-    let data = cli
-        .data_dir
-        .as_deref()
-        .map(DataDir::from_flag)
-        .transpose()
-        .context("invalid --data-dir")?;
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            // --help, --version and parse errors print; the GUI exe has no console of its own.
+            forge_paths::os::attach_parent_console_for_cli();
+            err.exit()
+        }
+    };
     let level: LevelFilter = cli
         .log_level
         .parse()
         .map_err(|_| anyhow::anyhow!("invalid --log-level {:?}", cli.log_level))?;
-    let _log = logging::init(data.as_ref(), level)?;
+    if let Some(command) = &cli.command {
+        return run_command(&cli, command, level);
+    }
+    // A screenshot run never asks questions and never starts the daemon: only `--data-dir`.
+    let screenshot_run = cli.screenshot.is_some();
+    let data = if screenshot_run {
+        cli.data_dir
+            .as_deref()
+            .map(DataDir::from_flag)
+            .transpose()
+            .context("invalid --data-dir")?
+    } else {
+        match data_folder::resolve_for_ui(cli.data_dir.as_deref())? {
+            Some(data) => Some(data),
+            None => return Ok(ExitCode::SUCCESS), // cancelled the picker: nothing written
+        }
+    };
+    let _log = logging::init(data.as_ref(), level, "forge")?;
+    // Connect to (or start) the daemon in the background; the first frame never waits for it.
+    let _link = match (&data, screenshot_run) {
+        (Some(data), false) => match std::env::current_exe() {
+            Ok(exe) => Some(daemon_link::start_link(data, exe)),
+            Err(err) => {
+                tracing::warn!("no daemon link: cannot find forge.exe: {err}");
+                None
+            }
+        },
+        _ => None,
+    };
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Forge")
@@ -238,6 +271,43 @@ fn run() -> anyhow::Result<ExitCode> {
         tracing::error!("exiting with code 2: the screenshot watchdog fired");
     }
     Ok(exit_code(status.as_ref()))
+}
+
+/// The data folder for a headless command: `--data-dir` or the saved pointer, never a question.
+fn headless_data(cli: &Cli) -> anyhow::Result<DataDir> {
+    let exe = forge_paths::resolve::exe_dir().context("cannot find the folder of forge.exe")?;
+    forge_paths::resolve::resolve_no_prompt(cli.data_dir.as_deref(), &exe)
+        .context("cannot resolve the data folder")?
+        .map(|found| found.dir)
+        .context("no data folder: pass --data-dir, or start Forge once to choose one")
+}
+
+/// `forge daemon|doctor|ping`: no window, no questions. Everything except the daemon itself
+/// prints to the parent console.
+fn run_command(cli: &Cli, command: &Command, level: LevelFilter) -> anyhow::Result<ExitCode> {
+    match command {
+        Command::Daemon { stop: false } => {
+            // The daemon never attaches to a console: closing a terminal must not kill it.
+            let data = headless_data(cli)?;
+            let _log = logging::init(Some(&data), level, "daemon")?;
+            daemon_link::run_daemon(&data)
+        }
+        Command::Daemon { stop: true } => {
+            forge_paths::os::attach_parent_console_for_cli();
+            let _log = logging::init(None, level, "forge")?;
+            daemon_link::stop_daemon(&headless_data(cli)?)
+        }
+        Command::Doctor { json } => {
+            forge_paths::os::attach_parent_console_for_cli();
+            let _log = logging::init(None, level, "forge")?;
+            doctor::run_doctor(cli.data_dir.as_deref(), *json)
+        }
+        Command::Ping { spawn, publish } => {
+            forge_paths::os::attach_parent_console_for_cli();
+            let _log = logging::init(None, level, "forge")?;
+            daemon_link::ping_main(&headless_data(cli)?, *spawn, publish.clone())
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,38 @@
+﻿$ forge doctor --data-dir <scratch>   (daemon not running)
+paths
+  data folder   G:\Forge\.tmp\m1-doctor (flag)
+  on C:         no
+  exe folder    G:\Forge\target\debug
+  pointer file  G:\Forge\target\debug\forge-data-dir.txt
+  database      G:\Forge\.tmp\m1-doctor\forge.db
+ipc
+  endpoint      \\.\pipe\forge-ae7575049330f5f4
+  daemon        not running
+store
+  file exists   no
+  schema        0 (supported 1)
+  journal mode  
+  quick check   no
+result: problems
+
+exit code: 1
+$ forge doctor --data-dir <scratch>   (daemon running)
+paths
+  data folder   G:\Forge\.tmp\m1-doctor (flag)
+  on C:         no
+  exe folder    G:\Forge\target\debug
+  pointer file  G:\Forge\target\debug\forge-data-dir.txt
+  database      G:\Forge\.tmp\m1-doctor\forge.db
+ipc
+  endpoint      \\.\pipe\forge-ae7575049330f5f4
+  daemon        running
+  daemon pid    37384
+  clients       1
+store
+  file exists   yes
+  schema        1 (supported 1)
+  journal mode  wal
+  quick check   yes
+result: ok
+
+exit code: 0
