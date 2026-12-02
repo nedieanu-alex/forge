@@ -46,7 +46,7 @@ Forge is a local-first Rust (egui/eframe) desktop app for Windows and macOS. It 
 - **Git:** everything is committed on `main`; the remote is `origin` (GitHub, private). Never push or tag unless the user asks.
 
 ## How the user wants you to work (important)
-- **Fast flow.** Build a lot, then test. Run only the affected crates' tests (`cargo nextest run -p <crate>`), not the full suite. Do one review pass per milestone (reviewer, or security-auditor where processes, IPC, files or the network are touched), one fix round, then done. No re-review loops. Don't wait for plan approval unless the plan installs something outside `G:\Forge` or has a real product question; ask those with AskUserQuestion, at most 3, each with a recommended option.
+- **Fast flow.** Build a lot, then test. Run only the affected crates' tests (`cargo nextest run -p <crate>`), not the full suite. At most one `reviewer` pass per milestone, one fix round, then done. No re-review loops. **No per-milestone security audit** (user, 2026-12-03): one full audit when the app is finished (see "What's left"). Real security bugs found along the way are still fixed, each with a test. Don't wait for plan approval unless the plan installs something outside `G:\Forge` or has a real product question; ask those with AskUserQuestion, at most 3, each with a recommended option.
 - **Never a cmd/console window**, including grandchildren: engines' subagents must not flash a cmd window (this happens in TreeBoss). Spawn only through `ProcessFence` / `forge_paths::os`. Never use DETACHED_PROCESS or CREATE_NEW_CONSOLE. `crates/forge-paths/tests/no_console.rs` enforces this.
 - **No window spam.** Never launch the real app window repeatedly on the user's PC. Tests are headless. Announce any real launch beforehand and keep it to a few.
 - **Environment:**
@@ -57,12 +57,32 @@ Forge is a local-first Rust (egui/eframe) desktop app for Windows and macOS. It 
 - **Worktrees:** `isolation: worktree` agents start from an OLD commit (origin/main). Every brief must say: "first `git merge --ff-only main` (or `git reset --hard main` if the branch has no commits of its own), check `git log -1`". Give each parallel agent its own `CARGO_TARGET_DIR` (`G:\Forge\target\wt-<slice>`). Agents can't commit in the main checkout; merge their branches yourself.
 - Give each subagent a short brief that stands on its own. Slices own disjoint files. Never let an agent review its own work. Every bug fix gets a test.
 
-## Next: M3 — Agentic mode UI (ROADMAP, `design/canvases/Main.dc.html`)
-- **Goal:** the first real screen: sessions sidebar, transcript, composer, driving real engine turns through the M2 `EngineBackend` via the daemon.
-- **Scope (ROADMAP M3):** sessions sidebar (current project only); virtualized transcript with grouped tool calls, plan cards, markdown and highlighted code blocks; checkpoint + rewind; the composer exactly as the canvas (status slot, chips, `+`, engine/pair chip, effort, agent, Build|Plan|Ask, context ring, Send/Stop); Ask mode (read-only, cheap model, cost footer). The single merged title bar (frameless chrome, D22) is planned here.
-- **Engine side to add first:** daemon IPC requests to start/interrupt a turn and stream `EngineEvent`s to the hub (D57 left this to M3), one `BusyCounter` guard per running turn, Build/Plan/Ask mapped onto `TurnMode` + per-engine flags.
-- **Accept:** visual match to the canvas (user screenshot sign-off); 10k-message transcript at 60 fps; Build/Plan/Ask enforced per engine (tests).
-- **Design:** the canvases in `design/canvases/` are already approved; build to them. A change to what they show needs a canvas update and the user's approval first.
-- **Hydra note (2026-12-03):** Hydra/Devin heads were killed every time the user sent a message while they worked, and the user then asked the Lead to code directly. Ask the user how they want the work run before spawning heads.
+- **Who writes the code:** Hydra/Devin heads were killed every time the user sent a message while they worked (2026-12-03), and the user then asked the Lead to code directly. Ask the user once, at the start, how they want the work run (Lead codes directly, Claude Code subagents in worktrees, or Hydra heads). Whatever runs it: commit as soon as a slice is green.
+- **Design:** the canvases in `design/canvases/` are approved; build every screen to them. Anything a canvas does not show (or a change to what it shows) needs a canvas board first and the user's approval (user's global rule).
 
-Start by reading the docs above and `design/canvases/Main.dc.html`, then plan M3.
+## What's left until the app is finished
+Work through the ROADMAP in order, **one milestone at a time**: plan (`docs/plans/Mx-*.md`), build in slices, affected tests + fmt + workspace clippy, check off the acceptance criteria with evidence in ROADMAP + `docs/evidence/Mx/`, decisions in `DECISIONS.md`, a CHANGELOG entry, commit. Then **stop and ask the user to try it** before starting the next milestone (ROADMAP rule). Keep this file's "Where things stand" current at every milestone end.
+
+1. **M3 — Agentic mode UI** (`Main.dc.html`, 3 sessions). First the engine side: daemon IPC to start/interrupt a turn and stream `EngineEvent`s into the hub (D57), one `BusyCounter` guard per running turn, Build/Plan/Ask mapped onto `TurnMode` + per-engine flags. Then the screen: sessions sidebar (current project), virtualized transcript (grouped tool calls, plan cards, markdown, highlighted code), checkpoint + rewind, the composer exactly as the canvas, Ask mode with cost footer, and the single merged title bar (frameless chrome, D22). Accept: canvas match with user screenshot sign-off; 10k messages at 60 fps; Build/Plan/Ask enforced per engine (tests).
+2. **M4 — Hydra** (3). Pairs, recipes, roles, `forge mcp-serve` with `subagent_*` tools, per-head worktrees, merge as uncommitted changes, Heads panel. Lessons from using a Hydra on this project: a head must survive the lead's turn being interrupted, heads commit early, and merge must work when a head already merged main. Accept per ROADMAP (fake-engine end-to-end test, no head writes outside its worktree). From here on, dogfood Forge where it helps.
+3. **M5 — IDE mode** (`IDE.dc.html`, 3). Explorer with git badges, tree-sitter editor, terminal (ConPTY only here, D31), source control, Agent | Heads panel.
+4. **M6 — Code index + benchmark** (2). CodeGraph is a download: install only on request, into a folder the user picks (ask). `forge-bench` per `docs/BENCHMARK.md`.
+5. **M7 — Agent browser** (`Browser.dc.html`, 2). Chrome for Testing only on request, to a folder the user picks; CDP via `chromey`.
+6. **M8 — Settings, themes, MCP manager, Planner** (`SettingsAppearance.dc.html`, `Planner.dc.html`, 2). Settings pages for anything without a canvas need a canvas first.
+7. **M9 — Artifacts** (`Artifacts.dc.html`, 3). `wry` host, canvas MCP tools, token cost per edit. Write our own code (CLAUDE.md rule 5: no code from Anthropic's artifact canvas).
+8. **M10 — Evidence + REA** (`Evidence.dc.html`, 2). REA installed only on request, user-chosen folder.
+9. **M11 — SEO app** (`SEO.dc.html`, 3). Search Console/GA4 only through the user's own OAuth client; no network call without a configured source.
+10. **M12 — Automations** (`Automations.dc.html`, 3). Release-to-production example end to end against a local fake server.
+11. **M13 — Remote access + phone UI** (`SettingsRemote.dc.html`, `Phone.dc.html`, 2). Off by default, one interface, QR pairing, default-deny routes. Its "security-auditor sign-off" moves into the final audit below.
+12. **M15 — Emulators** (2). Android SDK/AVD only in the chosen folder (ask before installing); iOS needs a Mac (macOS CI runner).
+13. **M16 — 3D LOD index** (3–4). Per `docs/INDEX-3D.md`; switch the default index only if it wins.
+14. **Finish line, before packaging:**
+    - **One full security audit** of the whole app (processes and Job Objects, IPC, MCP server, Vault, browser sign-ins, automations with deploy keys, remote access/pairing, network consent), one fix round, each fix with a test.
+    - **macOS proof:** run the manual CI (`gh workflow run CI --repo nedieanu-alex/forge`, D26) after asking the user; fix macOS compile/test failures. Check the open macOS item above (opencode sign-in under redirected XDG folders).
+    - **Performance pass:** the startup/memory budgets (D24), transcript and list virtualization, idle CPU ≈ 0.
+    - **Cursor CLI:** if the user installs `cursor-agent`, record real fixtures and verify its parser and its Build-mode `--force` (D61).
+15. **M14 — Packaging, updates, doctor** (1), last. Velopack Windows Setup/MSI with folder choice, macOS `.app` + `.dmg`; update check only when enabled; crash reports into the data folder. Accept: a fresh install on a clean Windows VM writes nothing to C: beyond the documented exceptions (the user provides the VM).
+
+**Needs the user along the way:** where to install each optional tool (CodeGraph, Chrome for Testing, REA, Android SDK); their own Google OAuth client (M11); a Tailscale setup to test (M13); a clean Windows VM (M14); a Mac or the macOS CI run (M15, macOS proof); screenshot sign-off for every screen.
+
+Start by reading the docs above and `design/canvases/Main.dc.html`, ask the user how they want the work run, then plan M3.
