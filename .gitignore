@@ -1,0 +1,11 @@
+/target
+/.toolchain
+/.tools
+/.tmp
+/.forge
+/.codegraph
+/bench/runs
+/.claude/settings.local.json
+/.claude/worktrees/
+*.pdb
+.DS_Store

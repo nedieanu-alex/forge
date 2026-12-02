@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forge — Agentic mode</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0B0B0C}
+a{color:#C8C8CC}a:hover{color:#FFFFFF}
+.m{color:#9A9AA0}.mono{font-family:'JetBrains Mono',monospace}
+.ib{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:7px;background:transparent;color:#9A9AA0;cursor:pointer;text-decoration:none}
+.ib:hover{background:#1A1A1C;color:#EDEDED}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:0 11px;height:28px;border-radius:7px;border:1px solid #2A2A2D;background:#151516;color:#EDEDED;font:500 12px Inter,sans-serif;cursor:pointer;text-decoration:none;white-space:nowrap}
+.btn:hover{background:#1C1C1E}
+.pri{background:#EDEDED;border-color:#EDEDED;color:#0B0B0C}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid #2A2A2D;border-radius:6px;font-size:11.5px;color:#C8C8CC;background:#141415}
+.card{border:1px solid #2A2A2D;border-radius:9px;background:#121213;padding:11px}
+.h2{margin:0;font:600 11px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#9A9AA0}
+.f{display:flex;align-items:center;gap:6px;padding:3px 8px;border-radius:6px;font-size:12.5px;color:#C8C8CC}
+.f:hover{background:#1A1A1C}
+.seg{display:flex;padding:2px;border:1px solid #2A2A2D;border-radius:8px;background:#121213;font-size:12px}
+.seg span{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:6px;color:#9A9AA0}
+.seg .on{background:#2A2A2D;color:#FFFFFF}
+</style>
+</helmet>
+<div style="height:900px;display:flex;flex-direction:column;background:#0B0B0C;color:#EDEDED;font:13px/1.45 Inter,system-ui,sans-serif;overflow:hidden">
+<div style="height:40px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid #222224;background:#0F0F10">
+<svg width="20" height="20" viewBox="2 -10 100 100" role="img" aria-label="Forge"><path d="M10 34H64C77 34 88 35.5 95 39C87 43.5 76 47 64 48C58.5 49.5 56 53.5 56 59C56 64.5 60.5 68.5 67 70.5V78H29V70.5C35.5 68.5 40 64.5 40 59C40 53.5 37.5 49.5 32 48H17C13.1 48 10 44.9 10 41Z" fill="#FF5A1F"></path><path d="M36 1Q38.24 12.76 50 15Q38.24 17.240000000000002 36 29Q33.76 17.240000000000002 22 15Q33.76 12.76 36 1Z" fill="#FF5A1F"></path><path d="M56 -1Q57.28 5.72 64 7Q57.28 8.28 56 15Q54.72 8.28 48 7Q54.72 5.72 56 -1Z" fill="#FF5A1F"></path></svg>
+<div class="seg"><span class="on"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"></path></svg>Code</span><span class=""><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"></path></svg>SEO</span><span class=""><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h5v5H4zM15 14h5v5h-5zM9 7.5h3a2 2 0 012 2V14M17.5 14v-2"></path></svg>Automations</span></div><button class="btn" style="border-color:transparent;background:transparent;font-weight:600;font-size:12.5px">nedware-v2 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10l5 5 5-5"></path></svg></button><span class="chip"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9c0 6-12 3-12 9"></path></svg> main</span><div class="seg"><span class="on">Agentic</span><span class="">IDE</span></div>
+<div style="flex:1;display:flex;justify-content:center;min-width:120px"><div class="m" style="width:min(420px,100%);height:26px;display:flex;align-items:center;gap:7px;padding:0 10px;border:1px solid #2A2A2D;border-radius:7px;background:#141415;font-size:12px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4"></path></svg>Search files, run commands…<span class="mono" style="margin-left:auto;font-size:11px">Ctrl+K</span></div></div>
+<span class="chip"><span style="width:6px;height:6px;border-radius:50%;background:#4ADE80"></span>3 agents</span>
+
+<a class="ib" href="Browser.dc.html" aria-label="Agent browser" style=""><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"></path></svg></a><a class="ib" href="#" aria-label="Toggle left sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16"></path></svg></a><a class="ib" href="#" aria-label="Toggle bottom panel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM3 15h18"></path></svg></a><a class="ib" href="#" aria-label="Toggle right panel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM15 4v16"></path></svg></a><a class="ib" href="SettingsAppearance.dc.html" aria-label="Settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M4.9 4.9L7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a>
+</div>
+<div style="flex:1;display:flex;min-height:0">
+<aside style="width:250px;flex:none;display:flex;flex-direction:column;border-right:1px solid #222224;background:#0F0F10">
+<div style="display:flex;align-items:center;padding:10px 12px 6px"><p class="h2">Sessions</p><a class="ib" href="#" aria-label="New session" style="margin-left:auto;width:24px;height:24px">+</a></div>
+<div style="padding:0 10px 8px"><label for="fs" style="position:absolute;left:-9999px">Filter sessions</label><input id="fs" placeholder="Filter sessions" style="width:100%;box-sizing:border-box;height:28px;padding:0 9px;border:1px solid #2A2A2D;border-radius:7px;background:#141415;color:#EDEDED;font:12px Inter,sans-serif;outline:0"></div>
+<div style="flex:1;overflow:auto;padding:0 6px">
+<div class="m" style="font-size:11px;padding:6px 8px 4px">Active</div>
+<sc-for list="{{sessions}}" as="s" hint-placeholder-count="3">
+<div class="f" style="padding:6px 8px;background:{{s.bg}};color:{{s.fg}}"><span style="width:7px;height:7px;flex:none;border-radius:50%;background:{{s.dot}}"></span><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{s.name}}</span><span class="m" style="margin-left:auto;font-size:11px">{{s.meta}}</span></div>
+</sc-for>
+<div class="m" style="font-size:11px;padding:12px 8px 4px">Earlier</div>
+<sc-for list="{{older}}" as="s" hint-placeholder-count="4">
+<div class="f" style="padding:6px 8px"><span style="width:7px;height:7px;flex:none;border-radius:50%;background:#3F3F46"></span><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{s.name}}</span><span class="m" style="margin-left:auto;font-size:11px">{{s.meta}}</span></div>
+</sc-for>
+</div>
+<div style="padding:10px;border-top:1px solid #222224"><button class="btn pri" style="width:100%;justify-content:center;height:30px">New session</button></div>
+</aside>
+
+<main style="flex:999 1 520px;min-width:0;display:flex;flex-direction:column">
+<div style="display:flex;align-items:center;gap:8px;padding:9px 18px;border-bottom:1px solid #222224;flex-wrap:wrap">
+<h1 style="margin:0;font:600 14px Inter,sans-serif">Blog pagination</h1>
+<span class="chip">Opus leads Codex ×2</span><span class="chip">own worktree</span>
+<span class="m" style="margin-left:auto;font-size:11.5px">Checkpoint 4 · <a href="#">Rewind</a></span>
+</div>
+<div style="flex:1;overflow:auto;padding:18px 0">
+<div style="max-width:700px;margin:0 auto;padding:0 18px;display:flex;flex-direction:column;gap:14px">
+<div style="align-self:flex-end;max-width:470px;padding:9px 12px;border-radius:10px;background:#1C1C1E">Add pagination to the blog list, 10 posts per page, with tests. Keep the URL shareable. Give each part its own head.</div>
+<div class="m" style="font-size:12px;display:flex;align-items:center;gap:6px">▸ Explored the code · 1 index query, 0 file reads · 0.4 s</div>
+<div>The list comes from <span class="mono" style="font-size:12px">getPosts()</span> in <span class="mono" style="font-size:12px">src/lib/posts.ts</span>. Plan:</div>
+<div class="card" style="display:flex;flex-direction:column;gap:6px;font-size:12.5px">
+<div style="display:flex;align-items:center"><b style="font-weight:600">Plan · 3 steps</b><span class="m" style="margin-left:auto;font-size:11.5px">approved by you</span></div>
+<div><span style="color:#4ADE80">✓</span> 1. Paged query and <span class="mono" style="font-size:11.5px">?page=</span> param → Head 1</div>
+<div><span style="color:#4ADE80">✓</span> 2. Pager component and tests → Head 2</div>
+<div class="m">○ 3. Review both diffs, run checks, merge</div>
+</div>
+<div class="m" style="font-size:12px">→ Spawned Head 1 (worker) and Head 2 (tester), each in its own worktree</div>
+<div>Both are working. I'll review each diff as it finishes and ask before merging.</div>
+</div>
+</div>
+<div style="padding:0 18px 14px">
+<div style="max-width:700px;margin:0 auto">
+<div style="display:flex;align-items:center;gap:8px;padding:6px 10px;margin-bottom:6px;border:1px solid #222224;border-radius:8px;background:#0F0F10;font-size:12px"><span style="width:6px;height:6px;border-radius:50%;background:#4ADE80"></span>Lead waiting · Head 1 building · Head 2 testing<button class="btn" style="margin-left:auto;height:24px">Stop all</button></div>
+<div style="border:1px solid #333336;border-radius:12px;background:#141415;padding:10px 12px 8px">
+<label for="ask" style="position:absolute;left:-9999px">Message the lead</label>
+<textarea id="ask" rows="2" placeholder="Describe the change… @ file · / commands · /pair · /agent" style="width:100%;box-sizing:border-box;resize:none;border:0;outline:0;background:transparent;color:#EDEDED;font:13px/1.5 Inter,sans-serif"></textarea>
+<div style="display:flex;gap:6px;margin:2px 0 8px"><span class="chip">specs/blog-pagination.md ×</span></div>
+<div style="display:flex;align-items:center;gap:6px">
+<button class="ib" aria-label="Attach, goal, mention" style="width:26px;height:26px;border:1px solid #2A2A2D">+</button>
+<button class="btn" style="height:26px"><span style="width:8px;height:8px;border-radius:50%;background:#E8875B"></span>Opus 5.5 → <span style="width:8px;height:8px;border-radius:50%;background:#EDEDED"></span>Codex ×2 {{chev}}</button>
+<button class="btn" style="height:26px">high</button>
+<button class="btn" style="height:26px">Agent: default</button>
+<div style="flex:1"></div>
+<div class="seg" style="font-size:11.5px"><span class="on">Build</span><span>Plan</span><span>Ask</span></div>
+<span title="Context used" style="display:inline-flex"><svg width="20" height="20" viewBox="0 0 22 22" role="img" aria-label="Context 21% used"><circle cx="11" cy="11" r="8" fill="none" stroke="#2A2A2D" stroke-width="2.5"></circle><circle cx="11" cy="11" r="8" fill="none" stroke="#9A9AA0" stroke-width="2.5" stroke-dasharray="10.6 50.3" transform="rotate(-90 11 11)"></circle></svg></span>
+<button class="ib" aria-label="Session settings" style="width:26px;height:26px">⋯</button>
+<button aria-label="Send" style="width:28px;height:28px;border:0;border-radius:50%;background:#EDEDED;color:#0B0B0C;font:700 14px Inter,sans-serif;cursor:pointer">↑</button>
+</div>
+</div>
+</div>
+</div>
+</main>
+
+<aside style="width:430px;flex:none;display:flex;flex-direction:column;border-left:1px solid #222224;background:#0F0F10">
+<div style="display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid #222224"><b style="font-weight:600;font-size:12.5px">Heads</b><span class="m" style="font-size:12px">2 running · 1 waiting</span><span class="chip" style="margin-left:auto">Hydra: Opus leads Codex ×2</span></div>
+<div style="flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:10px">
+<sc-for list="{{heads}}" as="h" hint-placeholder-count="2">
+<section class="card" style="padding:0;overflow:hidden;border-color:{{h.border}}">
+<div style="display:flex;align-items:center;gap:7px;padding:8px 10px;border-bottom:1px solid #222224;background:#151516">
+<span style="width:7px;height:7px;border-radius:50%;background:{{h.dot}}"></span><b style="font-weight:600;font-size:12.5px">{{h.name}}</b><span class="chip" style="padding:0 6px;font-size:10.5px">{{h.role}}</span><span class="m" style="font-size:11.5px">{{h.engine}}</span>
+<span class="mono" style="margin-left:auto;font-size:11px"><span style="color:#4ADE80">{{h.add}}</span> <span style="color:#F87171">{{h.del}}</span></span>
+</div>
+<div class="m" style="padding:7px 10px 0;font-size:11.5px">Now: <span style="color:#EDEDED">{{h.now}}</span></div>
+<div class="mono" style="padding:6px 10px 8px;font-size:11px;line-height:17px;height:118px;overflow:hidden">
+<sc-for list="{{h.lines}}" as="l"><div style="color:{{l.c}};font-style:{{l.s}};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{l.t}}</div></sc-for>
+</div>
+<div style="display:flex;gap:6px;padding:7px 10px;border-top:1px solid #222224"><button class="btn" style="height:24px">❚❚ Interrupt</button><button class="btn" style="height:24px">Message</button><button class="btn" style="height:24px">Diff</button><button class="btn" style="height:24px;margin-left:auto">Open ↗</button></div>
+</section>
+</sc-for>
+<div class="card" style="display:flex;align-items:center;gap:8px;opacity:.75"><span style="width:7px;height:7px;border-radius:50%;background:#6B6B70"></span><b style="font-weight:600;font-size:12.5px">Verifier</b><span class="chip" style="padding:0 6px;font-size:10.5px">reviewer</span><span class="m" style="font-size:11.5px">Sonnet · starts after merge</span></div>
+<p class="m" style="margin:2px 4px;font-size:11.5px">The lead spawns heads itself when a Hydra pair is on; with no pair, this panel stays empty. Every head reports to the lead. Interrupt pauses a head and tells the lead; Message talks to that head directly.</p>
+</div>
+</aside>
+</div>
+<footer class="m" style="height:24px;flex:none;display:flex;align-items:center;gap:16px;padding:0 10px;border-top:1px solid #222224;background:#0F0F10;font-size:11px"><span style="display:flex;align-items:center;gap:5px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9c0 6-12 3-12 9"></path></svg>main</span><span style="display:flex;align-items:center;gap:5px"><span style="width:6px;height:6px;border-radius:50%;background:#4ADE80"></span>Index synced</span><span style="margin-left:auto">Terminal</span><span>Remote · 1 phone</span><span>Forge 0.1</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const th = '#8E8E95', tool = '#C8C8CC', ok = '#4ADE80';
+    const S = (name, meta, dot, on) => ({ name, meta, dot, bg: on ? '#222224' : 'transparent', fg: on ? '#FFFFFF' : '#C8C8CC' });
+    const L = (t, c, s) => ({ t, c, s: s || 'normal' });
+    return {
+      chev: '⌄',
+      sessions: [S('Blog pagination', 'running', '#4ADE80', true), S('Admin login flow', 'needs you', '#FBBF24'), S('Contact validation', 'review', '#A78BFA')],
+      older: [{ name: 'Hero redesign', meta: '1h' }, { name: 'Sitemap and robots.txt', meta: '3h' }, { name: 'Footer links', meta: 'Mon' }, { name: 'Admin dashboard skeleton', meta: '28 Nov' }],
+      heads: [
+        { name: 'Head 1', role: 'worker', engine: 'Codex · gpt-5.5 · medium', add: '+38', del: '−6', dot: '#4ADE80', border: '#333336', now: 'editing src/lib/posts.ts',
+          lines: [L('thinking: getPosts already sorts by date; add offset + limit', th, 'italic'), L('→ index.explore "getPosts callers" → 3', tool), L('→ edit src/lib/posts.ts  +31 −4', tool), L('thinking: page param must clamp to 1..lastPage', th, 'italic'), L('→ edit src/app/blog/page.tsx  +7 −2', tool), L('→ run npm run typecheck', tool), L('✓ typecheck passed', ok)] },
+        { name: 'Head 2', role: 'tester', engine: 'Codex · gpt-5.5 · medium', add: '+64', del: '', dot: '#FBBF24', border: '#333336', now: 'running tests',
+          lines: [L('thinking: Pager needs prev/next + numbered pages', th, 'italic'), L('→ create src/ui/Pager.tsx  +52', tool), L('→ create tests/pager.test.tsx  +12', tool), L('→ run npm test -- pager', tool), L('  ✓ shows 10 posts on page 1', ok), L('  ✓ reads ?page=2 from the URL', ok), L('  … hides Next on the last page', th)] }
+      ]
+    };
+  }
+}
+
+</script>
+</body>
+</html>

@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forge — Automations</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0B0B0C}
+a{color:#C8C8CC}a:hover{color:#FFFFFF}
+.m{color:#9A9AA0}.mono{font-family:'JetBrains Mono',monospace}
+.ib{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:7px;background:transparent;color:#9A9AA0;cursor:pointer;text-decoration:none}
+.ib:hover{background:#1A1A1C;color:#EDEDED}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:0 11px;height:28px;border-radius:7px;border:1px solid #2A2A2D;background:#151516;color:#EDEDED;font:500 12px Inter,sans-serif;cursor:pointer;text-decoration:none;white-space:nowrap}
+.btn:hover{background:#1C1C1E}
+.pri{background:#EDEDED;border-color:#EDEDED;color:#0B0B0C}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid #2A2A2D;border-radius:6px;font-size:11.5px;color:#C8C8CC;background:#141415}
+.card{border:1px solid #2A2A2D;border-radius:9px;background:#121213;padding:11px}
+.h2{margin:0;font:600 11px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#9A9AA0}
+.f{display:flex;align-items:center;gap:6px;padding:3px 8px;border-radius:6px;font-size:12.5px;color:#C8C8CC}
+.f:hover{background:#1A1A1C}
+.seg{display:flex;padding:2px;border:1px solid #2A2A2D;border-radius:8px;background:#121213;font-size:12px}
+.seg span{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:6px;color:#9A9AA0}
+.seg .on{background:#2A2A2D;color:#FFFFFF}
+</style>
+</helmet>
+<div style="height:900px;display:flex;flex-direction:column;background:#0B0B0C;color:#EDEDED;font:13px/1.45 Inter,system-ui,sans-serif;overflow:hidden">
+<div style="height:40px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid #222224;background:#0F0F10">
+<svg width="20" height="20" viewBox="2 -10 100 100" role="img" aria-label="Forge"><path d="M10 34H64C77 34 88 35.5 95 39C87 43.5 76 47 64 48C58.5 49.5 56 53.5 56 59C56 64.5 60.5 68.5 67 70.5V78H29V70.5C35.5 68.5 40 64.5 40 59C40 53.5 37.5 49.5 32 48H17C13.1 48 10 44.9 10 41Z" fill="#FF5A1F"></path><path d="M36 1Q38.24 12.76 50 15Q38.24 17.240000000000002 36 29Q33.76 17.240000000000002 22 15Q33.76 12.76 36 1Z" fill="#FF5A1F"></path><path d="M56 -1Q57.28 5.72 64 7Q57.28 8.28 56 15Q54.72 8.28 48 7Q54.72 5.72 56 -1Z" fill="#FF5A1F"></path></svg>
+<div class="seg"><span class=""><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"></path></svg>Code</span><span class=""><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"></path></svg>SEO</span><span class="on"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h5v5H4zM15 14h5v5h-5zM9 7.5h3a2 2 0 012 2V14M17.5 14v-2"></path></svg>Automations</span></div>
+<div style="flex:1;display:flex;justify-content:center;min-width:120px"><div class="m" style="width:min(420px,100%);height:26px;display:flex;align-items:center;gap:7px;padding:0 10px;border:1px solid #2A2A2D;border-radius:7px;background:#141415;font-size:12px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4"></path></svg>Search files, run commands…<span class="mono" style="margin-left:auto;font-size:11px">Ctrl+K</span></div></div>
+<button class="btn">Run now</button>
+
+<a class="ib" href="Browser.dc.html" aria-label="Agent browser" style=""><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"></path></svg></a><a class="ib" href="#" aria-label="Toggle left sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16"></path></svg></a><a class="ib" href="#" aria-label="Toggle bottom panel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM3 15h18"></path></svg></a><a class="ib" href="#" aria-label="Toggle right panel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM15 4v16"></path></svg></a><a class="ib" href="SettingsAppearance.dc.html" aria-label="Settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M4.9 4.9L7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a>
+</div>
+<div style="flex:1;display:flex;min-height:0">
+<aside style="width:250px;flex:none;display:flex;flex-direction:column;border-right:1px solid #222224;background:#0F0F10">
+<div style="display:flex;align-items:center;padding:10px 12px 6px"><p class="h2">Workflows</p><a class="ib" href="#" aria-label="New workflow" style="margin-left:auto;width:24px;height:24px">+</a></div>
+<div style="flex:1;overflow:auto;padding:0 6px">
+<sc-for list="{{groups}}" as="g" hint-placeholder-count="3">
+<div class="m" style="font-size:11px;padding:10px 8px 4px">{{g.name}}</div>
+<sc-for list="{{g.items}}" as="w"><div class="f" style="padding:6px 8px;background:{{w.bg}};color:{{w.fg}}"><span style="width:7px;height:7px;flex:none;border-radius:50%;background:{{w.dot}}"></span><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{w.name}}</span><span class="m" style="margin-left:auto;font-size:10.5px">{{w.meta}}</span></div></sc-for>
+</sc-for>
+</div>
+<div style="padding:10px;border-top:1px solid #222224;display:flex;flex-direction:column;gap:6px"><button class="btn pri" style="justify-content:center;height:30px">New workflow</button><button class="btn" style="justify-content:center">Browse templates</button></div>
+</aside>
+
+<main style="flex:999 1 520px;min-width:0;display:flex;flex-direction:column">
+<div style="display:flex;align-items:center;gap:8px;padding:9px 18px;border-bottom:1px solid #222224;flex-wrap:wrap">
+<h1 style="margin:0;font:600 14px Inter,sans-serif">Release to production</h1>
+<span class="chip">nedware-v2 → Hetzner</span><span class="chip"><span style="width:6px;height:6px;border-radius:50%;background:#4ADE80"></span>on</span>
+<span class="m" style="margin-left:auto;font-size:11.5px">Last run #14 · passed · 4 m 12 s</span>
+<div class="seg" style="font-size:11.5px"><span class="on">Flow</span><span>YAML</span></div>
+</div>
+<div style="padding:12px 18px;border-bottom:1px solid #222224;background:#0F0F10">
+<div style="display:flex;gap:8px;align-items:center;border:1px solid #333336;border-radius:10px;background:#141415;padding:6px 6px 6px 12px">
+<label for="wf" style="position:absolute;left:-9999px">Describe a workflow</label>
+<input id="wf" placeholder="Tell the bot what to automate, e.g. “after a release, ping Google to re-index changed pages”" style="flex:1;border:0;outline:0;background:transparent;color:#EDEDED;font:12.5px Inter,sans-serif">
+<button class="btn pri">Build workflow</button>
+</div>
+</div>
+<div style="flex:1;overflow:auto;padding:20px 18px;background-image:radial-gradient(#1E1E20 1px,transparent 1px);background-size:20px 20px">
+<div style="max-width:560px;margin:0 auto;display:flex;flex-direction:column;align-items:stretch">
+<sc-for list="{{steps}}" as="s" hint-placeholder-count="9">
+<div style="display:flex;gap:12px;align-items:stretch">
+<div style="width:26px;flex:none;display:flex;flex-direction:column;align-items:center"><span style="width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;background:{{s.badgeBg}};color:{{s.badgeFg}}">{{s.mark}}</span><span style="flex:1;width:1.5px;background:#2A2A2D;min-height:10px"></span></div>
+<div class="card" style="flex:1;margin-bottom:10px;padding:9px 12px;border-color:{{s.border}};display:flex;gap:10px;align-items:center">
+<div style="flex:1;min-width:0"><div style="display:flex;align-items:center;gap:7px"><b style="font-weight:600;font-size:12.5px">{{s.name}}</b><span class="chip" style="padding:0 6px;font-size:10.5px">{{s.kind}}</span></div><div class="m" style="font-size:11.5px">{{s.what}}</div></div>
+<span class="mono m" style="font-size:11px">{{s.time}}</span>
+</div>
+</div>
+</sc-for>
+<div style="margin-left:38px;padding:8px 12px;border:1px dashed #3F3F46;border-radius:9px;font-size:11.5px" class="m">If the smoke test fails → <b style="color:#F87171;font-weight:600">roll back</b> to the previous release, open an issue with the agent browser recording, and notify you.</div>
+</div>
+</div>
+</main>
+
+<aside style="width:330px;flex:none;border-left:1px solid #222224;background:#0F0F10;display:flex;flex-direction:column;overflow:auto">
+<div style="padding:12px 14px;border-bottom:1px solid #222224;display:flex;flex-direction:column;gap:8px">
+<p class="h2">Step · AI review</p>
+<div style="display:flex;font-size:12.5px"><span class="m">Agent</span><span style="margin-left:auto">Reviewer · Opus 5.5 · high</span></div>
+<div style="display:flex;font-size:12.5px"><span class="m">Reads</span><span style="margin-left:auto">the release diff, via the code index</span></div>
+<div style="display:flex;font-size:12.5px"><span class="m">Fails the run on</span><span style="margin-left:auto">high-severity findings</span></div>
+<div class="mono" style="font-size:11px;padding:8px;border:1px solid #222224;border-radius:7px;background:#0B0B0C;color:#C8C8CC">Review the diff for bugs, security and missing tests. Report most severe first, with file:line.</div>
+</div>
+<div style="padding:12px 14px;border-bottom:1px solid #222224;display:flex;flex-direction:column;gap:7px">
+<p class="h2">This workflow can touch</p>
+<div style="display:flex;align-items:center;gap:8px;font-size:12.5px">{{codeIc}}Code · nedware-v2<span class="m" style="margin-left:auto;font-size:11px">merge, tag</span></div>
+<div style="display:flex;align-items:center;gap:8px;font-size:12.5px">{{seoIc}}SEO · nedware.ro<span class="m" style="margin-left:auto;font-size:11px">index ping</span></div>
+<div style="display:flex;align-items:center;gap:8px;font-size:12.5px">▣ Server · hetzner-1<span class="m" style="margin-left:auto;font-size:11px">deploy key in Vault</span></div>
+</div>
+<div style="padding:12px 14px;display:flex;flex-direction:column;gap:8px">
+<p class="h2">Runs</p>
+<sc-for list="{{runs}}" as="r" hint-placeholder-count="4">
+<div style="display:flex;align-items:center;gap:8px;font-size:12px"><span style="width:7px;height:7px;border-radius:50%;background:{{r.dot}}"></span><span class="mono">#{{r.n}}</span><span>{{r.what}}</span><span class="m" style="margin-left:auto;font-size:11px">{{r.when}}</span></div>
+</sc-for>
+</div>
+</aside>
+</div>
+<footer class="m" style="height:24px;flex:none;display:flex;align-items:center;gap:16px;padding:0 10px;border-top:1px solid #222224;background:#0F0F10;font-size:11px"><span>Runner: local · 2 workflows on</span><span style="margin-left:auto">Terminal</span><span>Remote · 1 phone</span><span>Forge 0.1</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const W = (name, meta, dot, on) => ({ name, meta, dot, bg: on ? '#222224' : 'transparent', fg: on ? '#FFFFFF' : '#C8C8CC' });
+    const done = { badgeBg: '#14321F', badgeFg: '#4ADE80', border: '#2A2A2D' };
+    const St = (mark, name, kind, what, time, o) => Object.assign({ mark, name, kind, what, time }, done, o || {});
+    return {
+      codeIc: '‹›', seoIc: '↗',
+      groups: [
+        { name: 'Code', items: [W('Release to production', 'on', '#4ADE80', true), W('Review every pull request', 'on', '#4ADE80'), W('Nightly dependency update', 'off', '#3F3F46')] },
+        { name: 'SEO', items: [W('Weekly technical audit', 'on', '#4ADE80'), W('Daily rank tracker', 'on', '#4ADE80'), W('Meta & schema fixer', 'off', '#3F3F46')] },
+        { name: 'Code + SEO', items: [W('Publish a blog post', 'on', '#4ADE80'), W('Fix what the audit finds', 'off', '#3F3F46')] }
+      ],
+      steps: [
+        St('⚡', 'When', 'trigger', 'You press Release (desktop or phone), or a tag v* is pushed', '', { badgeBg: '#2A2A2D', badgeFg: '#EDEDED' }),
+        St('✓', 'Checks', 'script', 'typecheck, lint, unit tests', '58 s'),
+        St('✓', 'AI review', 'agent', 'Reviewer reads the diff; blocks on high-severity issues', '1 m 40 s'),
+        St('✓', 'Approve', 'gate', 'You approve the release notes — push to your phone', 'by you'),
+        St('✓', 'Merge and tag', 'git', 'Merge to main, tag v1.4.0, write the changelog', '4 s'),
+        St('✓', 'Build', 'script', 'docker build, image pushed', '52 s'),
+        St('✓', 'Deploy', 'deploy', 'docker compose up on hetzner-1, health check', '21 s'),
+        St('✓', 'Smoke test', 'agent + browser', 'Agent browser opens /, /blog, /contact; checks console and layout', '19 s'),
+        St('✓', 'After release', 'SEO', 'Ping Google and Bing for changed pages; notify you', '2 s')
+      ],
+      runs: [
+        { n: 14, what: 'v1.4.0 · passed', when: 'today 18:20', dot: '#4ADE80' },
+        { n: 13, what: 'v1.3.2 · rolled back at smoke test', when: 'Mon', dot: '#F87171' },
+        { n: 12, what: 'v1.3.1 · passed', when: '28 Nov', dot: '#4ADE80' },
+        { n: 11, what: 'stopped at AI review', when: '27 Nov', dot: '#FBBF24' }
+      ]
+    };
+  }
+}
+
+</script>
+</body>
+</html>

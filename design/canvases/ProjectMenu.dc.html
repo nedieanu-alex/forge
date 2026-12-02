@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forge — Project switcher</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0B0B0C}
+.it{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:7px;font-size:12.5px;color:#C8C8CC;text-decoration:none}
+.it:hover{background:#1C1C1E;color:#FFFFFF}
+</style>
+</helmet>
+<div style="width:340px;height:420px;box-sizing:border-box;padding:16px;background:#0B0B0C;font:13px/1.45 Inter,system-ui,sans-serif;color:#EDEDED">
+<div style="border:1px solid #2A2A2D;border-radius:10px;background:#151516;padding:6px;box-shadow:0 12px 32px rgba(0,0,0,.5)">
+<div style="padding:6px 10px 4px;font:600 11px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#9A9AA0">Switch project</div>
+<a class="it" href="#">Strux<span style="margin-left:auto;font-size:11px;color:#9A9AA0">G:\Strux</span></a>
+<a class="it" href="#">dungeon-jump<span style="margin-left:auto;font-size:11px;color:#9A9AA0">game</span></a>
+<a class="it" href="#" style="background:#2A2A2D;color:#FFFFFF">nedware-v2<span style="margin-left:auto;font-size:11px;padding:1px 6px;border:1px solid #3F3F46;border-radius:5px;color:#C8C8CC">SEO: nedware.ro</span></a>
+<a class="it" href="#">No project<span style="margin-left:auto;font-size:11px;color:#9A9AA0">plain chats</span></a>
+<div style="height:1px;background:#2A2A2D;margin:6px 4px"></div>
+<a class="it" href="#">Open folder…</a>
+<a class="it" href="#">Clone repository…</a>
+<a class="it" href="#">New project…<span style="margin-left:auto;font-size:11px;color:#9A9AA0">website · app · game</span></a>
+<div style="height:1px;background:#2A2A2D;margin:6px 4px"></div>
+<a class="it" href="#">Link an SEO site to this project…</a>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":340,"height":420}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

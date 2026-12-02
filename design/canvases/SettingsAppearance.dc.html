@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forge — Settings, Appearance</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0B0B0C}
+a{color:#C8C8CC}a:hover{color:#FFFFFF}
+.m{color:#9A9AA0}.mono{font-family:'JetBrains Mono',monospace}
+.ib{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:7px;background:transparent;color:#9A9AA0;cursor:pointer;text-decoration:none}
+.ib:hover{background:#1A1A1C;color:#EDEDED}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:0 11px;height:28px;border-radius:7px;border:1px solid #2A2A2D;background:#151516;color:#EDEDED;font:500 12px Inter,sans-serif;cursor:pointer;text-decoration:none;white-space:nowrap}
+.btn:hover{background:#1C1C1E}
+.pri{background:#EDEDED;border-color:#EDEDED;color:#0B0B0C}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid #2A2A2D;border-radius:6px;font-size:11.5px;color:#C8C8CC;background:#141415}
+.card{border:1px solid #2A2A2D;border-radius:9px;background:#121213;padding:11px}
+.h2{margin:0;font:600 11px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#9A9AA0}
+.f{display:flex;align-items:center;gap:6px;padding:3px 8px;border-radius:6px;font-size:12.5px;color:#C8C8CC}
+.f:hover{background:#1A1A1C}
+.seg{display:flex;padding:2px;border:1px solid #2A2A2D;border-radius:8px;background:#121213;font-size:12px}
+.seg span{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:6px;color:#9A9AA0}
+.seg .on{background:#2A2A2D;color:#FFFFFF}
+</style>
+</helmet>
+<div style="height:900px;display:flex;flex-direction:column;background:#0B0B0C;color:#EDEDED;font:13px/1.45 Inter,system-ui,sans-serif;overflow:hidden">
+<div style="height:40px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid #222224;background:#0F0F10">
+<svg width="20" height="20" viewBox="2 -10 100 100" role="img" aria-label="Forge"><path d="M10 34H64C77 34 88 35.5 95 39C87 43.5 76 47 64 48C58.5 49.5 56 53.5 56 59C56 64.5 60.5 68.5 67 70.5V78H29V70.5C35.5 68.5 40 64.5 40 59C40 53.5 37.5 49.5 32 48H17C13.1 48 10 44.9 10 41Z" fill="#FF5A1F"></path><path d="M36 1Q38.24 12.76 50 15Q38.24 17.240000000000002 36 29Q33.76 17.240000000000002 22 15Q33.76 12.76 36 1Z" fill="#FF5A1F"></path><path d="M56 -1Q57.28 5.72 64 7Q57.28 8.28 56 15Q54.72 8.28 48 7Q54.72 5.72 56 -1Z" fill="#FF5A1F"></path></svg>
+<div class="seg"><span class="on"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"></path></svg>Code</span><span class=""><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"></path></svg>SEO</span><span class=""><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h5v5H4zM15 14h5v5h-5zM9 7.5h3a2 2 0 012 2V14M17.5 14v-2"></path></svg>Automations</span></div><button class="btn" style="border-color:transparent;background:transparent;font-weight:600;font-size:12.5px">nedware-v2 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10l5 5 5-5"></path></svg></button><span class="chip"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9c0 6-12 3-12 9"></path></svg> main</span><div class="seg"><span class="">Agentic</span><span class="on">IDE</span></div>
+<div style="flex:1;display:flex;justify-content:center;min-width:120px"><div class="m" style="width:min(420px,100%);height:26px;display:flex;align-items:center;gap:7px;padding:0 10px;border:1px solid #2A2A2D;border-radius:7px;background:#141415;font-size:12px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4"></path></svg>Search files, run commands…<span class="mono" style="margin-left:auto;font-size:11px">Ctrl+K</span></div></div>
+
+<a class="ib" href="Browser.dc.html" aria-label="Agent browser" style=""><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"></path></svg></a><a class="ib" href="#" aria-label="Toggle left sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16"></path></svg></a><a class="ib" href="#" aria-label="Toggle bottom panel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM3 15h18"></path></svg></a><a class="ib" href="#" aria-label="Toggle right panel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM15 4v16"></path></svg></a><a class="ib" href="SettingsAppearance.dc.html" aria-label="Settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M4.9 4.9L7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a>
+</div>
+<div style="flex:1;display:flex;min-height:0">
+<nav aria-label="Settings sections" style="width:230px;flex:none;border-right:1px solid #222224;background:#0F0F10;padding:12px 8px;display:flex;flex-direction:column;gap:2px;overflow:auto">
+<p class="h2" style="padding:0 8px 8px">Settings</p>
+<sc-for list="{{nav}}" as="n" hint-placeholder-count="12">
+<a href="{{n.href}}" style="display:block;padding:6px 9px;border-radius:7px;text-decoration:none;background:{{n.bg}};color:{{n.fg}}"><div style="font-size:12.5px;font-weight:500">{{n.name}}</div><div class="m" style="font-size:11px">{{n.sub}}</div></a>
+</sc-for>
+</nav>
+<main style="flex:999 1 560px;min-width:0;overflow:auto">
+<div style="max-width:900px;margin:0 auto;padding:22px 28px;display:flex;flex-direction:column;gap:26px">
+<div><h1 style="margin:0;font:600 18px Inter,sans-serif">Appearance</h1><p class="m" style="margin:4px 0 0;font-size:12.5px">Themes and file icons come from Zed's extension store and apply at once. Each one stays its author's work under its own licence.</p></div>
+
+<section style="display:flex;flex-direction:column;gap:12px">
+<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><p class="h2">Theme</p><span class="m" style="font-size:11.5px">{{count}} installed</span>
+<div style="margin-left:auto;display:flex;gap:6px;align-items:center;font-size:12px"><span class="m">Follow system:</span><span class="chip">Dark · {{theme}}</span><span class="chip">Light · Forge Light</span></div></div>
+<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:16px;align-items:start">
+<div class="card" style="padding:6px;display:flex;flex-direction:column;gap:2px">
+<label for="tf" style="position:absolute;left:-9999px">Filter installed themes</label>
+<input id="tf" placeholder="Filter installed themes" style="height:28px;margin:2px 2px 6px;padding:0 9px;border:1px solid #2A2A2D;border-radius:7px;background:#141415;color:#EDEDED;font:12px Inter,sans-serif;outline:0">
+<sc-for list="{{themes}}" as="t" hint-placeholder-count="8">
+<button onClick="{{t.pick}}" style="display:flex;align-items:center;gap:9px;padding:7px 8px;border:0;border-radius:7px;background:{{t.rowBg}};color:#EDEDED;font:12.5px Inter,sans-serif;cursor:pointer;text-align:left">
+<span style="width:14px;height:14px;flex:none;border-radius:50%;border:1.5px solid {{t.radio}};display:inline-flex;align-items:center;justify-content:center"><span style="width:6px;height:6px;border-radius:50%;background:{{t.dotOn}}"></span></span>
+<span style="display:flex;gap:0;border-radius:4px;overflow:hidden;flex:none"><span style="width:11px;height:14px;background:{{t.bg}}"></span><span style="width:11px;height:14px;background:{{t.fg}}"></span><span style="width:11px;height:14px;background:{{t.acc}}"></span><span style="width:11px;height:14px;background:{{t.acc2}}"></span></span>
+<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{t.name}}</span><span class="m" style="margin-left:auto;font-size:10.5px">{{t.tag}}</span>
+</button>
+</sc-for>
+<div style="border-top:1px solid #222224;margin-top:4px;padding:8px 4px 2px;display:flex;gap:6px"><button class="btn" style="flex:1;justify-content:center">Get themes from Zed's store</button><button class="btn">Manage</button></div>
+</div>
+<div class="card" style="padding:0;overflow:hidden">
+<div style="padding:8px 10px;border-bottom:1px solid #222224;display:flex;align-items:center;font-size:12px"><b style="font-weight:600">Preview · {{theme}}</b><span class="m" style="margin-left:auto;font-size:11px">applies to the whole app</span></div>
+<div style="height:250px;background:{{pv.bg}};display:flex">
+<div style="width:24px;background:{{pv.panel}};border-right:1px solid {{pv.line}}"></div>
+<div style="width:120px;background:{{pv.panel}};border-right:1px solid {{pv.line}};padding:10px 8px;display:flex;flex-direction:column;gap:7px">
+<div style="height:6px;width:60%;border-radius:3px;background:{{pv.fg}};opacity:.5"></div><div style="height:16px;border-radius:4px;background:{{pv.line}}"></div><div style="height:6px;width:75%;border-radius:3px;background:{{pv.fg}};opacity:.6"></div><div style="height:6px;width:55%;border-radius:3px;background:{{pv.fg}};opacity:.6"></div><div style="height:6px;width:70%;border-radius:3px;background:{{pv.fg}};opacity:.6"></div>
+</div>
+<div class="mono" style="flex:1;padding:12px;font-size:11px;line-height:18px;color:{{pv.fg}}">
+<div><span style="color:{{pv.acc}}">import</span> { getPosts } <span style="color:{{pv.acc}}">from</span> <span style="color:{{pv.acc2}}">'@/lib/posts'</span></div>
+<div>&nbsp;</div>
+<div><span style="color:{{pv.acc}}">export async function</span> BlogPage() {</div>
+<div>&nbsp;&nbsp;<span style="color:{{pv.acc}}">const</span> posts = <span style="color:{{pv.acc}}">await</span> getPosts()</div>
+<div style="opacity:.55">&nbsp;&nbsp;// 10 per page</div>
+<div>&nbsp;&nbsp;<span style="color:{{pv.acc}}">return</span> &lt;Pager total={<span style="color:{{pv.acc2}}">42</span>} /&gt;</div>
+<div>}</div>
+<div style="margin-top:14px;display:inline-block;padding:4px 10px;border-radius:6px;background:{{pv.acc}};color:{{pv.bg}};font-family:Inter,sans-serif;font-weight:600">Send</div>
+</div>
+</div>
+</div>
+</div>
+</section>
+
+<section style="display:flex;flex-direction:column;gap:12px">
+<p class="h2">File icons</p>
+<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px">
+<sc-for list="{{icons}}" as="s" hint-placeholder-count="3">
+<div class="card" style="border-color:{{s.ring}}"><div style="display:flex;gap:6px;margin-bottom:10px"><sc-for list="{{s.sw}}" as="w"><span class="mono" style="width:30px;height:30px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-size:9.5px;font-weight:600;background:{{w.b}};color:{{w.c}}">{{w.t}}</span></sc-for></div><div style="font-size:12.5px">{{s.name}}</div><div class="m" style="font-size:11px">{{s.by}}</div></div>
+</sc-for>
+</div>
+</section>
+
+<section style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px">
+<div style="display:flex;flex-direction:column;gap:10px"><p class="h2">Interface</p>
+<div style="display:flex;align-items:center;font-size:12.5px">Density<div class="seg" style="margin-left:auto"><span class="on">Compact</span><span>Comfortable</span></div></div>
+<div style="display:flex;align-items:center;font-size:12.5px">UI font size<span class="chip" style="margin-left:auto">13 px</span></div>
+<div style="display:flex;align-items:center;font-size:12.5px">Open projects in<div class="seg" style="margin-left:auto"><span class="on">Agentic</span><span>IDE</span><span>Last used</span></div></div>
+<label style="display:flex;align-items:center;gap:8px;font-size:12.5px"><input type="checkbox"> Reduce motion</label>
+</div>
+<div style="display:flex;flex-direction:column;gap:10px"><p class="h2">Editor</p>
+<div style="display:flex;align-items:center;font-size:12.5px">Font<span class="chip mono" style="margin-left:auto">JetBrains Mono · 13</span></div>
+<label style="display:flex;align-items:center;gap:8px;font-size:12.5px"><input type="checkbox" checked> Ligatures</label>
+<label style="display:flex;align-items:center;gap:8px;font-size:12.5px"><input type="checkbox" checked> Mark lines agents changed</label>
+<label style="display:flex;align-items:center;gap:8px;font-size:12.5px"><input type="checkbox"> Autocomplete with a local model</label>
+</div>
+</section>
+</div>
+</main>
+</div>
+<footer class="m" style="height:24px;flex:none;display:flex;align-items:center;gap:16px;padding:0 10px;border-top:1px solid #222224;background:#0F0F10;font-size:11px"><span style="display:flex;align-items:center;gap:5px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9c0 6-12 3-12 9"></path></svg>main</span><span style="display:flex;align-items:center;gap:5px"><span style="width:6px;height:6px;border-radius:50%;background:#4ADE80"></span>Index synced</span><span style="margin-left:auto">Terminal</span><span>Remote · 1 phone</span><span>Forge 0.1</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { theme: 'Forge Dark' }; }
+  renderVals() {
+    const sel = this.state.theme;
+    const T = (name, tag, bg, panel, fg, acc, acc2) => ({ name, tag, bg, panel, fg, acc, acc2, line: panel,
+      rowBg: sel === name ? '#222224' : 'transparent', radio: sel === name ? '#EDEDED' : '#55555A', dotOn: sel === name ? '#EDEDED' : 'transparent',
+      pick: () => this.setState({ theme: name }) });
+    const nav = [['General','Engine, chat and projects'],['Appearance','Themes, icons, fonts'],['Engines','Claude Code, Codex, API keys'],['Hydra pairs','Leads, heads, recipes'],['Agents','Roles heads can run as'],['Skills','The /name library'],['MCP servers','Tools every turn gets'],['Code index','CodeGraph, auto-sync, 3D index'],['Agent tools','Safe edits, CLI tools'],['Remote access','Phone pairing'],['Vault','Saved logins for the browser'],['Plan usage','What is left per engine']]
+      .map(([name, sub]) => ({ name, sub, href: name === 'Remote access' ? 'SettingsRemote.dc.html' : '#', bg: name === 'Appearance' ? '#222224' : 'transparent', fg: name === 'Appearance' ? '#FFFFFF' : '#C8C8CC' }));
+    const W = (t, b, c) => ({ t, b, c });
+    const themes = [
+      T('Forge Dark', 'built in', '#0B0B0C', '#151516', '#EDEDED', '#A1A1AA', '#4ADE80'),
+      T('Forge Light', 'built in', '#FAFAFA', '#EDEDEF', '#18181B', '#7C3AED', '#16A34A'),
+      T('Tokyo Night', 'Zed', '#1A1B26', '#16161E', '#C0CAF5', '#7AA2F7', '#BB9AF7'),
+      T('Catppuccin Mocha', 'Zed', '#1E1E2E', '#181825', '#CDD6F4', '#CBA6F7', '#A6E3A1'),
+      T('Catppuccin Latte', 'Zed', '#EFF1F5', '#E6E9EF', '#4C4F69', '#8839EF', '#40A02B'),
+      T('Rosé Pine', 'Zed', '#191724', '#1F1D2E', '#E0DEF4', '#EBBCBA', '#9CCFD8'),
+      T('Gruvbox Dark', 'Zed', '#282828', '#1D2021', '#EBDBB2', '#FABD2F', '#B8BB26'),
+      T('One Dark', 'Zed', '#282C34', '#21252B', '#ABB2BF', '#C678DD', '#98C379')
+    ];
+    return {
+      nav,
+      themes,
+      theme: sel,
+      count: themes.length,
+      pv: themes.find(t => t.name === sel) || themes[0],
+      icons: [
+        { name: 'Forge (built in)', by: 'monochrome', ring: '#2A2A2D', sw: [W('TS','#1C1C1E','#C8C8CC'), W('RS','#1C1C1E','#C8C8CC'), W('MD','#1C1C1E','#C8C8CC'), W('{}','#1C1C1E','#C8C8CC')] },
+        { name: 'Material Icon Theme', by: 'Zed store', ring: '#EDEDED', sw: [W('TS','#1E3A5F','#60A5FA'), W('RS','#4A2A1A','#FB923C'), W('MD','#1E3A3A','#5EEAD4'), W('{}','#4A3F1A','#FACC15')] },
+        { name: 'Catppuccin Icons', by: 'Zed store', ring: '#2A2A2D', sw: [W('TS','#2A2E4A','#89B4FA'), W('RS','#3A2A2A','#FAB387'), W('MD','#2A3A3A','#94E2D5'), W('{}','#3A3A2A','#F9E2AF')] }
+      ]
+    };
+  }
+}
+
+</script>
+</body>
+</html>

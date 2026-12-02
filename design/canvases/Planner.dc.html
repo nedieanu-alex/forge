@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forge — Planner</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0B0B0C}
+a{color:#C8C8CC}a:hover{color:#FFFFFF}
+.m{color:#9A9AA0}.mono{font-family:'JetBrains Mono',monospace}
+.ib{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:7px;background:transparent;color:#9A9AA0;cursor:pointer;text-decoration:none}
+.ib:hover{background:#1A1A1C;color:#EDEDED}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:0 11px;height:28px;border-radius:7px;border:1px solid #2A2A2D;background:#151516;color:#EDEDED;font:500 12px Inter,sans-serif;cursor:pointer;text-decoration:none;white-space:nowrap}
+.btn:hover{background:#1C1C1E}
+.pri{background:#EDEDED;border-color:#EDEDED;color:#0B0B0C}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid #2A2A2D;border-radius:6px;font-size:11.5px;color:#C8C8CC;background:#141415}
+.card{border:1px solid #2A2A2D;border-radius:9px;background:#121213;padding:11px}
+.h2{margin:0;font:600 11px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#9A9AA0}
+.f{display:flex;align-items:center;gap:6px;padding:3px 8px;border-radius:6px;font-size:12.5px;color:#C8C8CC}
+.f:hover{background:#1A1A1C}
+.seg{display:flex;padding:2px;border:1px solid #2A2A2D;border-radius:8px;background:#121213;font-size:12px}
+.seg span{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:6px;color:#9A9AA0}
+.seg .on{background:#2A2A2D;color:#FFFFFF}
+</style>
+</helmet>
+<div style="height:900px;display:flex;flex-direction:column;background:#0B0B0C;color:#EDEDED;font:13px/1.45 Inter,system-ui,sans-serif;overflow:hidden">
+<div style="height:40px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid #222224;background:#0F0F10">
+<svg width="20" height="20" viewBox="2 -10 100 100" role="img" aria-label="Forge"><path d="M10 34H64C77 34 88 35.5 95 39C87 43.5 76 47 64 48C58.5 49.5 56 53.5 56 59C56 64.5 60.5 68.5 67 70.5V78H29V70.5C35.5 68.5 40 64.5 40 59C40 53.5 37.5 49.5 32 48H17C13.1 48 10 44.9 10 41Z" fill="#FF5A1F"></path><path d="M36 1Q38.24 12.76 50 15Q38.24 17.240000000000002 36 29Q33.76 17.240000000000002 22 15Q33.76 12.76 36 1Z" fill="#FF5A1F"></path><path d="M56 -1Q57.28 5.72 64 7Q57.28 8.28 56 15Q54.72 8.28 48 7Q54.72 5.72 56 -1Z" fill="#FF5A1F"></path></svg>
+<div class="seg"><span class="on"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"></path></svg>Code</span><span class=""><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"></path></svg>SEO</span><span class=""><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h5v5H4zM15 14h5v5h-5zM9 7.5h3a2 2 0 012 2V14M17.5 14v-2"></path></svg>Automations</span></div><button class="btn" style="border-color:transparent;background:transparent;font-weight:600;font-size:12.5px">nedware-v2 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10l5 5 5-5"></path></svg></button><span class="chip"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9c0 6-12 3-12 9"></path></svg> main</span><div class="seg"><span class="">Agentic</span><span class="on">IDE</span></div>
+<div style="flex:1;display:flex;justify-content:center;min-width:120px"><div class="m" style="width:min(420px,100%);height:26px;display:flex;align-items:center;gap:7px;padding:0 10px;border:1px solid #2A2A2D;border-radius:7px;background:#141415;font-size:12px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4"></path></svg>Search files, run commands…<span class="mono" style="margin-left:auto;font-size:11px">Ctrl+K</span></div></div>
+<span class="chip" style="font-size:12.5px">All projects</span>
+<div style="flex:1"></div>
+<div style="display:flex;padding:3px;border:1px solid #2A2A2D;border-radius:9px;background:#141415;font-size:12.5px"><span style="padding:4px 12px;border-radius:6px;background:#2A2A2D;color:#FFFFFF">Board</span><span class="m" style="padding:4px 12px">Graph</span><span class="m" style="padding:4px 12px">Timeline</span></div>
+<button class="btn">+ New task</button>
+
+<a class="ib" href="Browser.dc.html" aria-label="Agent browser" style=""><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"></path></svg></a><a class="ib" href="#" aria-label="Toggle left sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16"></path></svg></a><a class="ib" href="#" aria-label="Toggle bottom panel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM3 15h18"></path></svg></a><a class="ib" href="#" aria-label="Toggle right panel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM15 4v16"></path></svg></a><a class="ib" href="SettingsAppearance.dc.html" aria-label="Settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M4.9 4.9L7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a>
+</div>
+<div style="flex:1;display:flex;min-height:0">
+<nav aria-label="Activity" style="width:46px;flex:none;display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 0;border-right:1px solid #222224;background:#0F0F10"><a class="ib" href="Main.dc.html" aria-label="Sessions" title="Sessions"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"></path></svg></a><a class="ib" href="IDE.dc.html" aria-label="Explorer" title="Explorer"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v4h4"></path></svg></a><a class="ib" href="#" aria-label="Search" title="Search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4"></path></svg></a><a class="ib" href="#" aria-label="Source control" title="Source control"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9c0 6-12 3-12 9"></path></svg></a><a class="ib" href="#" aria-label="Specs" title="Specs"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h4"></path></svg></a><a class="ib" href="Planner.dc.html" aria-label="Planner" title="Planner" style="background:#222224;color:#FFFFFF;box-shadow:inset 2px 0 0 #EDEDED"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h4v14H4zM10 5h4v9h-4zM16 5h4v6h-4z"></path></svg></a><a class="ib" href="Artifacts.dc.html" aria-label="Artifacts" title="Artifacts"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM3 9h18M9 9v11"></path></svg></a><a class="ib" href="#" aria-label="Tests" title="Tests"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 002 3h10a2 2 0 002-3l-5-9V3"></path></svg></a><a class="ib" href="#" aria-label="Docs" title="Docs"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5a2 2 0 012-2h13v16H6a2 2 0 00-2 2zM4 19V5"></path></svg></a><a class="ib" href="Evidence.dc.html" aria-label="Evidence" title="Evidence"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v5M14 3v4h4M6 3v18h6M16 19a3 3 0 100-6 3 3 0 000 6zM21 21l-2.8-2.8"></path></svg></a><a class="ib" href="Automations.dc.html" aria-label="Automations for this project" title="Automations for this project"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h5v5H4zM15 14h5v5h-5zM9 7.5h3a2 2 0 012 2V14M17.5 14v-2"></path></svg></a><a class="ib" href="SEO.dc.html" aria-label="SEO for this project" title="SEO for this project"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"></path></svg></a><div style="flex:1"></div><div style="display:flex;flex-direction:column;gap:6px;margin-bottom:6px"><span title="Claude Code plan left" style="display:inline-flex"><svg width="22" height="22" viewBox="0 0 22 22" role="img" aria-label="Claude Code plan left"><circle cx="11" cy="11" r="8" fill="none" stroke="#2A2A2D" stroke-width="2.5"></circle><circle cx="11" cy="11" r="8" fill="none" stroke="#E8875B" stroke-width="2.5" stroke-dasharray="36.2 50.3" transform="rotate(-90 11 11)"></circle></svg></span><span title="Codex plan left" style="display:inline-flex"><svg width="22" height="22" viewBox="0 0 22 22" role="img" aria-label="Codex plan left"><circle cx="11" cy="11" r="8" fill="none" stroke="#2A2A2D" stroke-width="2.5"></circle><circle cx="11" cy="11" r="8" fill="none" stroke="#EDEDED" stroke-width="2.5" stroke-dasharray="47.8 50.3" transform="rotate(-90 11 11)"></circle></svg></span></div><a class="ib" href="SettingsAppearance.dc.html" aria-label="Settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M4.9 4.9L7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a></nav>
+<main style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;padding:18px 20px;gap:14px;overflow:auto">
+<div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap">
+<h1 style="margin:0;font:600 20px Inter,sans-serif">Planner</h1>
+<span class="m" style="font-size:13px">Every agent, every project, live. Drag a card to reprioritise; click one to open its session.</span>
+</div>
+<div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;flex:1;min-height:0">
+<sc-for list="{{cols}}" as="col" hint-placeholder-count="5">
+<section style="display:flex;flex-direction:column;gap:10px;background:#0F0F10;border:1px solid #222224;border-radius:12px;padding:10px">
+<div style="display:flex;align-items:center;gap:8px;padding:2px 4px"><span style="width:8px;height:8px;border-radius:50%;background:{{col.color}}"></span><b style="font-weight:600;font-size:13px">{{col.name}}</b><span class="m" style="margin-left:auto;font-size:12px">{{col.count}}</span></div>
+<sc-for list="{{col.cards}}" as="c" hint-placeholder-count="2">
+<div class="card" style="display:flex;flex-direction:column;gap:8px;border-color:{{c.border}}">
+<div style="font-size:13.5px;font-weight:500">{{c.title}}</div>
+<div class="m" style="font-size:12px">{{c.project}}</div>
+<div style="display:flex;gap:6px;flex-wrap:wrap"><span class="chip">{{c.agent}}</span><sc-if value="{{c.tree}}" hint-placeholder-val="{{true}}"><span class="chip">worktree</span></sc-if></div>
+<sc-if value="{{c.hasBar}}" hint-placeholder-val="{{true}}"><div style="height:4px;border-radius:2px;background:#2A2A2D"><div style="height:100%;border-radius:2px;width:{{c.pct}};background:{{c.color}}"></div></div></sc-if>
+<div class="m mono" style="font-size:11px;display:flex"><span>{{c.meta}}</span><span style="margin-left:auto">{{c.tokens}}</span></div>
+<sc-if value="{{c.ask}}" hint-placeholder-val="{{false}}"><div style="font-size:12.5px;padding:8px;border-radius:8px;background:#2A2114;color:#F6D29A">{{c.ask}}</div><div style="display:flex;gap:6px"><button class="btn" style="height:28px;background:#EDEDED;border-color:#EDEDED;color:#0B0B0C">Approve</button><button class="btn" style="height:28px">Answer</button></div></sc-if>
+</div>
+</sc-for>
+</section>
+</sc-for>
+</div>
+</main>
+<aside style="width:330px;flex:none;border-left:1px solid #222224;background:#0F0F10;padding:16px;display:flex;flex-direction:column;gap:16px;overflow:auto">
+<div><p class="h2">Selected</p><div style="font:600 16px Inter,sans-serif;margin-top:6px">Blog pagination</div><div class="m" style="font-size:12.5px">nedware-v2 · started 6 min ago</div></div>
+<div>
+<p class="h2" style="margin-bottom:10px">Agent tree</p>
+<div style="display:flex;flex-direction:column;align-items:stretch">
+<div class="card" style="padding:9px 12px;border-color:#3F3F46"><div style="font-size:13px;font-weight:600">Lead · Claude Opus</div><div class="m" style="font-size:12px">planning, reviewing</div></div>
+<div style="margin-left:22px;border-left:1px dashed #3F3F46;padding:10px 0 0 14px;display:flex;flex-direction:column;gap:8px">
+<div class="card" style="padding:9px 12px"><div style="display:flex;font-size:13px"><b style="font-weight:600">Head 1 · Codex</b><span style="margin-left:auto;color:#A1A1AA;font-size:12px">building</span></div><div class="m" style="font-size:12px">Paged query + ?page=</div></div>
+<div class="card" style="padding:9px 12px"><div style="display:flex;font-size:13px"><b style="font-weight:600">Head 2 · Codex</b><span style="margin-left:auto;color:#FBBF24;font-size:12px">testing</span></div><div class="m" style="font-size:12px">Pager UI + tests</div></div>
+<div class="card" style="padding:9px 12px;opacity:.6"><div style="display:flex;font-size:13px"><b style="font-weight:600">Verifier · Sonnet</b><span class="m" style="margin-left:auto;font-size:12px">waiting</span></div><div class="m" style="font-size:12px">Runs checks after merge</div></div>
+</div>
+</div>
+</div>
+<div>
+<p class="h2" style="margin-bottom:10px">Timeline</p>
+<div style="display:flex;flex-direction:column;gap:7px;font-size:11.5px" class="m">
+<div style="display:flex;align-items:center;gap:8px"><span style="width:52px">Lead</span><div style="flex:1;height:8px;border-radius:4px;background:#2A2A2D;position:relative"><div style="position:absolute;left:0;width:22%;height:100%;border-radius:4px;background:#A1A1AA"></div><div style="position:absolute;left:84%;width:16%;height:100%;border-radius:4px;background:#3F3F46"></div></div></div>
+<div style="display:flex;align-items:center;gap:8px"><span style="width:52px">Head 1</span><div style="flex:1;height:8px;border-radius:4px;background:#2A2A2D;position:relative"><div style="position:absolute;left:22%;width:50%;height:100%;border-radius:4px;background:#A1A1AA"></div></div></div>
+<div style="display:flex;align-items:center;gap:8px"><span style="width:52px">Head 2</span><div style="flex:1;height:8px;border-radius:4px;background:#2A2A2D;position:relative"><div style="position:absolute;left:22%;width:62%;height:100%;border-radius:4px;background:#FBBF24"></div></div></div>
+</div>
+</div>
+<div>
+<p class="h2" style="margin-bottom:8px">Live log</p>
+<div class="mono" style="font-size:11.5px;line-height:19px;color:#C8C8CC;background:#0B0B0C;border:1px solid #222224;border-radius:8px;padding:10px">
+<div><span class="m">17:41</span> head-2 ran npm test → 3 passed</div>
+<div><span class="m">17:40</span> head-1 edited src/lib/posts.ts</div>
+<div><span class="m">17:39</span> index.explore "Pager" → 2 symbols</div>
+<div><span class="m">17:38</span> lead spawned 2 heads</div>
+</div>
+</div>
+<div style="display:flex;gap:8px"><a href="Main.dc.html" class="btn" style="text-decoration:none">Open session</a><button class="btn" style="color:#F87171">Stop all</button></div>
+</aside>
+</div>
+<footer class="m" style="height:24px;flex:none;display:flex;align-items:center;gap:16px;padding:0 10px;border-top:1px solid #222224;background:#0F0F10;font-size:11px"><span style="display:flex;align-items:center;gap:5px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9c0 6-12 3-12 9"></path></svg>main</span><span style="display:flex;align-items:center;gap:5px"><span style="width:6px;height:6px;border-radius:50%;background:#4ADE80"></span>Index synced</span><span style="margin-left:auto">Terminal</span><span>Remote · 1 phone</span><span>Forge 0.1</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const c = (title, project, agent, o) => Object.assign({ title, project, agent, tree: true, hasBar: false, pct: '0%', meta: '', tokens: '', ask: '', border: '#2A2A2D' }, o);
+    const cols = [
+      { name: 'Queued', color: '#6B6B70', cards: [
+        c('SEO: refresh meta descriptions', 'nedware.ro · SEO bot', 'Sonnet', { tree: false, meta: 'scheduled 22:00' }),
+        c('Level select polish', 'dungeon-jump', 'Codex', { meta: 'after current run' })
+      ]},
+      { name: 'Running', color: '#A1A1AA', cards: [
+        c('Blog pagination', 'nedware-v2', 'Opus → 2 Codex', { hasBar: true, pct: '70%', meta: '6m 12s', tokens: '41k', border: '#3F3F46' }),
+        c('Weekly site audit', 'nedware.ro · SEO bot', 'Haiku', { tree: false, hasBar: true, pct: '35%', meta: '1m 40s', tokens: '8k' })
+      ]},
+      { name: 'Needs you', color: '#FBBF24', cards: [
+        c('Admin login flow', 'nedware-v2', 'Opus', { meta: 'waiting 3m', tokens: '22k', ask: 'Plan ready: add rate limiting to /admin/login? 4 steps.', border: '#5A4A2A' })
+      ]},
+      { name: 'Review', color: '#A78BFA', cards: [
+        c('Contact form validation', 'nedware-v2', 'Sonnet', { meta: '+84 −12 · tests pass', tokens: '19k' })
+      ]},
+      { name: 'Done', color: '#4ADE80', cards: [
+        c('Hero redesign', 'nedware-v2', 'Opus', { meta: 'merged 1h ago', tokens: '57k' }),
+        c('Sitemap.xml + robots', 'nedware.ro · SEO bot', 'Haiku', { tree: false, meta: 'merged today', tokens: '6k' })
+      ]}
+    ].map(col => ({ ...col, count: col.cards.length, cards: col.cards.map(k => ({ ...k, color: col.color })) }));
+    return { cols };
+  }
+}
+
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{
+  "model": "claude-opus-5-5",
+  "env": {
+    "CARGO_HOME": "G:\\Forge\\.toolchain\\cargo",
+    "RUSTUP_HOME": "G:\\Forge\\.toolchain\\rustup",
+    "TEMP": "G:\\Forge\\.tmp",
+    "TMP": "G:\\Forge\\.tmp",
+    "npm_config_cache": "G:\\Forge\\.tools\\npm-cache",
+    "npm_config_prefix": "G:\\Forge\\.tools\\node-global",
+    "PIP_CACHE_DIR": "G:\\Forge\\.tools\\pip-cache",
+    "PLAYWRIGHT_BROWSERS_PATH": "G:\\Forge\\.tools\\browsers",
+    "CODEGRAPH_TELEMETRY": "0",
+    "CARGO_TARGET_DIR": "G:\\Forge\\target"
+  }
+}

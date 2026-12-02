@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forge — Artifacts</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0B0B0C}
+a{color:#C8C8CC}a:hover{color:#FFFFFF}
+.m{color:#9A9AA0}.mono{font-family:'JetBrains Mono',monospace}
+.ib{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:7px;background:transparent;color:#9A9AA0;cursor:pointer;text-decoration:none}
+.ib:hover{background:#1A1A1C;color:#EDEDED}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:0 11px;height:28px;border-radius:7px;border:1px solid #2A2A2D;background:#151516;color:#EDEDED;font:500 12px Inter,sans-serif;cursor:pointer;text-decoration:none;white-space:nowrap}
+.btn:hover{background:#1C1C1E}
+.pri{background:#EDEDED;border-color:#EDEDED;color:#0B0B0C}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid #2A2A2D;border-radius:6px;font-size:11.5px;color:#C8C8CC;background:#141415}
+.card{border:1px solid #2A2A2D;border-radius:9px;background:#121213;padding:11px}
+.h2{margin:0;font:600 11px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#9A9AA0}
+.f{display:flex;align-items:center;gap:6px;padding:3px 8px;border-radius:6px;font-size:12.5px;color:#C8C8CC}
+.f:hover{background:#1A1A1C}
+.seg{display:flex;padding:2px;border:1px solid #2A2A2D;border-radius:8px;background:#121213;font-size:12px}
+.seg span{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:6px;color:#9A9AA0}
+.seg .on{background:#2A2A2D;color:#FFFFFF}
+</style>
+</helmet>
+<div style="height:900px;display:flex;flex-direction:column;background:#0B0B0C;color:#EDEDED;font:13px/1.45 Inter,system-ui,sans-serif;overflow:hidden">
+<div style="height:40px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid #222224;background:#0F0F10">
+<svg width="20" height="20" viewBox="2 -10 100 100" role="img" aria-label="Forge"><path d="M10 34H64C77 34 88 35.5 95 39C87 43.5 76 47 64 48C58.5 49.5 56 53.5 56 59C56 64.5 60.5 68.5 67 70.5V78H29V70.5C35.5 68.5 40 64.5 40 59C40 53.5 37.5 49.5 32 48H17C13.1 48 10 44.9 10 41Z" fill="#FF5A1F"></path><path d="M36 1Q38.24 12.76 50 15Q38.24 17.240000000000002 36 29Q33.76 17.240000000000002 22 15Q33.76 12.76 36 1Z" fill="#FF5A1F"></path><path d="M56 -1Q57.28 5.72 64 7Q57.28 8.28 56 15Q54.72 8.28 48 7Q54.72 5.72 56 -1Z" fill="#FF5A1F"></path></svg>
+<div class="seg"><span class="on"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"></path></svg>Code</span><span class=""><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"></path></svg>SEO</span><span class=""><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h5v5H4zM15 14h5v5h-5zM9 7.5h3a2 2 0 012 2V14M17.5 14v-2"></path></svg>Automations</span></div><button class="btn" style="border-color:transparent;background:transparent;font-weight:600;font-size:12.5px">nedware-v2 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10l5 5 5-5"></path></svg></button><span class="chip"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9c0 6-12 3-12 9"></path></svg> main</span><div class="seg"><span class="">Agentic</span><span class="on">IDE</span></div>
+<div style="flex:1;display:flex;justify-content:center;min-width:120px"><div class="m" style="width:min(420px,100%);height:26px;display:flex;align-items:center;gap:7px;padding:0 10px;border:1px solid #2A2A2D;border-radius:7px;background:#141415;font-size:12px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4"></path></svg>Search files, run commands…<span class="mono" style="margin-left:auto;font-size:11px">Ctrl+K</span></div></div>
+<span class="chip" style="font-size:12.5px">Landing page v2 <span class="m">· design canvas</span></span>
+<span style="display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:6px;background:#3A1C1C;color:#FFB4AC;font:600 11px Inter,sans-serif;letter-spacing:.06em">● LIVE</span>
+<div style="flex:1"></div>
+<button class="btn">▶ Play prototype</button>
+<button class="btn">Share</button>
+<button class="btn" style="background:#EDEDED;border-color:#EDEDED;color:#0B0B0C">Export</button>
+
+<a class="ib" href="Browser.dc.html" aria-label="Agent browser" style=""><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"></path></svg></a><a class="ib" href="#" aria-label="Toggle left sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16"></path></svg></a><a class="ib" href="#" aria-label="Toggle bottom panel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM3 15h18"></path></svg></a><a class="ib" href="#" aria-label="Toggle right panel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM15 4v16"></path></svg></a><a class="ib" href="SettingsAppearance.dc.html" aria-label="Settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M4.9 4.9L7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a>
+</div>
+<div style="flex:1;display:flex;min-height:0">
+<nav aria-label="Activity" style="width:46px;flex:none;display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 0;border-right:1px solid #222224;background:#0F0F10"><a class="ib" href="Main.dc.html" aria-label="Sessions" title="Sessions"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"></path></svg></a><a class="ib" href="IDE.dc.html" aria-label="Explorer" title="Explorer"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v4h4"></path></svg></a><a class="ib" href="#" aria-label="Search" title="Search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4"></path></svg></a><a class="ib" href="#" aria-label="Source control" title="Source control"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9c0 6-12 3-12 9"></path></svg></a><a class="ib" href="#" aria-label="Specs" title="Specs"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h4"></path></svg></a><a class="ib" href="Planner.dc.html" aria-label="Planner" title="Planner"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h4v14H4zM10 5h4v9h-4zM16 5h4v6h-4z"></path></svg></a><a class="ib" href="Artifacts.dc.html" aria-label="Artifacts" title="Artifacts" style="background:#222224;color:#FFFFFF;box-shadow:inset 2px 0 0 #EDEDED"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM3 9h18M9 9v11"></path></svg></a><a class="ib" href="#" aria-label="Tests" title="Tests"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 002 3h10a2 2 0 002-3l-5-9V3"></path></svg></a><a class="ib" href="#" aria-label="Docs" title="Docs"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5a2 2 0 012-2h13v16H6a2 2 0 00-2 2zM4 19V5"></path></svg></a><a class="ib" href="Evidence.dc.html" aria-label="Evidence" title="Evidence"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v5M14 3v4h4M6 3v18h6M16 19a3 3 0 100-6 3 3 0 000 6zM21 21l-2.8-2.8"></path></svg></a><a class="ib" href="Automations.dc.html" aria-label="Automations for this project" title="Automations for this project"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h5v5H4zM15 14h5v5h-5zM9 7.5h3a2 2 0 012 2V14M17.5 14v-2"></path></svg></a><a class="ib" href="SEO.dc.html" aria-label="SEO for this project" title="SEO for this project"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"></path></svg></a><div style="flex:1"></div><div style="display:flex;flex-direction:column;gap:6px;margin-bottom:6px"><span title="Claude Code plan left" style="display:inline-flex"><svg width="22" height="22" viewBox="0 0 22 22" role="img" aria-label="Claude Code plan left"><circle cx="11" cy="11" r="8" fill="none" stroke="#2A2A2D" stroke-width="2.5"></circle><circle cx="11" cy="11" r="8" fill="none" stroke="#E8875B" stroke-width="2.5" stroke-dasharray="36.2 50.3" transform="rotate(-90 11 11)"></circle></svg></span><span title="Codex plan left" style="display:inline-flex"><svg width="22" height="22" viewBox="0 0 22 22" role="img" aria-label="Codex plan left"><circle cx="11" cy="11" r="8" fill="none" stroke="#2A2A2D" stroke-width="2.5"></circle><circle cx="11" cy="11" r="8" fill="none" stroke="#EDEDED" stroke-width="2.5" stroke-dasharray="47.8 50.3" transform="rotate(-90 11 11)"></circle></svg></span></div><a class="ib" href="SettingsAppearance.dc.html" aria-label="Settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M4.9 4.9L7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a></nav>
+<aside style="width:230px;flex:none;border-right:1px solid #222224;background:#0F0F10;padding:14px 10px;display:flex;flex-direction:column;gap:4px;overflow:auto">
+<p class="h2" style="padding:0 8px 6px">New artifact</p>
+<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:0 4px 10px">
+<sc-for list="{{types}}" as="t" hint-placeholder-count="6"><div style="padding:8px;border:1px solid #2A2A2D;border-radius:8px;font-size:12px;text-align:center;background:#141415">{{t}}</div></sc-for>
+</div>
+<p class="h2" style="padding:8px 8px 6px">Pages</p>
+<div class="f" style="background:#1A1A1C;color:#EDEDED">Landing — desktop</div>
+<div class="f">Landing — phone</div>
+<p class="h2" style="padding:14px 8px 6px">Layers</p>
+<div class="f">▾ Hero</div>
+<div class="f" style="padding-left:22px;background:#2A2A2D;color:#FFFFFF">Headline <span style="margin-left:auto;font-size:10.5px;color:#F87171">agent</span></div>
+<div class="f" style="padding-left:22px">Subtitle</div>
+<div class="f" style="padding-left:22px">CTA button</div>
+<div class="f">▸ Services</div>
+<div class="f">▸ Projects</div>
+<div class="f">▸ Footer</div>
+<p class="h2" style="padding:14px 8px 6px">Library</p>
+<div class="f">Forge canvases</div>
+<div class="f">nedware brand system</div>
+<div class="f">Q4 SEO report · doc</div>
+</aside>
+<main style="flex:999 1 560px;min-width:0;position:relative;overflow:hidden;background:#0B0B0C;background-image:radial-gradient(#222224 1px,transparent 1px);background-size:22px 22px">
+<div style="position:absolute;left:40px;top:34px;display:flex;gap:56px;align-items:flex-start">
+<div>
+<div class="m" style="font-size:12px;margin-bottom:6px">Landing — desktop · 1440</div>
+<div style="width:520px;border-radius:6px;background:#121212;color:#F3F1EC;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.4)">
+<div style="display:flex;gap:16px;padding:12px 18px;font-size:10.5px;border-bottom:1px solid #262626"><b style="font:700 12px Inter,sans-serif">NEDWARE</b><span style="margin-left:auto">Servicii</span><span>Proiecte</span><span>Contact</span></div>
+<div style="padding:30px 22px 26px;position:relative">
+<div style="font:600 25px/1.15 Inter,sans-serif;max-width:360px;outline:2px solid #F87171;outline-offset:6px;border-radius:2px">Construim software care lucrează pentru afacerea ta</div>
+<div style="position:absolute;left:22px;top:6px;padding:2px 7px;border-radius:5px;background:#F87171;color:#fff;font:600 10px Inter,sans-serif">Agent · editing text</div>
+<div style="font-size:11.5px;color:#B8B4AA;margin:14px 0 16px;max-width:340px">Aplicații web, site-uri și automatizări.</div>
+<span style="display:inline-block;padding:7px 14px;border-radius:7px;background:#FF6A2B;color:#121212;font:600 11px Inter,sans-serif">Începe un proiect</span>
+</div>
+<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:0 22px 22px"><div style="height:70px;border-radius:6px;background:#1E1E1E"></div><div style="height:70px;border-radius:6px;background:#1E1E1E"></div><div style="height:70px;border-radius:6px;background:#1E1E1E"></div></div>
+</div>
+</div>
+<div>
+<div class="m" style="font-size:12px;margin-bottom:6px">Landing — phone · 390</div>
+<div style="width:190px;border-radius:14px;background:#121212;color:#F3F1EC;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.4);padding:14px 12px">
+<b style="font:700 10px Inter,sans-serif">NEDWARE</b>
+<div style="font:600 15px/1.2 Inter,sans-serif;margin:18px 0 8px">Construim software care lucrează pentru afacerea ta</div>
+<div style="font-size:9.5px;color:#B8B4AA;margin-bottom:12px">Aplicații web, site-uri și automatizări.</div>
+<span style="display:inline-block;padding:5px 10px;border-radius:6px;background:#FF6A2B;color:#121212;font:600 9.5px Inter,sans-serif">Începe un proiect</span>
+<div style="height:60px;border-radius:6px;background:#1E1E1E;margin-top:14px"></div><div style="height:60px;border-radius:6px;background:#1E1E1E;margin-top:8px"></div>
+</div>
+</div>
+</div>
+<div style="position:absolute;left:50%;bottom:22px;transform:translateX(-50%);display:flex;gap:4px;padding:6px;border:1px solid #2A2A2D;border-radius:12px;background:#141415">
+<sc-for list="{{tools}}" as="t" hint-placeholder-count="6"><button aria-label="{{t.label}}" style="width:34px;height:34px;border:0;border-radius:8px;background:{{t.bg}};color:#EDEDED;font:600 12px Inter,sans-serif;cursor:pointer">{{t.k}}</button></sc-for>
+</div>
+<div class="mono m" style="position:absolute;right:18px;bottom:28px;font-size:11.5px">42%</div>
+</main>
+<aside style="width:340px;flex:none;border-left:1px solid #222224;background:#0F0F10;display:flex;flex-direction:column">
+<div style="display:flex;gap:16px;padding:12px 16px;font-size:12.5px;border-bottom:1px solid #222224"><span class="m">Design</span><span style="color:#EDEDED;border-bottom:2px solid #A1A1AA;padding-bottom:4px">Agent</span><span class="m">Comments 2</span><span class="m">Export</span></div>
+<div style="flex:1;overflow:auto;padding:14px 16px;display:flex;flex-direction:column;gap:11px;font-size:13px">
+<div style="align-self:flex-end;padding:9px 12px;border-radius:10px;background:#1C1C1E;max-width:250px">Make the headline punchier and match it on the phone frame.</div>
+<div class="card" style="padding:10px 12px;display:flex;flex-direction:column;gap:5px">
+<div class="mono" style="font-size:12px"><span style="color:#C8C8CC">get_tree</span> <span class="m">Hero · 4 layers</span></div>
+<div class="mono" style="font-size:12px"><span style="color:#C8C8CC">set_text</span> <span class="m">Headline ×2 frames</span></div>
+<div class="mono" style="font-size:12px"><span style="color:#C8C8CC">update_styles</span> <span class="m">size 25 → 28</span></div>
+</div>
+<div>Updated the headline on both frames and bumped its size. Want a version with the orange accent on "afacerea ta"?</div>
+<div style="display:flex;gap:6px;flex-wrap:wrap"><span class="chip">Try accent version</span><span class="chip">Undo</span><span class="chip">Hand off to IDE</span></div>
+<div class="card" style="background:#10161C;border-color:#1E3A30;margin-top:4px"><div style="font-size:12.5px;font-weight:600;color:#7FE3BC">This edit: 1.3k tokens</div><div class="m" style="font-size:12px">Read a 4-layer summary, patched 3 properties. Nothing was rewritten.</div></div>
+</div>
+<div style="padding:12px 16px;border-top:1px solid #222224">
+<label for="ed" style="position:absolute;left:-9999px">Ask the design agent</label>
+<input id="ed" placeholder="Describe a change · select layers to focus" style="width:100%;box-sizing:border-box;height:38px;padding:0 12px;border:1px solid #333336;border-radius:10px;background:#141415;color:#EDEDED;font:13px Inter,sans-serif;outline:0">
+</div>
+</aside>
+</div>
+<footer class="m" style="height:24px;flex:none;display:flex;align-items:center;gap:16px;padding:0 10px;border-top:1px solid #222224;background:#0F0F10;font-size:11px"><span style="display:flex;align-items:center;gap:5px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9c0 6-12 3-12 9"></path></svg>main</span><span style="display:flex;align-items:center;gap:5px"><span style="width:6px;height:6px;border-radius:50%;background:#4ADE80"></span>Index synced</span><span style="margin-left:auto">Terminal</span><span>Remote · 1 phone</span><span>Forge 0.1</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = (k, label, on) => ({ k, label, bg: on ? '#5B6CF0' : 'transparent' });
+    return {
+      types: ['Design', 'Doc', 'Slides', 'Dashboard', 'Whiteboard', 'Sheet'],
+      tools: [t('V', 'Select', true), t('F', 'Frame'), t('R', 'Rectangle'), t('T', 'Text'), t('C', 'Comment'), t('H', 'Hand')]
+    };
+  }
+}
+
+</script>
+</body>
+</html>

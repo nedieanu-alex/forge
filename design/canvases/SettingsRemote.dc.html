@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forge — Settings, Remote access</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0B0B0C}
+a{color:#C8C8CC}a:hover{color:#FFFFFF}
+.m{color:#9A9AA0}.mono{font-family:'JetBrains Mono',monospace}
+.ib{width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:7px;background:transparent;color:#9A9AA0;cursor:pointer;text-decoration:none}
+.ib:hover{background:#1A1A1C;color:#EDEDED}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:0 11px;height:28px;border-radius:7px;border:1px solid #2A2A2D;background:#151516;color:#EDEDED;font:500 12px Inter,sans-serif;cursor:pointer;text-decoration:none;white-space:nowrap}
+.btn:hover{background:#1C1C1E}
+.pri{background:#EDEDED;border-color:#EDEDED;color:#0B0B0C}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid #2A2A2D;border-radius:6px;font-size:11.5px;color:#C8C8CC;background:#141415}
+.card{border:1px solid #2A2A2D;border-radius:9px;background:#121213;padding:11px}
+.h2{margin:0;font:600 11px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#9A9AA0}
+.f{display:flex;align-items:center;gap:6px;padding:3px 8px;border-radius:6px;font-size:12.5px;color:#C8C8CC}
+.f:hover{background:#1A1A1C}
+.seg{display:flex;padding:2px;border:1px solid #2A2A2D;border-radius:8px;background:#121213;font-size:12px}
+.seg span{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:6px;color:#9A9AA0}
+.seg .on{background:#2A2A2D;color:#FFFFFF}
+</style>
+</helmet>
+<div style="height:900px;display:flex;flex-direction:column;background:#0B0B0C;color:#EDEDED;font:13px/1.45 Inter,system-ui,sans-serif;overflow:hidden">
+<div style="height:40px;flex:none;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid #222224;background:#0F0F10">
+<svg width="20" height="20" viewBox="2 -10 100 100" role="img" aria-label="Forge"><path d="M10 34H64C77 34 88 35.5 95 39C87 43.5 76 47 64 48C58.5 49.5 56 53.5 56 59C56 64.5 60.5 68.5 67 70.5V78H29V70.5C35.5 68.5 40 64.5 40 59C40 53.5 37.5 49.5 32 48H17C13.1 48 10 44.9 10 41Z" fill="#FF5A1F"></path><path d="M36 1Q38.24 12.76 50 15Q38.24 17.240000000000002 36 29Q33.76 17.240000000000002 22 15Q33.76 12.76 36 1Z" fill="#FF5A1F"></path><path d="M56 -1Q57.28 5.72 64 7Q57.28 8.28 56 15Q54.72 8.28 48 7Q54.72 5.72 56 -1Z" fill="#FF5A1F"></path></svg>
+<div class="seg"><span class="on"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5"></path></svg>Code</span><span class=""><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"></path></svg>SEO</span><span class=""><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h5v5H4zM15 14h5v5h-5zM9 7.5h3a2 2 0 012 2V14M17.5 14v-2"></path></svg>Automations</span></div><button class="btn" style="border-color:transparent;background:transparent;font-weight:600;font-size:12.5px">nedware-v2 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10l5 5 5-5"></path></svg></button><span class="chip"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9c0 6-12 3-12 9"></path></svg> main</span><div class="seg"><span class="">Agentic</span><span class="on">IDE</span></div>
+<div style="flex:1;display:flex;justify-content:center;min-width:120px"><div class="m" style="width:min(420px,100%);height:26px;display:flex;align-items:center;gap:7px;padding:0 10px;border:1px solid #2A2A2D;border-radius:7px;background:#141415;font-size:12px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-4-4"></path></svg>Search files, run commands…<span class="mono" style="margin-left:auto;font-size:11px">Ctrl+K</span></div></div>
+
+<a class="ib" href="Browser.dc.html" aria-label="Agent browser" style=""><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"></path></svg></a><a class="ib" href="#" aria-label="Toggle left sidebar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 4v16"></path></svg></a><a class="ib" href="#" aria-label="Toggle bottom panel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM3 15h18"></path></svg></a><a class="ib" href="#" aria-label="Toggle right panel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM15 4v16"></path></svg></a><a class="ib" href="SettingsAppearance.dc.html" aria-label="Settings"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v3M12 19v3M4.9 4.9L7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg></a>
+</div>
+<div style="flex:1;display:flex;min-height:0">
+<nav aria-label="Settings sections" style="width:230px;flex:none;border-right:1px solid #222224;background:#0F0F10;padding:12px 8px;display:flex;flex-direction:column;gap:2px;overflow:auto">
+<p class="h2" style="padding:0 8px 8px">Settings</p>
+<sc-for list="{{nav}}" as="n" hint-placeholder-count="12">
+<a href="{{n.href}}" style="display:block;padding:6px 9px;border-radius:7px;text-decoration:none;background:{{n.bg}};color:{{n.fg}}"><div style="font-size:12.5px;font-weight:500">{{n.name}}</div><div class="m" style="font-size:11px">{{n.sub}}</div></a>
+</sc-for>
+</nav>
+<main style="flex:999 1 560px;min-width:0;overflow:auto">
+<div style="max-width:900px;margin:0 auto;padding:22px 28px;display:flex;flex-direction:column;gap:24px">
+<div><h1 style="margin:0;font:600 18px Inter,sans-serif">Remote access</h1><p class="m" style="margin:4px 0 0;font-size:12.5px">Control Forge from your phone. Off by default; the app only listens on this computer until you turn it on.</p></div>
+<section style="display:flex;flex-direction:column;gap:10px">
+<p class="h2">How your phone reaches this computer</p>
+<div class="seg" style="align-self:flex-start;font-size:12.5px"><span>Off</span><span>Same Wi-Fi</span><span class="on">Tailscale</span></div>
+<div class="card" style="display:flex;align-items:center;gap:10px;font-size:12.5px"><span style="width:7px;height:7px;border-radius:50%;background:#4ADE80"></span>Tailscale connected<span class="mono m" style="font-size:11.5px">desktop-pc.tail1234.ts.net</span><span class="m" style="margin-left:auto;font-size:11.5px">Encrypted, private to your devices</span></div>
+</section>
+<section style="display:grid;grid-template-columns:auto minmax(0,1fr);gap:22px;align-items:start">
+<div class="card" style="padding:14px;background:#FFFFFF;border-color:#FFFFFF">
+<div style="display:grid;grid-template-columns:repeat(21,7px);gap:0">
+<sc-for list="{{qr}}" as="q" hint-placeholder-count="441"><span style="width:7px;height:7px;background:{{q}}"></span></sc-for>
+</div>
+</div>
+<div style="display:flex;flex-direction:column;gap:10px">
+<p class="h2">Pair a phone</p>
+<div style="font-size:13px">Scan with your phone's camera, then tap <b style="font-weight:600">Confirm</b> on the page that opens.</div>
+<div class="mono" style="padding:8px 10px;border:1px solid #2A2A2D;border-radius:7px;background:#141415;font-size:11.5px;color:#C8C8CC;word-break:break-all">https://desktop-pc.tail1234.ts.net/_pair?code=••••••••</div>
+<div style="display:flex;gap:8px;align-items:center"><button class="btn">Copy link</button><button class="btn">New code</button><span class="m" style="font-size:11.5px">One-time code · expires in 1:54</span></div>
+</div>
+</section>
+<section style="display:flex;flex-direction:column;gap:8px">
+<p class="h2">Paired devices</p>
+<div class="card" style="display:flex;align-items:center;gap:10px;font-size:12.5px"><span style="width:7px;height:7px;border-radius:50%;background:#4ADE80"></span><b style="font-weight:500">Phone · Chrome</b><span class="m" style="font-size:11.5px">paired 2 Dec · active now · expires in 30 days</span><button class="btn" style="margin-left:auto;color:#F87171">Revoke</button></div>
+</section>
+<section style="display:flex;flex-direction:column;gap:8px">
+<p class="h2">What a paired phone can do</p>
+<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px;font-size:12.5px">
+<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" checked> Watch sessions, heads and the agent browser</label>
+<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" checked> Send follow-ups and start new tasks</label>
+<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" checked> Approve plans and merges</label>
+<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" checked> Interrupt and stop agents</label>
+<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" checked> Run and pause SEO bots</label>
+<label style="display:flex;gap:8px;align-items:center"><input type="checkbox"> Open a terminal on this computer</label>
+</div>
+<div style="display:flex;align-items:center;gap:10px;font-size:12.5px;margin-top:4px">Files<div class="seg"><span class="on">No access</span><span>Read</span><span>Read and write</span></div></div>
+<p class="m" style="margin:4px 0 0;font-size:11.5px">Settings, MCP servers, the Vault and shutting Forge down are never reachable from a phone.</p>
+</section>
+</div>
+</main>
+</div>
+<footer class="m" style="height:24px;flex:none;display:flex;align-items:center;gap:16px;padding:0 10px;border-top:1px solid #222224;background:#0F0F10;font-size:11px"><span style="display:flex;align-items:center;gap:5px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 100-6 3 3 0 000 6zM6 21a3 3 0 100-6 3 3 0 000 6zM18 9c0 6-12 3-12 9"></path></svg>main</span><span style="display:flex;align-items:center;gap:5px"><span style="width:6px;height:6px;border-radius:50%;background:#4ADE80"></span>Index synced</span><span style="margin-left:auto">Terminal</span><span>Remote · 1 phone</span><span>Forge 0.1</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const nav = [['General','Engine, chat and projects'],['Appearance','Themes, icons, fonts'],['Engines','Claude Code, Codex, API keys'],['Hydra pairs','Leads, heads, recipes'],['Agents','Roles heads can run as'],['Skills','The /name library'],['MCP servers','Tools every turn gets'],['Code index','CodeGraph, auto-sync, 3D index'],['Agent tools','Safe edits, CLI tools'],['Remote access','Phone pairing'],['Vault','Saved logins for the browser'],['Plan usage','What is left per engine']]
+      .map(([name, sub]) => ({ name, sub, href: name === 'Appearance' ? 'SettingsAppearance.dc.html' : '#', bg: name === 'Remote access' ? '#222224' : 'transparent', fg: name === 'Remote access' ? '#FFFFFF' : '#C8C8CC' }));
+    
+    const n = 21, qr = [];
+    const finder = (x, y, ox, oy) => { const dx = x - ox, dy = y - oy; if (dx < 0 || dy < 0 || dx > 6 || dy > 6) return null; return (dx === 0 || dy === 0 || dx === 6 || dy === 6 || (dx >= 2 && dx <= 4 && dy >= 2 && dy <= 4)); };
+    let seed = 7;
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      let f = finder(x, y, 0, 0); if (f === null) f = finder(x, y, 14, 0); if (f === null) f = finder(x, y, 0, 14);
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      const on = f === null ? ((x < 8 && y < 8) || (x > 12 && y < 8) || (x < 8 && y > 12) ? false : (seed >> 16) % 2 === 0) : f;
+      qr.push(on ? '#0B0B0C' : '#FFFFFF');
+    }
+    return { nav, qr };
+  }
+}
+</script>
+</body>
+</html>
