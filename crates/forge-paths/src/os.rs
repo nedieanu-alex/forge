@@ -759,6 +759,13 @@ mod wintree {
             entries.retain(|(existing, _)| folded_key(existing) != folded);
             entries.push((key.clone(), value.clone()));
         }
+        // `PWD`/`OLDPWD` are POSIX shell variables; Forge inherits them when started from
+        // Git Bash. A child must not see the parent's folder as its own (opencode works in
+        // `PWD` instead of its real working folder), and Windows has no use for them.
+        entries.retain(|(key, _)| {
+            let folded = folded_key(key);
+            folded != folded_key(OsStr::new("PWD")) && folded != folded_key(OsStr::new("OLDPWD"))
+        });
         entries.sort_by_key(|(key, _)| folded_key(key));
 
         let mut block = Vec::new();
@@ -1096,6 +1103,8 @@ mod unixtree {
         for (key, value) in &spec.env_overrides {
             cmd.env(key, value);
         }
+        // The parent's `PWD` would name the parent's folder; a child must see its own.
+        cmd.env("PWD", &spec.cwd).env_remove("OLDPWD");
         let mut child = cmd.spawn()?;
         let pgid = child.id() as i32;
         let stdin = child

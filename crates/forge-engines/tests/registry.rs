@@ -201,6 +201,35 @@ fn argv_prompt_through_cmd_fallback_is_rejected() {
 }
 
 #[test]
+fn argv_prompt_starting_with_dash_is_never_an_option() {
+    // A positional prompt like `--dangerously-skip-permissions` must stay a prompt.
+    let registry = CliRegistry::builtin();
+    for kind in [
+        EngineKind::Claude,
+        EngineKind::CursorAgent,
+        EngineKind::Opencode,
+    ] {
+        let launch = registry
+            .build_launch(
+                kind,
+                &detected(kind, native()),
+                &request("--dangerously-skip-permissions"),
+            )
+            .expect("launch");
+        let args = strings(&launch.args);
+        assert!(
+            !args.iter().any(|a| a == "--dangerously-skip-permissions"),
+            "{kind:?}: prompt became an option: {args:?}"
+        );
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some(" --dangerously-skip-permissions"),
+            "{kind:?}: prompt is the last positional"
+        );
+    }
+}
+
+#[test]
 fn node_script_resolution_prepends_script_arg() {
     let registry = CliRegistry::builtin();
     let det = detected(

@@ -1,0 +1,9 @@
+# M2 live smoke — 2026-12-03 01:30, Windows 11, cargo nextest run -p forge-engines --run-ignored only -E 'test(live_smoke)'
+live_smoke Claude (2.1.280 (Claude Code)): 5 events, answer "pong", end Completed { exit_code: Some(0) }, resume token captured
+live_smoke Claude resume: 5 events, answer "pong-again", end Completed { exit_code: Some(0) }
+live_smoke Codex (codex-cli 0.165.0): 4 events, answer "pong", end Completed { exit_code: Some(0) }, resume token captured
+live_smoke Codex resume: 4 events, answer "pong-again", end Completed { exit_code: Some(0) }
+live_smoke CursorAgent: SKIPPED, not installed
+live_smoke Opencode (opencode v2.2.5): 4 events, answer "pong", end Completed { exit_code: Some(0) }, resume token captured
+live_smoke Opencode resume: 4 events, answer "pong-again", end Completed { exit_code: Some(0) }
+     Summary [  19.623s] 7 tests run: 7 passed, 74 skipped

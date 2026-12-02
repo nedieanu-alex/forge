@@ -327,6 +327,14 @@ impl CliRegistry {
         }
     }
 
+    /// A table built from explicit rows, one per kind (a later row replaces an earlier
+    /// one). Used by tests that point an engine row at a fake engine.
+    pub fn from_specs(specs: impl IntoIterator<Item = CliSpec>) -> Self {
+        CliRegistry {
+            specs: specs.into_iter().map(|s| (s.kind, s)).collect(),
+        }
+    }
+
     /// Every engine kind in the table.
     pub fn kinds(&self) -> impl Iterator<Item = EngineKind> + '_ {
         self.specs.keys().copied()
@@ -432,8 +440,15 @@ impl CliRegistry {
                 }
                 if let Some(flag) = flag {
                     args.push(OsString::from(flag));
+                    args.push(OsString::from(&req.prompt));
+                } else if req.prompt.starts_with('-') {
+                    // A positional prompt starting with `-` would be parsed as an option
+                    // (`--dangerously-skip-permissions` would become a flag). A leading
+                    // space keeps it positional and does not change what the model reads.
+                    args.push(OsString::from(format!(" {}", req.prompt)));
+                } else {
+                    args.push(OsString::from(&req.prompt));
                 }
-                args.push(OsString::from(&req.prompt));
             }
         }
 

@@ -183,6 +183,40 @@ fn argv_quoting_roundtrip() {
 }
 
 #[test]
+fn child_never_sees_a_stale_pwd() {
+    // Forge started from Git Bash inherits `PWD`; opencode trusted it and worked in the
+    // parent's folder instead of the project. Simulate the inherited value explicitly.
+    let dir = scratch("pwd");
+    let fence = fence_in(&dir);
+    let mut process_spec = fence.process_spec(
+        helper(),
+        [
+            OsString::from("echo-env"),
+            OsString::from("PWD"),
+            OsString::from("OLDPWD"),
+        ],
+    );
+    process_spec
+        .env_overrides
+        .push((OsString::from("PWD"), OsString::from("/stale/parent")));
+    process_spec
+        .env_overrides
+        .push((OsString::from("OLDPWD"), OsString::from("/stale/older")));
+    let mut child = spawn_in_process_tree(&process_spec).expect("spawn echo-env");
+    let mut stdout = child.take_stdout().expect("stdout pipe");
+    let mut text = String::new();
+    stdout.read_to_string(&mut text).expect("read stdout");
+    assert_eq!(child.wait().expect("wait").code, Some(0));
+    let lines: Vec<&str> = text.lines().collect();
+    let expected_pwd = if cfg!(windows) {
+        String::new()
+    } else {
+        process_spec.cwd.to_string_lossy().into_owned()
+    };
+    assert_eq!(lines, [expected_pwd.as_str(), ""]);
+}
+
+#[test]
 fn env_block_contains_fenced_temp() {
     let dir = scratch("env");
     let fence = fence_in(&dir);

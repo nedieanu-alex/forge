@@ -1,0 +1,16 @@
+# M2 real-engine grandchild console — 2026-12-03 01:35, Windows 11, run from Git Bash (PWD=/g/Forge inherited)
+# cargo nextest run -p forge-engines --run-ignored only -E 'test(real_engine)'
+# Each engine runs a shell tool that starts probe.exe; the probe writes its console state (absent|hidden|visible).
+       START [         ] (1/3) forge-engines::real_engine_console real_engine_tool_grandchild_has_no_visible_console_claude
+  tool Bash: {"command":"./probe.exe --console-state console.txt","description":"Run probe.exe with console-state output"}
+real_engine_console Claude: tools ["Bash"], end Completed { exit_code: Some(0) }, probe Ok("absent")
+        PASS [   6.398s] (1/3) forge-engines::real_engine_console real_engine_tool_grandchild_has_no_visible_console_claude
+       START [         ] (2/3) forge-engines::real_engine_console real_engine_tool_grandchild_has_no_visible_console_codex
+  tool command_execution: "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -Command ".\\probe.exe --console-state console.txt"
+real_engine_console Codex: tools ["command_execution"], end Completed { exit_code: Some(0) }, probe Ok("absent")
+        PASS [   7.599s] (2/3) forge-engines::real_engine_console real_engine_tool_grandchild_has_no_visible_console_codex
+       START [         ] (3/3) forge-engines::real_engine_console real_engine_tool_grandchild_has_no_visible_console_opencode
+  tool shell: {"command":"./probe.exe --console-state console.txt","workdir":"G:\\Forge\\target\\tmp\\forge-console-Opencode"}
+real_engine_console Opencode: tools ["shell"], end Completed { exit_code: Some(0) }, probe Ok("absent")
+        PASS [   3.951s] (3/3) forge-engines::real_engine_console real_engine_tool_grandchild_has_no_visible_console_opencode
+     Summary [  17.948s] 3 tests run: 3 passed, 81 skipped
