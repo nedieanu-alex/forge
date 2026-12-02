@@ -8,3 +8,21 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+forge-core.workspace = true
+forge-paths.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+
+# reqwest/futures-util are added for slices B-D up front (plan section 4) so parallel
+# slices never edit the same Cargo files. They are unused until those slices land,
+# which the cargo `unused_dependencies` lint reports until then.

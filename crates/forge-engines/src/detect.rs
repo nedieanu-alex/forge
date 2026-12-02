@@ -1,0 +1,352 @@
+//! CLI detection: scan PATH without a shell, unwrap recognized npm shims, probe
+//! versions through the `ProcessFence` with a timeout, and cache results in memory
+//! keyed by the target file metadata.
+
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, SystemTime};
+
+use forge_core::UnixMs;
+use forge_core::engine::EngineKind;
+use forge_paths::fence::ProcessFence;
+
+use crate::registry::{CliRegistry, CliSpec};
+use crate::resolve::{ResolvedProgram, parse_npm_node_shim};
+
+/// Default timeout for one `<cli> --version` probe.
+pub const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+/// Largest shim file read for npm-pattern recognition.
+const MAX_SHIM_BYTES: u64 = 64 * 1024;
+
+/// One detected CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedCli {
+    /// Which engine.
+    pub kind: EngineKind,
+    /// The command name that resolved.
+    pub command: &'static str,
+    /// How the program is executed.
+    pub program: ResolvedProgram,
+    /// Version text (first non-empty stdout line of the version probe).
+    pub version: String,
+    /// When the detection ran.
+    pub detected_at_ms: UnixMs,
+}
+
+/// What detection found and what failed.
+#[derive(Debug, Default)]
+pub struct DetectionReport {
+    /// Detected CLIs by engine.
+    pub found: std::collections::BTreeMap<EngineKind, DetectedCli>,
+    /// Resolution or probe failures.
+    pub failures: Vec<DetectionFailure>,
+}
+
+/// One engine that could not be detected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectionFailure {
+    /// Which engine.
+    pub kind: EngineKind,
+    /// The command that was tried.
+    pub command: &'static str,
+    /// Why it failed.
+    pub reason: String,
+}
+
+/// File metadata used to invalidate the in-memory cache.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    path: PathBuf,
+    len: u64,
+    mtime: Option<SystemTime>,
+}
+
+fn stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        path: path.to_path_buf(),
+        len: meta.len(),
+        mtime: meta.modified().ok(),
+    })
+}
+
+/// The files a resolution depends on. A change in size or mtime invalidates the cache.
+fn resolution_targets(program: &ResolvedProgram) -> Vec<&Path> {
+    match program {
+        ResolvedProgram::Native { executable } => vec![executable.as_path()],
+        ResolvedProgram::NodeScript { node, script, shim } => {
+            vec![node.as_path(), script.as_path(), shim.as_path()]
+        }
+        ResolvedProgram::CmdShim { shim } => vec![shim.as_path()],
+    }
+}
+
+struct CacheEntry {
+    program: ResolvedProgram,
+    stamps: Vec<FileStamp>,
+    detected: DetectedCli,
+}
+
+/// Detects engine CLIs. Scans PATH itself, never invokes a shell, and runs version
+/// probes through the fence.
+pub struct CliDetector {
+    fence: ProcessFence,
+    version_timeout: Duration,
+    path: OsString,
+    pathext: OsString,
+    cache: HashMap<&'static str, CacheEntry>,
+}
+
+impl CliDetector {
+    /// A detector reading the real process environment.
+    pub fn new(fence: ProcessFence) -> Self {
+        CliDetector {
+            fence,
+            version_timeout: VERSION_TIMEOUT,
+            path: std::env::var_os("PATH").unwrap_or_default(),
+            pathext: std::env::var_os("PATHEXT").unwrap_or_default(),
+            cache: HashMap::new(),
+        }
+    }
+
+    /// Override the PATH and PATHEXT used for resolution. For tests; production uses
+    /// the process environment.
+    pub fn with_lookup(mut self, path: OsString, pathext: OsString) -> Self {
+        self.path = path;
+        self.pathext = pathext;
+        self
+    }
+
+    /// Override the version-probe timeout. For tests.
+    pub fn with_version_timeout(mut self, timeout: Duration) -> Self {
+        self.version_timeout = timeout;
+        self
+    }
+
+    /// Detect every CLI in the registry.
+    pub async fn detect_all(&mut self, registry: &CliRegistry) -> DetectionReport {
+        let mut report = DetectionReport::default();
+        for kind in registry.kinds() {
+            let Some(spec) = registry.spec(kind) else {
+                continue;
+            };
+            match self.detect_inner(spec).await {
+                Ok(detected) => {
+                    report.found.insert(kind, detected);
+                }
+                Err(reason) => report.failures.push(DetectionFailure {
+                    kind,
+                    command: spec.command,
+                    reason,
+                }),
+            }
+        }
+        report
+    }
+
+    /// Detect one CLI. `None` means not resolvable or not probeable; use
+    /// [`CliDetector::detect_all`] for failure reasons.
+    pub async fn detect_one(&mut self, spec: &CliSpec) -> Option<DetectedCli> {
+        self.detect_inner(spec).await.ok()
+    }
+
+    fn resolve(&self, command: &str) -> Option<ResolvedProgram> {
+        let file_exists = |p: &Path| p.is_file();
+        #[cfg(windows)]
+        {
+            resolve_command_windows_pub(command, &self.path, &self.pathext, &file_exists)
+        }
+        #[cfg(not(windows))]
+        {
+            crate::resolve::resolve_command_unix(command, &self.path, &|p: &Path| {
+                is_executable_unix(p) && file_exists(p)
+            })
+        }
+    }
+
+    /// Unwrap a recognized npm `.cmd`/`.bat` shim to `node.exe <script>`. Anything else
+    /// stays a `CmdShim`, which the hidden `cmd.exe /d /c` fallback runs.
+    fn unwrap_shim(&self, program: ResolvedProgram) -> ResolvedProgram {
+        let ResolvedProgram::CmdShim { shim } = &program else {
+            return program;
+        };
+        let Some(text) = read_bounded(shim, MAX_SHIM_BYTES) else {
+            return program;
+        };
+        let Ok(text) = String::from_utf8(text) else {
+            return program;
+        };
+        let Some(tail) = parse_npm_node_shim(&text) else {
+            return program;
+        };
+        let Some(dir) = shim.parent() else {
+            return program;
+        };
+        let script = dir.join(&tail);
+        if !script.is_file() {
+            return program;
+        }
+        // npm shims prefer a node.exe sitting next to the shim, then node on PATH.
+        let sibling = dir.join("node.exe");
+        let node = if sibling.is_file() {
+            Some(sibling)
+        } else {
+            match self.resolve("node") {
+                Some(ResolvedProgram::Native { executable }) => Some(executable),
+                _ => None,
+            }
+        };
+        match node {
+            Some(node) => ResolvedProgram::NodeScript {
+                node,
+                script,
+                shim: shim.clone(),
+            },
+            None => program,
+        }
+    }
+
+    async fn detect_inner(&mut self, spec: &CliSpec) -> Result<DetectedCli, String> {
+        let resolved = self
+            .resolve(spec.command)
+            .ok_or_else(|| format!("{} did not resolve on PATH", spec.command))?;
+        let program = self.unwrap_shim(resolved);
+
+        let stamps: Vec<FileStamp> = resolution_targets(&program)
+            .iter()
+            .filter_map(|p| stamp(p))
+            .collect();
+        if let Some(entry) = self.cache.get(spec.command)
+            && entry.program == program
+            && entry.stamps == stamps
+        {
+            return Ok(entry.detected.clone());
+        }
+
+        let version = probe_version(
+            &self.fence,
+            &program,
+            spec.version_args,
+            self.version_timeout,
+        )
+        .await
+        .map_err(|e| format!("version probe: {e}"))?;
+        let detected = DetectedCli {
+            kind: spec.kind,
+            command: spec.command,
+            program: program.clone(),
+            version,
+            detected_at_ms: forge_core::now_ms(),
+        };
+        self.cache.insert(
+            spec.command,
+            CacheEntry {
+                program,
+                stamps,
+                detected: detected.clone(),
+            },
+        );
+        Ok(detected)
+    }
+}
+
+#[cfg(windows)]
+fn resolve_command_windows_pub(
+    command: &str,
+    path: &OsStr,
+    pathext: &OsStr,
+    file_exists: &dyn Fn(&Path) -> bool,
+) -> Option<ResolvedProgram> {
+    crate::resolve::resolve_command_windows(command, path, pathext, file_exists)
+}
+
+#[cfg(not(windows))]
+fn is_executable_unix(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+fn read_bounded(path: &Path, max: u64) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(max).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
+/// Run the version probe through the fence with a timeout. The blocking spawn, poll and
+/// pipe drain run on a blocking thread; no shell is involved.
+async fn probe_version(
+    fence: &ProcessFence,
+    program: &ResolvedProgram,
+    version_args: &[&'static str],
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut cmd = match program {
+        ResolvedProgram::Native { executable } => {
+            let mut c = fence.command(executable);
+            c.args(version_args);
+            c
+        }
+        ResolvedProgram::NodeScript { node, script, .. } => {
+            let mut c = fence.command(node);
+            c.arg(script);
+            c.args(version_args);
+            c
+        }
+        ResolvedProgram::CmdShim { shim } => {
+            let mut c = fence.command(cmd_exe_path());
+            c.arg("/d");
+            c.arg("/c");
+            c.arg(shim);
+            c.args(version_args);
+            c
+        }
+    };
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::null());
+    cmd.stdin(Stdio::null());
+
+    tokio::task::spawn_blocking(move || run_probe(cmd, timeout))
+        .await
+        .map_err(|e| format!("probe task: {e}"))?
+}
+
+fn cmd_exe_path() -> PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
+    PathBuf::from(root).join(r"System32\cmd.exe")
+}
+
+fn run_probe(mut cmd: std::process::Command, timeout: Duration) -> Result<String, String> {
+    let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
+    let mut stdout = child.stdout.take();
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("timed out after {} ms", timeout.as_millis()));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("wait: {e}")),
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(mut pipe) = stdout.take() {
+        let _ = pipe.read_to_end(&mut out);
+    }
+    let text = String::from_utf8_lossy(&out);
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "no version output".to_string())
+}

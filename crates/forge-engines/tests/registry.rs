@@ -1,0 +1,440 @@
+//! Registry tests: launch construction without a shell, stdin preference, argv cap,
+//! resume round trip and environment additions.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use forge_core::engine::EngineKind;
+use forge_engines::backend::{Effort, TimeoutPolicy, TurnMode, TurnRequest};
+use forge_engines::detect::DetectedCli;
+use forge_engines::registry::{CliRegistry, MAX_ARGV_PROMPT_UTF16, StdinPlan};
+use forge_engines::resolve::ResolvedProgram;
+
+fn request(prompt: &str) -> TurnRequest {
+    TurnRequest {
+        prompt: prompt.to_string(),
+        model: None,
+        resume: None,
+        mode: TurnMode::ReadOnly,
+        effort: None,
+        timeouts: TimeoutPolicy::default(),
+    }
+}
+
+fn detected(kind: EngineKind, program: ResolvedProgram) -> DetectedCli {
+    DetectedCli {
+        kind,
+        command: "fake",
+        program,
+        version: "1.0.0".to_string(),
+        detected_at_ms: 0,
+    }
+}
+
+fn native() -> ResolvedProgram {
+    ResolvedProgram::Native {
+        executable: PathBuf::from(if cfg!(windows) {
+            r"C:\bin\engine.exe"
+        } else {
+            "/usr/bin/engine"
+        }),
+    }
+}
+
+fn strings(args: &[OsString]) -> Vec<String> {
+    args.iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn registry_builds_launch_without_a_shell() {
+    let registry = CliRegistry::builtin();
+    for kind in [
+        EngineKind::Claude,
+        EngineKind::Codex,
+        EngineKind::CursorAgent,
+        EngineKind::Opencode,
+    ] {
+        let det = detected(kind, native());
+        let spec = registry
+            .build_launch(kind, &det, &request("say pong"))
+            .unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+        assert!(
+            !spec.program.to_string_lossy().contains("cmd.exe"),
+            "{kind:?} program must not be a shell"
+        );
+        let lower: Vec<String> = strings(&spec.args)
+            .iter()
+            .map(|a| a.to_ascii_lowercase())
+            .collect();
+        for shell in ["cmd", "cmd.exe", "sh", "bash", "powershell", "pwsh"] {
+            assert!(
+                !lower.iter().any(|a| a == shell),
+                "{kind:?} argv contains shell {shell}: {lower:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn registry_prefers_stdin_prompt() {
+    // Codex is the stdin-prompt engine in the builtin table.
+    let registry = CliRegistry::builtin();
+    let det = detected(EngineKind::Codex, native());
+    let spec = registry
+        .build_launch(EngineKind::Codex, &det, &request("say pong"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    match spec.stdin {
+        StdinPlan::WriteThenClose(bytes) => {
+            assert_eq!(String::from_utf8_lossy(&bytes), "say pong")
+        }
+        _ => panic!("codex prompt must be WriteThenClose stdin"),
+    }
+    let argv = strings(&spec.args);
+    assert!(
+        !argv.iter().any(|a| a == "say pong"),
+        "stdin prompt must not appear in argv: {argv:?}"
+    );
+    assert_eq!(argv.first().map(String::as_str), Some("exec"));
+    assert!(argv.contains(&"--json".to_string()));
+}
+
+#[test]
+fn registry_rejects_argv_prompt_over_30000_utf16_units() {
+    let registry = CliRegistry::builtin();
+    let det = detected(EngineKind::Claude, native());
+
+    let over = "a".repeat(MAX_ARGV_PROMPT_UTF16 + 1);
+    let err = registry
+        .build_launch(EngineKind::Claude, &det, &request(&over))
+        .err();
+    assert!(err.is_some(), "oversized argv prompt must be rejected");
+
+    let at = "a".repeat(MAX_ARGV_PROMPT_UTF16);
+    assert!(
+        registry
+            .build_launch(EngineKind::Claude, &det, &request(&at))
+            .is_ok(),
+        "a prompt exactly at the cap is accepted"
+    );
+
+    // UTF-16 units, not bytes: a 4-byte emoji counts as two units.
+    let mut units = String::new();
+    for _ in 0..MAX_ARGV_PROMPT_UTF16 / 2 {
+        units.push('\u{1F600}');
+    }
+    assert!(
+        registry
+            .build_launch(EngineKind::Claude, &det, &request(&units))
+            .is_ok(),
+        "surrogate pairs count as two UTF-16 units, exactly at the cap"
+    );
+}
+
+#[test]
+fn resume_token_round_trips_into_launch_spec() {
+    let registry = CliRegistry::builtin();
+    for kind in [
+        EngineKind::Claude,
+        EngineKind::Codex,
+        EngineKind::CursorAgent,
+        EngineKind::Opencode,
+    ] {
+        let det = detected(kind, native());
+        let mut req = request("say pong again");
+        req.resume = Some(forge_core::engine::ResumeToken::new("session-42"));
+        let spec = registry
+            .build_launch(kind, &det, &req)
+            .unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+        let argv = strings(&spec.args);
+        assert!(
+            argv.iter().any(|a| a == "session-42"),
+            "{kind:?} resume token missing from argv: {argv:?}"
+        );
+        match kind {
+            EngineKind::Claude => assert!(argv.contains(&"--resume".to_string())),
+            EngineKind::Codex => assert!(argv.contains(&"resume".to_string())),
+            EngineKind::CursorAgent => assert!(argv.contains(&"--resume".to_string())),
+            EngineKind::Opencode => assert!(argv.contains(&"--session".to_string())),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn engine_env_additions_do_not_replace_fenced_temp_vars() {
+    let registry = CliRegistry::builtin();
+    for kind in registry.kinds() {
+        let det = detected(kind, native());
+        let spec = registry
+            .build_launch(kind, &det, &request("hi"))
+            .unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+        for (key, _) in &spec.env {
+            let key = key.to_string_lossy();
+            for fenced in ["TEMP", "TMP", "TMPDIR", "CARGO_HOME", "RUSTUP_HOME"] {
+                assert_ne!(
+                    key, fenced,
+                    "{kind:?} env addition {key} replaces a fenced variable"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn argv_prompt_through_cmd_fallback_is_rejected() {
+    // Claude uses an argv prompt; a cmd-shim resolution must refuse the combination.
+    let registry = CliRegistry::builtin();
+    let det = detected(
+        EngineKind::Claude,
+        ResolvedProgram::CmdShim {
+            shim: PathBuf::from(r"C:\bin\claude.cmd"),
+        },
+    );
+    assert!(
+        registry
+            .build_launch(EngineKind::Claude, &det, &request("hi"))
+            .is_err(),
+        "cmd fallback plus argv prompt is unsafe and must be rejected"
+    );
+}
+
+#[test]
+fn node_script_resolution_prepends_script_arg() {
+    let registry = CliRegistry::builtin();
+    let det = detected(
+        EngineKind::Claude,
+        ResolvedProgram::NodeScript {
+            node: PathBuf::from(r"C:\bin\node.exe"),
+            script: PathBuf::from(r"C:\bin\node_modules\cli\bin.js"),
+            shim: PathBuf::from(r"C:\bin\claude.cmd"),
+        },
+    );
+    let spec = registry
+        .build_launch(EngineKind::Claude, &det, &request("hi"))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(spec.program, PathBuf::from(r"C:\bin\node.exe"));
+    assert_eq!(
+        spec.args.first().map(|a| a.to_string_lossy().into_owned()),
+        Some(r"C:\bin\node_modules\cli\bin.js".to_string())
+    );
+    // The prompt is the final positional argument.
+    assert_eq!(
+        spec.args.last().map(|a| a.to_string_lossy().into_owned()),
+        Some("hi".to_string())
+    );
+}
+
+fn argv_for(kind: EngineKind, mode: TurnMode, resume: bool, effort: Option<Effort>) -> Vec<String> {
+    let registry = CliRegistry::builtin();
+    let det = detected(kind, native());
+    let mut req = request("say pong");
+    req.mode = mode;
+    req.effort = effort;
+    if resume {
+        req.resume = Some(forge_core::engine::ResumeToken::new("session-42"));
+    }
+    let spec = registry
+        .build_launch(kind, &det, &req)
+        .unwrap_or_else(|e| panic!("{kind:?} {mode:?} resume={resume}: {e}"));
+    strings(&spec.args)
+}
+
+const ALL_KINDS: [EngineKind; 4] = [
+    EngineKind::Claude,
+    EngineKind::Codex,
+    EngineKind::CursorAgent,
+    EngineKind::Opencode,
+];
+
+#[test]
+fn read_only_mode_args_per_engine() {
+    for kind in ALL_KINDS {
+        let argv = argv_for(kind, TurnMode::ReadOnly, false, None);
+        match kind {
+            EngineKind::Claude => {
+                assert!(
+                    argv.windows(2).any(|w| w == ["--permission-mode", "plan"]),
+                    "{argv:?}"
+                )
+            }
+            EngineKind::Codex => {
+                assert!(
+                    argv.iter().any(|a| a == "sandbox_mode=\"read-only\""),
+                    "{argv:?}"
+                )
+            }
+            EngineKind::CursorAgent => {
+                assert!(argv.windows(2).any(|w| w == ["--mode", "plan"]), "{argv:?}")
+            }
+            EngineKind::Opencode => {
+                assert!(
+                    argv.windows(2).any(|w| w == ["--agent", "plan"]),
+                    "{argv:?}"
+                )
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn build_mode_args_per_engine() {
+    for kind in ALL_KINDS {
+        let argv = argv_for(kind, TurnMode::Build, false, None);
+        match kind {
+            EngineKind::Claude => assert!(
+                argv.windows(2)
+                    .any(|w| w == ["--permission-mode", "acceptEdits"]),
+                "{argv:?}"
+            ),
+            EngineKind::Codex => assert!(
+                argv.iter().any(|a| a == "sandbox_mode=\"workspace-write\""),
+                "{argv:?}"
+            ),
+            EngineKind::CursorAgent => {
+                assert!(argv.iter().any(|a| a == "--force"), "{argv:?}");
+                assert!(!argv.iter().any(|a| a == "--mode"), "{argv:?}");
+            }
+            EngineKind::Opencode => {
+                assert!(
+                    argv.windows(2).any(|w| w == ["--agent", "build"]),
+                    "{argv:?}"
+                )
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn no_engine_launch_uses_bypass_flags() {
+    const BANNED: &[&str] = &[
+        "--dangerously-skip-permissions",
+        "bypassPermissions",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--yolo",
+        "--auto",
+    ];
+    for kind in ALL_KINDS {
+        for mode in [TurnMode::ReadOnly, TurnMode::Build] {
+            for resume in [false, true] {
+                let argv = argv_for(kind, mode, resume, Some(Effort::High));
+                for banned in BANNED {
+                    assert!(
+                        !argv.iter().any(|a| a.contains(banned)),
+                        "{kind:?} {mode:?} resume={resume} contains banned {banned}: {argv:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn effort_args_per_engine() {
+    let argv = argv_for(
+        EngineKind::Claude,
+        TurnMode::ReadOnly,
+        false,
+        Some(Effort::XHigh),
+    );
+    assert!(
+        argv.windows(2).any(|w| w == ["--effort", "xhigh"]),
+        "{argv:?}"
+    );
+
+    let argv = argv_for(
+        EngineKind::Codex,
+        TurnMode::ReadOnly,
+        false,
+        Some(Effort::Low),
+    );
+    assert!(
+        argv.iter().any(|a| a == "model_reasoning_effort=\"low\""),
+        "codex effort must use the measured TOML quoting: {argv:?}"
+    );
+
+    // Engines without a documented effort flag ignore effort entirely.
+    for kind in [EngineKind::CursorAgent, EngineKind::Opencode] {
+        let argv = argv_for(kind, TurnMode::ReadOnly, false, Some(Effort::High));
+        assert!(
+            !argv
+                .iter()
+                .any(|a| a.contains("effort") || a.contains("high")),
+            "{kind:?} must ignore effort: {argv:?}"
+        );
+    }
+
+    // Capabilities agree with the table.
+    let registry = CliRegistry::builtin();
+    assert!(
+        registry
+            .spec(EngineKind::Claude)
+            .map(|s| s.capabilities.effort)
+            == Some(true)
+    );
+    assert!(
+        registry
+            .spec(EngineKind::Codex)
+            .map(|s| s.capabilities.effort)
+            == Some(true)
+    );
+    assert!(
+        registry
+            .spec(EngineKind::CursorAgent)
+            .map(|s| s.capabilities.effort)
+            == Some(false)
+    );
+    assert!(
+        registry
+            .spec(EngineKind::Opencode)
+            .map(|s| s.capabilities.effort)
+            == Some(false)
+    );
+}
+
+#[test]
+fn resume_keeps_mode_and_effort() {
+    for kind in ALL_KINDS {
+        let argv = argv_for(kind, TurnMode::Build, true, Some(Effort::Low));
+        assert!(
+            argv.iter().any(|a| a == "session-42"),
+            "{kind:?} resume token missing: {argv:?}"
+        );
+        match kind {
+            EngineKind::Claude => {
+                assert!(
+                    argv.windows(2)
+                        .any(|w| w == ["--permission-mode", "acceptEdits"]),
+                    "{argv:?}"
+                );
+                assert!(
+                    argv.windows(2).any(|w| w == ["--effort", "low"]),
+                    "{argv:?}"
+                );
+            }
+            EngineKind::Codex => {
+                assert!(
+                    argv.iter().any(|a| a == "sandbox_mode=\"workspace-write\""),
+                    "{argv:?}"
+                );
+                assert!(
+                    argv.iter().any(|a| a == "model_reasoning_effort=\"low\""),
+                    "{argv:?}"
+                );
+            }
+            EngineKind::CursorAgent => {
+                assert!(argv.iter().any(|a| a == "--force"), "{argv:?}");
+            }
+            EngineKind::Opencode => {
+                assert!(
+                    argv.windows(2).any(|w| w == ["--agent", "build"]),
+                    "{argv:?}"
+                );
+            }
+            _ => {}
+        }
+    }
+}
