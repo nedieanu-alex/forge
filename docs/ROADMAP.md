@@ -7,7 +7,7 @@ Status: ☐ not started · ◐ in progress · ☑ done
 | # | Milestone | Sessions | Status |
 |---|---|---|---|
 | M0 | Bootstrap | 1 | ☑ |
-| M1 | Paths, storage, daemon | 2 | ◐ |
+| M1 | Paths, storage, daemon | 2 | ☑ |
 | M2 | Engines | 2 | ☐ |
 | M3 | Agentic mode UI | 3 | ☐ |
 | M4 | Hydra (heads, worktrees, merge) | 3 | ☐ |
@@ -56,7 +56,7 @@ Dogfooding: from M4 on, use Forge to build Forge where it helps.
 - `forge doctor` (paths, IPC, store).
 **Accept:** unit + integration tests for fence env, install map, C: watch (temp dirs), store migrations; UI ↔ daemon round-trip test; daemon survives UI restart.
 
-**Evidence (built 2026-12-02 on Windows; in review, so the boxes stay open until the review pass ends):** test names were found by grep; the run output is not stored in the repo.
+**Evidence (done 2026-12-03 on Windows after one security review and fixes, D42; macOS code not compiled, D26):** `cargo nextest run -p forge-paths -p forge-core -p forge-daemon -p forge-app`: 184/184 pass; workspace clippy and fmt clean.
 - Fence env: `fence_sets_every_var_inside_project`, `fence_keeps_toolchain_home_if_set`, `fence_for_data_uses_the_data_folder`, `fenced_child_sees_fenced_env` (`crates/forge-paths/tests/fence.rs`).
 - No console window: `probe_direct_child_console_is_not_visible`, `fenced_grandchild_console_is_not_visible`, `no_source_uses_detached_process` (`crates/forge-paths/tests/no_console.rs`).
 - Install map: `install_map_*` (8 tests, `crates/forge-paths/tests/install_map.rs`), incl. `install_map_corrupt_file_is_an_error_not_a_panic`.

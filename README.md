@@ -4,7 +4,7 @@
 
 A local-first desktop app, in Rust, that runs a team of AI coding agents on your own PC — with an IDE, a real agent browser, live artifacts, an SEO workspace and automations. Windows and macOS.
 
-**Status:** M0 (Bootstrap) done on Windows. M1 (Paths, storage, daemon) built, in review. CI is manual-only for now (D26).
+**Status:** M0 (Bootstrap) done on Windows. M1 (Paths, storage, daemon) done on Windows. Next: M2 (Engines). CI is manual-only for now (D26).
 
 ## Start here
 - `START_PROMPT.md` — paste into Claude Code to begin.
