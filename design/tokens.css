@@ -1,0 +1,99 @@
+/* Forge Dark design tokens. Mirrors crates/forge-ui/src/theme.rs (Theme::forge_dark).
+   Rule: values here must equal the Rust theme; the test `tokens_css_matches_theme` fails otherwise.
+   Names: `--<group>-<field>` with Rust underscores turned into dashes.
+   Lines marked "NEW" are canvas values the Rust theme does not have yet; plan M3 §7 lists them. */
+:root {
+  /* colors: Theme.colors (Colors) */
+  --color-bg: #0B0B0C;              /* Colors.bg: window, editor */
+  --color-panel: #0F0F10;           /* Colors.panel: title bar, side panels, status bar */
+  --color-surface: #141415;         /* Colors.surface: inputs, cards */
+  --color-surface-2: #151516;       /* Colors.surface_2: buttons, card headers */
+  --color-hover: #1A1A1C;           /* Colors.hover */
+  --color-selected: #222224;        /* Colors.selected */
+  --color-border: #222224;          /* Colors.border */
+  --color-border-strong: #2A2A2D;   /* Colors.border_strong */
+  --color-border-focus: #333336;    /* Colors.border_focus */
+  --color-text: #EDEDED;            /* Colors.text */
+  --color-text-2: #C8C8CC;          /* Colors.text_2 */
+  --color-text-muted: #9A9AA0;      /* Colors.text_muted */
+  --color-ok: #4ADE80;              /* Colors.ok */
+  --color-warn: #FBBF24;            /* Colors.warn */
+  --color-error: #F87171;           /* Colors.error */
+  --color-review: #A78BFA;          /* Colors.review */
+  --color-primary-bg: #EDEDED;      /* Colors.primary_bg */
+  --color-primary-text: #0B0B0C;    /* Colors.primary_text */
+  --color-ember: #FF5A1F;           /* Colors.ember: brand moments only */
+  --color-ember-light: #FF8A3D;     /* Colors.ember_light */
+  --color-bone: #F5F2EC;            /* Colors.bone */
+  --color-seg-bg: #121213;          /* Colors.seg_bg (also transcript card background) */
+  --color-text-strong: #FFFFFF;     /* Colors.text_strong */
+  --color-hover-strong: #1C1C1E;    /* Colors.hover_strong (also user message bubble) */
+  --color-text-disabled: #6B6B72;   /* Colors.text_disabled */
+  --color-shadow: rgba(0, 0, 0, 0.5); /* Colors.shadow: black, alpha 128 */
+
+  /* colors added for M3 (NEW) */
+  --color-dot-idle: #3F3F46;        /* NEW Colors.dot_idle: older-session dot */
+  --color-engine-claude: #E8875B;   /* NEW Colors.engine_claude: engine dot */
+  --color-thinking: #8E8E95;        /* NEW Colors.thinking: collapsed thinking line */
+
+  /* syntax: code blocks, from IDE.dc.html (NEW group Theme.syntax) */
+  --syntax-keyword: #C4A7E7;        /* NEW */
+  --syntax-string: #9CCFD8;         /* NEW */
+  --syntax-function: #EBBCBA;       /* NEW */
+  --syntax-text: #E0DEF4;           /* NEW */
+  --syntax-comment: #6E6A86;        /* NEW */
+  --syntax-number: #F6C177;         /* NEW */
+
+  /* radii: Theme.radii (Radii), px */
+  --radius-6: 6px;                  /* Radii.r6: chips, small buttons */
+  --radius-7: 7px;                  /* Radii.r7 */
+  --radius-8: 8px;                  /* Radii.r8: inputs, buttons */
+  --radius-9: 9px;                  /* Radii.r9 */
+  --radius-10: 10px;                /* Radii.r10: cards, popups */
+  --radius-12: 12px;                /* Radii.r12: composer, big cards */
+
+  /* spacing: Theme.space (Spacing), px */
+  --space-2: 2px;                   /* Spacing.s2 */
+  --space-4: 4px;                   /* Spacing.s4 */
+  --space-6: 6px;                   /* Spacing.s6 */
+  --space-8: 8px;                   /* Spacing.s8 */
+  --space-10: 10px;                 /* Spacing.s10 */
+  --space-12: 12px;                 /* Spacing.s12 */
+  --space-14: 14px;                 /* Spacing.s14 */
+  --space-16: 16px;                 /* Spacing.s16 */
+  --space-18: 18px;                 /* Spacing.s18 */
+  --space-22: 22px;                 /* Spacing.s22 */
+
+  /* sizes: Theme.sizes (Sizes), px */
+  --size-title-bar: 40px;           /* Sizes.title_bar */
+  --size-activity-bar: 46px;        /* Sizes.activity_bar */
+  --size-status-bar: 24px;          /* Sizes.status_bar */
+  --size-button: 28px;              /* Sizes.button */
+  --size-icon-button: 30px;         /* Sizes.icon_button */
+  --size-sidebar: 250px;            /* NEW Sizes.sidebar: sessions panel */
+  --size-right-panel: 430px;        /* NEW Sizes.right_panel: Heads panel */
+  --size-composer-max-width: 700px; /* NEW Sizes.composer_max_width */
+  --size-title-button-width: 46px;  /* NEW Sizes.title_btn_w: min/max/close hit box */
+  --size-context-ring: 20px;        /* NEW Sizes.ring */
+  --size-send-button: 28px;         /* NEW Sizes.send_btn */
+  --size-small-button: 26px;        /* NEW Sizes.small_btn */
+
+  /* type: Theme.text (TextSizes), px; line is a multiplier */
+  --text-base: 13px;                /* TextSizes.base */
+  --text-dense: 12.5px;             /* TextSizes.dense */
+  --text-small: 12px;               /* TextSizes.small */
+  --text-meta: 11.5px;              /* TextSizes.meta */
+  --text-session-title: 14px;       /* TextSizes.session_title */
+  --text-page-title: 18px;          /* TextSizes.page_title */
+  --text-mono: 13px;                /* TextSizes.mono */
+  --text-micro: 11px;               /* TextSizes.micro */
+  --text-line: 1.45;                /* TextSizes.line */
+  --text-chip: 11.5px;              /* NEW TextSizes.chip (same value as meta, named for chips) */
+  --text-chip-small: 10.5px;        /* NEW TextSizes.chip_small */
+
+  /* fonts: Theme::install_fonts; weights 400/500/600 (D21, D69) */
+  --font-ui: "Inter", sans-serif;                       /* FONT regular: font_regular() */
+  --font-ui-medium-weight: 500;                         /* NEW FONT_MEDIUM / font_medium() */
+  --font-ui-semibold-weight: 600;                       /* FONT_SEMIBOLD / font_semibold() */
+  --font-mono: "JetBrains Mono", monospace;             /* JetBrainsMono */
+}
