@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "forge-console-probe"
+path = "src/bin/forge-console-probe.rs"
+
 [dependencies]
 thiserror.workspace = true
 serde.workspace = true
