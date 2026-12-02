@@ -1,0 +1,64 @@
+---
+source: crates/forge-core/tests/engine_events.rs
+expression: events
+---
+[
+  {
+    "t": "session_started",
+    "engine": "claude",
+    "session_id": "sess-1",
+    "resume": "tok-1",
+    "model": "opus"
+  },
+  {
+    "t": "text_delta",
+    "text": "po"
+  },
+  {
+    "t": "text_final",
+    "text": "pong"
+  },
+  {
+    "t": "thinking_delta",
+    "text": "hmm"
+  },
+  {
+    "t": "thinking_final",
+    "text": "hmm"
+  },
+  {
+    "t": "tool_call_started",
+    "id": "tool-1",
+    "name": "Read",
+    "input_summary": "{\"file_path\":\"a.rs\"}"
+  },
+  {
+    "t": "tool_call_ended",
+    "id": "tool-1",
+    "is_error": false,
+    "output_summary": "fn main() {}"
+  },
+  {
+    "t": "usage",
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 4,
+      "cache_read_tokens": 2,
+      "cache_write_tokens": 1,
+      "cost_usd_micros": 3844
+    }
+  },
+  {
+    "t": "error",
+    "kind": "stream_malformed",
+    "message": "bad line",
+    "recoverable": true
+  },
+  {
+    "t": "exited",
+    "outcome": {
+      "end": "completed",
+      "exit_code": 0
+    }
+  }
+]

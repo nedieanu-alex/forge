@@ -1,0 +1,29 @@
+---
+source: crates/forge-core/tests/engine_events.rs
+expression: ends
+---
+[
+  {
+    "end": "completed",
+    "exit_code": 0
+  },
+  {
+    "end": "completed",
+    "exit_code": null
+  },
+  {
+    "end": "interrupted"
+  },
+  {
+    "end": "timed_out",
+    "kind": "idle"
+  },
+  {
+    "end": "timed_out",
+    "kind": "ceiling"
+  },
+  {
+    "end": "failed",
+    "kind": "spawn"
+  }
+]
