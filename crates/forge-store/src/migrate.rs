@@ -1,0 +1,154 @@
+//! Ordered schema migrations tracked in `PRAGMA user_version`.
+
+use rusqlite::Connection;
+
+use crate::StoreError;
+
+/// One schema step. `version` values are 1, 2, 3 ... with no gaps.
+#[derive(Debug, Clone, Copy)]
+pub struct Migration {
+    /// The `user_version` after this step has applied.
+    pub version: u32,
+    /// Short name, for logs.
+    pub name: &'static str,
+    /// SQL batch to run.
+    pub sql: &'static str,
+}
+
+/// Every migration this build knows, oldest first.
+pub const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    name: "init",
+    sql: include_str!("../migrations/0001_init.sql"),
+}];
+
+/// The highest version in `migrations` (0 when empty).
+pub fn latest_version(migrations: &[Migration]) -> u32 {
+    migrations.last().map_or(0, |m| m.version)
+}
+
+/// Read `PRAGMA user_version`.
+pub fn current_version(conn: &Connection) -> Result<u32, StoreError> {
+    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+}
+
+/// Apply every migration newer than the database, each in its own transaction.
+///
+/// Returns the resulting version. A database newer than `migrations` is refused
+/// with [`StoreError::TooNew`] and left untouched.
+pub fn migrate(conn: &mut Connection, migrations: &[Migration]) -> Result<u32, StoreError> {
+    let supported = latest_version(migrations);
+    let found = current_version(conn)?;
+    if found > supported {
+        return Err(StoreError::TooNew { found, supported });
+    }
+    for m in migrations.iter().filter(|m| m.version > found) {
+        apply(conn, m).map_err(|source| StoreError::Migration {
+            version: m.version,
+            source,
+        })?;
+    }
+    current_version(conn)
+}
+
+fn apply(conn: &mut Connection, m: &Migration) -> Result<(), rusqlite::Error> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(m.sql)?;
+    // `user_version` takes no bound parameters; `version` is a u32, so this is safe.
+    tx.execute_batch(&format!("PRAGMA user_version = {}", m.version))?;
+    tx.commit()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STEPS: &[Migration] = &[
+        Migration {
+            version: 1,
+            name: "a",
+            sql: "CREATE TABLE a (x INTEGER);",
+        },
+        Migration {
+            version: 2,
+            name: "b",
+            sql: "CREATE TABLE b (y INTEGER);",
+        },
+    ];
+
+    fn mem() -> Connection {
+        Connection::open_in_memory().expect("open")
+    }
+
+    fn has_table(conn: &Connection, name: &str) -> bool {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [name],
+            |r| r.get(0),
+        )
+        .expect("query")
+    }
+
+    #[test]
+    fn migrate_fresh_db_reaches_latest() {
+        let mut c = mem();
+        assert_eq!(migrate(&mut c, MIGRATIONS).expect("migrate"), 1);
+        assert!(has_table(&c, "events") && has_table(&c, "projects"));
+    }
+
+    #[test]
+    fn migrate_is_idempotent_on_reopen() {
+        let mut c = mem();
+        migrate(&mut c, MIGRATIONS).expect("first");
+        assert_eq!(migrate(&mut c, MIGRATIONS).expect("second"), 1);
+    }
+
+    #[test]
+    fn migrate_applies_synthetic_steps_in_order() {
+        let mut c = mem();
+        assert_eq!(migrate(&mut c, STEPS).expect("migrate"), 2);
+        assert!(has_table(&c, "a") && has_table(&c, "b"));
+    }
+
+    #[test]
+    fn migrate_upgrades_from_each_prior_version() {
+        let mut c = mem();
+        migrate(&mut c, &STEPS[..1]).expect("v1");
+        assert_eq!(current_version(&c).expect("ver"), 1);
+        assert!(!has_table(&c, "b"));
+        assert_eq!(migrate(&mut c, STEPS).expect("v2"), 2);
+        assert!(has_table(&c, "b"));
+    }
+
+    #[test]
+    fn migrate_failure_rolls_back_and_keeps_version() {
+        let bad = [
+            STEPS[0],
+            Migration {
+                version: 2,
+                name: "bad",
+                sql: "CREATE TABLE c (z INTEGER); THIS IS NOT SQL;",
+            },
+        ];
+        let mut c = mem();
+        let err = migrate(&mut c, &bad).expect_err("must fail");
+        assert!(matches!(err, StoreError::Migration { version: 2, .. }));
+        assert_eq!(current_version(&c).expect("ver"), 1);
+        assert!(!has_table(&c, "c"));
+    }
+
+    #[test]
+    fn migrate_refuses_newer_db() {
+        let mut c = mem();
+        c.execute_batch("PRAGMA user_version = 99").expect("set");
+        let err = migrate(&mut c, MIGRATIONS).expect_err("too new");
+        assert!(matches!(
+            err,
+            StoreError::TooNew {
+                found: 99,
+                supported: 1
+            }
+        ));
+        assert!(!has_table(&c, "events"));
+    }
+}
