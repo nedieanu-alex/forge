@@ -61,7 +61,11 @@ pub enum PathsError {
     },
 }
 
+pub mod cwatch;
+pub mod fence;
+pub mod install_map;
 pub mod os;
+pub mod project;
 pub mod resolve;
 
 /// Longest Unix socket path accepted (macOS `sun_path` is 104 bytes including the NUL).

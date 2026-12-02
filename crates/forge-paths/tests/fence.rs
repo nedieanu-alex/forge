@@ -1,0 +1,159 @@
+//! Tests for the process fence environment.
+#![allow(clippy::expect_used)]
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use forge_paths::DataDir;
+use forge_paths::fence::{FENCED_VARS, KEEP_IF_SET, ProcessFence};
+use forge_paths::project::ProjectDirs;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("forge-fence-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create scratch");
+    dir
+}
+
+fn c_parent(name: &str) -> Option<OsString> {
+    // A parent environment that points everything at C:.
+    let _ = name;
+    Some(OsString::from(r"C:\Users\someone\AppData\Local\Temp"))
+}
+
+fn no_parent(_: &str) -> Option<OsString> {
+    None
+}
+
+#[test]
+fn fence_sets_every_var_inside_project() {
+    let dir = scratch("every");
+    let project = ProjectDirs::open(&dir).expect("open");
+    let fence = ProcessFence::for_project_with(&project, &no_parent).expect("fence");
+    let names: Vec<&str> = fence.vars().iter().map(|(n, _)| *n).collect();
+    assert_eq!(names, FENCED_VARS);
+    for (name, path) in fence.vars() {
+        assert!(
+            path.starts_with(project.forge_dir()),
+            "{name} = {} is outside .forge",
+            path.display()
+        );
+        assert!(path.is_dir(), "{name} folder was not created");
+    }
+    let get = |n: &str| {
+        fence
+            .vars()
+            .iter()
+            .find(|(v, _)| *v == n)
+            .map(|(_, p)| p.clone())
+    };
+    assert_eq!(get("TEMP"), Some(project.tmp()));
+    assert_eq!(get("TMP"), Some(project.tmp()));
+    assert!(project.forge_dir().join(".gitignore").is_file());
+}
+
+#[test]
+fn fence_replaces_a_c_pointing_temp_and_leaves_path_alone() {
+    let dir = scratch("ctemp");
+    let project = ProjectDirs::open(&dir).expect("open");
+    let fence = ProcessFence::for_project_with(&project, &c_parent).expect("fence");
+    let temp = fence
+        .vars()
+        .iter()
+        .find(|(n, _)| *n == "TEMP")
+        .map(|(_, p)| p.clone())
+        .expect("TEMP");
+    assert_eq!(temp, project.tmp());
+    assert!(fence.vars().iter().all(|(n, _)| *n != "PATH"));
+    let cmd = fence.command("whatever");
+    assert!(
+        cmd.get_envs().all(|(n, _)| n != "PATH"),
+        "fence must not touch PATH"
+    );
+}
+
+#[test]
+fn fence_keeps_toolchain_home_if_set() {
+    let dir = scratch("keep");
+    let project = ProjectDirs::open(&dir).expect("open");
+    let mine = PathBuf::from(r"G:\rust\cargo");
+    let parent = |name: &str| (name == "CARGO_HOME").then(|| mine.clone().into_os_string());
+    let fence = ProcessFence::for_project_with(&project, &parent).expect("fence");
+    let value = |n: &str| {
+        fence
+            .vars()
+            .iter()
+            .find(|(v, _)| *v == n)
+            .map(|(_, p)| p.clone())
+            .expect("var")
+    };
+    assert_eq!(value("CARGO_HOME"), mine);
+    // Not set by the user, so redirected into the project.
+    assert!(value("RUSTUP_HOME").starts_with(project.forge_dir()));
+    // The kept folder is not created inside the project.
+    assert!(!project.tools().join("cargo").exists());
+    // TEMP is never kept.
+    assert!(!KEEP_IF_SET.contains(&"TEMP") && !KEEP_IF_SET.contains(&"TMP"));
+    assert_eq!(value("TEMP"), project.tmp());
+}
+
+#[test]
+fn fence_treats_an_empty_parent_value_as_unset() {
+    let dir = scratch("empty");
+    let project = ProjectDirs::open(&dir).expect("open");
+    let fence =
+        ProcessFence::for_project_with(&project, &|_| Some(OsString::new())).expect("fence");
+    let cargo = fence
+        .vars()
+        .iter()
+        .find(|(n, _)| *n == "CARGO_HOME")
+        .expect("CARGO_HOME");
+    assert!(cargo.1.starts_with(project.forge_dir()));
+}
+
+#[test]
+fn fence_for_data_uses_the_data_folder() {
+    let dir = scratch("data");
+    let data = DataDir::from_flag(&dir).expect("data");
+    let fence = ProcessFence::for_data_with(&data, &no_parent).expect("fence");
+    for (name, path) in fence.vars() {
+        assert!(path.starts_with(data.root()), "{name} outside data folder");
+        assert!(path.is_dir());
+    }
+    let temp = fence
+        .vars()
+        .iter()
+        .find(|(n, _)| *n == "TEMP")
+        .map(|(_, p)| p.clone());
+    assert_eq!(temp, Some(data.root().join("tmp")));
+}
+
+#[test]
+fn fence_command_runs_in_the_fence_root() {
+    let dir = scratch("cwd");
+    let project = ProjectDirs::open(&dir).expect("open");
+    let fence = ProcessFence::for_project_with(&project, &no_parent).expect("fence");
+    let cmd = fence.command("whatever");
+    assert_eq!(cmd.get_current_dir(), Some(project.root()));
+}
+
+#[test]
+fn fenced_child_sees_fenced_env() {
+    let dir = scratch("child");
+    let project = ProjectDirs::open(&dir).expect("open");
+    let fence = ProcessFence::for_project_with(&project, &no_parent).expect("fence");
+    #[cfg(windows)]
+    let output = fence.command("cmd").args(["/c", "set"]).output();
+    #[cfg(not(windows))]
+    let output = fence.command("env").output();
+    let output = output.expect("run child");
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    for (name, path) in fence.vars() {
+        let want = format!("{name}={}", path.display());
+        assert!(
+            text.lines().any(|l| l.trim_end() == want),
+            "child env is missing `{want}`"
+        );
+    }
+}

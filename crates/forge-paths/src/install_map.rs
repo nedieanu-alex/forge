@@ -1,0 +1,274 @@
+//! The install map: everything Forge or its agents installed (name, version, path, size, who).
+//! Stored as `<data>/installs.json`, written atomically. Every install path goes through
+//! `InstallMap::record`.
+
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{DataDir, PathsError};
+
+const FILE_VERSION: u32 = 1;
+
+/// Who installed something.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InstalledBy {
+    /// The user, by hand.
+    User,
+    /// Forge itself (Settings > Tools).
+    Forge,
+    /// An agent session.
+    Agent {
+        /// The session that installed it.
+        session: String,
+    },
+}
+
+/// What to record.
+#[derive(Debug, Clone)]
+pub struct NewInstall {
+    /// Tool name.
+    pub name: String,
+    /// Version, if known.
+    pub version: Option<String>,
+    /// Where it lives; must be absolute.
+    pub path: PathBuf,
+    /// Who installed it.
+    pub installed_by: InstalledBy,
+    /// The project it belongs to, if any (its folder is an allowed location).
+    pub project_root: Option<PathBuf>,
+    /// The user chose this location, so it may be outside the data and project folders.
+    pub user_chosen_location: bool,
+}
+
+/// One recorded install.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallRecord {
+    /// Tool name.
+    pub name: String,
+    /// Version, if known.
+    pub version: Option<String>,
+    /// Where it lives.
+    pub path: PathBuf,
+    /// Total size of the files, in bytes.
+    pub size_bytes: u64,
+    /// Who installed it.
+    pub installed_by: InstalledBy,
+    /// When it was recorded, unix milliseconds.
+    pub installed_at_ms: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileFormat {
+    version: u32,
+    entries: Vec<InstallRecord>,
+}
+
+/// The list of installs, backed by a JSON file.
+#[derive(Debug)]
+pub struct InstallMap {
+    file: PathBuf,
+    data_root: PathBuf,
+    entries: Vec<InstallRecord>,
+}
+
+impl InstallMap {
+    /// Load `<data>/installs.json`; a missing file is an empty map, a corrupt one is an error.
+    pub fn open(data: &DataDir) -> Result<Self, PathsError> {
+        let file = data.installs_path();
+        let entries = match std::fs::read_to_string(&file) {
+            Ok(text) => {
+                serde_json::from_str::<FileFormat>(&text)
+                    .map_err(|source| PathsError::InstallMap {
+                        path: file.clone(),
+                        source,
+                    })?
+                    .entries
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(source) => {
+                return Err(PathsError::Io { path: file, source });
+            }
+        };
+        Ok(InstallMap {
+            file,
+            data_root: data.root().to_path_buf(),
+            entries,
+        })
+    }
+
+    /// Record an install, or update the entry with the same name and path. The path must be
+    /// absolute and inside the data folder or the project folder, unless the user chose it.
+    pub fn record(&mut self, new: NewInstall) -> Result<&InstallRecord, PathsError> {
+        if !new.path.is_absolute() {
+            return Err(PathsError::NotAbsolute(new.path));
+        }
+        if !new.user_chosen_location {
+            let in_data = is_within(&new.path, &self.data_root);
+            let in_project = new
+                .project_root
+                .as_deref()
+                .is_some_and(|root| is_within(&new.path, root));
+            if !in_data && !in_project {
+                return Err(PathsError::OutsideAllowedRoots(new.path));
+            }
+        }
+        let record = InstallRecord {
+            size_bytes: size_of_path(&new.path),
+            name: new.name,
+            version: new.version,
+            path: new.path,
+            installed_by: new.installed_by,
+            installed_at_ms: now_ms(),
+        };
+        let index = match self
+            .entries
+            .iter()
+            .position(|e| e.name == record.name && e.path == record.path)
+        {
+            Some(i) => {
+                self.entries[i] = record;
+                i
+            }
+            None => {
+                self.entries.push(record);
+                self.entries.len() - 1
+            }
+        };
+        self.save()?;
+        Ok(&self.entries[index])
+    }
+
+    /// All recorded installs, in the order they were first recorded.
+    pub fn list(&self) -> &[InstallRecord] {
+        &self.entries
+    }
+
+    /// Drop an entry without touching the files. Returns whether it existed.
+    pub fn forget(&mut self, name: &str, path: &Path) -> Result<bool, PathsError> {
+        let before = self.entries.len();
+        self.entries.retain(|e| !(e.name == name && e.path == path));
+        let changed = self.entries.len() != before;
+        if changed {
+            self.save()?;
+        }
+        Ok(changed)
+    }
+
+    /// Delete the files of an entry, then forget it. Returns whether the entry existed.
+    /// A file that is already gone is fine.
+    pub fn remove(&mut self, name: &str, path: &Path) -> Result<bool, PathsError> {
+        if !self
+            .entries
+            .iter()
+            .any(|e| e.name == name && e.path == path)
+        {
+            return Ok(false);
+        }
+        if path.parent().is_none() {
+            return Err(PathsError::OutsideAllowedRoots(path.to_path_buf()));
+        }
+        let result = match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+            Ok(_) => std::fs::remove_file(path),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        };
+        result.map_err(|source| PathsError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        self.forget(name, path)
+    }
+
+    /// Measure every entry again (files may have grown or vanished).
+    pub fn refresh_sizes(&mut self) -> Result<(), PathsError> {
+        for entry in &mut self.entries {
+            entry.size_bytes = size_of_path(&entry.path);
+        }
+        self.save()
+    }
+
+    fn save(&self) -> Result<(), PathsError> {
+        let body = FileFormat {
+            version: FILE_VERSION,
+            entries: self.entries.clone(),
+        };
+        let text =
+            serde_json::to_string_pretty(&body).map_err(|source| PathsError::InstallMap {
+                path: self.file.clone(),
+                source,
+            })?;
+        let mut tmp_name = self.file.as_os_str().to_owned();
+        tmp_name.push(".tmp");
+        let tmp = PathBuf::from(tmp_name);
+        let io_err = |path: &Path| {
+            let path = path.to_path_buf();
+            move |source| PathsError::Io { path, source }
+        };
+        std::fs::write(&tmp, text).map_err(io_err(&tmp))?;
+        std::fs::rename(&tmp, &self.file).map_err(io_err(&self.file))
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// Total size of a file or of all files below a folder. Symlinks are counted as links, not
+/// followed. Unreadable entries count as zero.
+fn size_of_path(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if !meta.is_dir() {
+        return meta.len();
+    }
+    let Ok(read) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    read.flatten().map(|e| size_of_path(&e.path())).sum()
+}
+
+/// Whether `path` is `root` or below it, compared by components (case-insensitive on
+/// Windows). Any `..` in `path` makes it not within, since it could climb out.
+fn is_within(path: &Path, root: &Path) -> bool {
+    if path.components().any(|c| c == Component::ParentDir) {
+        return false;
+    }
+    let norm = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| {
+                let s = c.as_os_str().to_string_lossy().into_owned();
+                if cfg!(windows) { s.to_lowercase() } else { s }
+            })
+            .collect()
+    };
+    let (path, root) = (norm(path), norm(root));
+    path.len() >= root.len() && path[..root.len()] == root[..]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn within_is_component_based_and_rejects_dotdot() {
+        let root = Path::new("data");
+        assert!(is_within(Path::new("data/a/b"), root));
+        assert!(is_within(Path::new("data"), root));
+        assert!(!is_within(Path::new("data2/a"), root));
+        assert!(!is_within(Path::new("data/../x"), root));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn within_ignores_case_on_windows() {
+        assert!(is_within(Path::new(r"C:\Data\X"), Path::new(r"c:\data")));
+    }
+}
