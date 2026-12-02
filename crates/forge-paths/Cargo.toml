@@ -13,6 +13,10 @@ workspace = true
 name = "forge-console-probe"
 path = "src/bin/forge-console-probe.rs"
 
+[[bin]]
+name = "forge-process-test"
+path = "src/bin/forge-process-test.rs"
+
 [dependencies]
 thiserror.workspace = true
 serde.workspace = true
@@ -21,3 +25,6 @@ serde_json.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
