@@ -14,7 +14,7 @@ use forge_core::ipc::{
 use forge_core::{Event, EventSeq, NewEvent, Topic};
 use forge_paths::{DataDir, PathsError};
 use tokio::io::{BufReader, ReadHalf, WriteHalf, split};
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::DaemonError;
@@ -25,6 +25,8 @@ use crate::transport::{BoxIo, connect as connect_io};
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const SPAWN_POLL: Duration = Duration::from_millis(50);
+/// Least time between two daemon starts by one `connect_or_spawn`.
+const RESPAWN_GAP: Duration = Duration::from_millis(300);
 
 /// Errors from talking to the daemon.
 #[derive(Debug, thiserror::Error)]
@@ -65,6 +67,8 @@ pub struct Client {
     next_id: AtomicU64,
     pid: u32,
     reader: JoinHandle<()>,
+    /// Turns `true` when the read loop ends (the connection is gone).
+    closed: watch::Receiver<bool>,
 }
 
 impl Drop for Client {
@@ -134,7 +138,12 @@ impl Client {
 
         let pending: Pending = Arc::default();
         let (events_tx, events) = mpsc::unbounded_channel();
-        let reader_task = tokio::spawn(read_loop(reader, Arc::clone(&pending), events_tx));
+        let (closed_tx, closed) = watch::channel(false);
+        let loop_pending = Arc::clone(&pending);
+        let reader_task = tokio::spawn(async move {
+            read_loop(reader, loop_pending, events_tx).await;
+            closed_tx.send_replace(true);
+        });
         Ok(Client {
             writer: Mutex::new(writer),
             pending,
@@ -142,7 +151,14 @@ impl Client {
             next_id: AtomicU64::new(1),
             pid,
             reader: reader_task,
+            closed,
         })
+    }
+
+    /// Resolves when the connection to the daemon has ended.
+    pub async fn closed(&self) {
+        let mut closed = self.closed.clone();
+        let _ = closed.wait_for(|gone| *gone).await;
     }
 
     /// Connect, starting the daemon (`<forge_exe> daemon --data-dir <data>`) first if needed,
@@ -157,11 +173,21 @@ impl Client {
             Err(ClientError::NotRunning) => {}
             other => return other,
         }
-        spawn_daemon(data, forge_exe)?;
         let deadline = Instant::now() + wait;
+        let mut child = spawn_daemon_child(data, forge_exe)?;
+        let mut last_spawn = Instant::now();
         loop {
             match Self::connect(data, client_name).await {
                 Err(ClientError::NotRunning) if Instant::now() < deadline => {
+                    // The child exits at once when another daemon still holds the instance
+                    // lock (for example one that is draining after a stop); start a new one
+                    // once that holder is gone.
+                    if matches!(child.try_wait(), Ok(Some(_)))
+                        && last_spawn.elapsed() >= RESPAWN_GAP
+                    {
+                        child = spawn_daemon_child(data, forge_exe)?;
+                        last_spawn = Instant::now();
+                    }
                     tokio::time::sleep(SPAWN_POLL).await;
                 }
                 Err(ClientError::NotRunning) => return Err(ClientError::Timeout),
@@ -297,6 +323,13 @@ async fn read_loop(
 /// Start `<forge_exe> daemon --data-dir <data>` detached from the caller, without a window.
 /// Returns the new process id. The daemon outlives this process.
 pub fn spawn_daemon(data: &DataDir, forge_exe: &Path) -> Result<u32, ClientError> {
+    Ok(spawn_daemon_child(data, forge_exe)?.id())
+}
+
+fn spawn_daemon_child(
+    data: &DataDir,
+    forge_exe: &Path,
+) -> Result<std::process::Child, ClientError> {
     let tmp = data.tmp_dir()?;
     let mut cmd = std::process::Command::new(forge_exe);
     cmd.arg("daemon")
@@ -304,7 +337,7 @@ pub fn spawn_daemon(data: &DataDir, forge_exe: &Path) -> Result<u32, ClientError
         .arg(data.root())
         .current_dir(data.root())
         .env("TEMP", &tmp)
-        .env("TMP", &tmp);
-    let child = forge_paths::os::spawn_background(&mut cmd)?;
-    Ok(child.id())
+        .env("TMP", &tmp)
+        .env("TMPDIR", &tmp);
+    Ok(forge_paths::os::spawn_background(&mut cmd)?)
 }

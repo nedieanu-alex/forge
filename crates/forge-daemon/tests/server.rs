@@ -176,6 +176,37 @@ async fn oversize_frame_closes_the_connection() {
 }
 
 #[tokio::test]
+async fn hello_over_4_kib_is_refused_before_authentication() {
+    // The default frame limit is 16 MiB; the first frame is capped far lower.
+    let daemon = start(config(&data_dir("bighello")), Arc::new(MemStore::default())).await;
+    let io = connect_raw(&daemon.data).await.unwrap();
+    let (rd, mut wr) = tokio::io::split(io);
+    let mut rd = BufReader::new(rd);
+    let mut big = vec![b'x'; 5 * 1024];
+    big.push(b'\n');
+    wr.write_all(&big).await.unwrap();
+    match read_msg(&mut rd).await {
+        Some(ServerMsg::Bye { reason }) => assert_eq!(reason.code, IpcErrorCode::FrameTooLarge),
+        other => panic!("unexpected {other:?}"),
+    }
+    daemon.stop().await.unwrap();
+}
+
+#[test]
+fn run_takes_the_lock_before_it_opens_the_store() {
+    let data = data_dir("run-lock-first");
+    let held = forge_daemon::InstanceLock::acquire(&data).unwrap();
+    let opened = std::cell::Cell::new(false);
+    let result = forge_daemon::run(config(&data), || {
+        opened.set(true);
+        Ok(Arc::new(MemStore::default()) as Arc<dyn forge_store::Store>)
+    });
+    assert!(matches!(result, Err(DaemonError::AlreadyRunning)));
+    assert!(!opened.get(), "the store was opened without the lock");
+    drop(held);
+}
+
+#[tokio::test]
 async fn second_instance_on_same_data_dir_is_refused() {
     let daemon = start(config(&data_dir("second")), Arc::new(MemStore::default())).await;
     let second = serve(

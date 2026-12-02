@@ -126,6 +126,50 @@ fn daemon_survives_spawner_exit() {
 }
 
 #[test]
+fn stop_waits_for_the_daemon_process_while_another_client_is_connected() {
+    let dir = fresh_data_dir("stop_busy");
+    let mut guard = Daemon::new(&dir);
+    let first = stdout_json(&run(&dir, &["ping", "--spawn"]));
+    let pid = first["pid"].as_u64().expect("pid") as u32;
+    guard.pid = Some(pid);
+    let data = forge_paths::DataDir::from_flag(&dir).expect("data dir");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let second = rt
+        .block_on(forge_daemon::client::Client::connect(&data, "second"))
+        .expect("second client");
+    let out = run(&dir, &["daemon", "--stop"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        !forge_paths::os::process_alive(pid),
+        "daemon {pid} still running after --stop returned"
+    );
+    drop(second);
+}
+
+#[test]
+fn ping_spawn_right_after_stop_starts_a_new_daemon() {
+    let dir = fresh_data_dir("stop_then_spawn");
+    let mut guard = Daemon::new(&dir);
+    let first = stdout_json(&run(&dir, &["ping", "--spawn"]));
+    let old = first["pid"].as_u64().expect("pid") as u32;
+    guard.pid = Some(old);
+    let stop = run(&dir, &["daemon", "--stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+    let again = run(&dir, &["ping", "--spawn"]);
+    assert!(
+        again.status.success(),
+        "ping after stop: {}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    let new = stdout_json(&again)["pid"].as_u64().expect("pid") as u32;
+    guard.pid = Some(new);
+    assert_ne!(new, old);
+}
+
+#[test]
 fn ping_without_spawn_fails_when_no_daemon_runs() {
     let dir = fresh_data_dir("ping_nodaemon");
     let out = run(&dir, &["ping"]);
