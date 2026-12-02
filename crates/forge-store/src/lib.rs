@@ -1,5 +1,11 @@
 //! Storage behind a `Store` trait; v1 is SQLite (WAL, migrations).
 
+pub mod migrate;
+pub mod sqlite;
+
+pub use migrate::{MIGRATIONS, Migration, migrate};
+pub use sqlite::{SqliteStore, StoreHealth};
+
 use std::path::{Path, PathBuf};
 
 use forge_core::{Event, EventSeq, NewEvent, Project, ProjectId, Session, Topic, UnixMs};
