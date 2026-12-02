@@ -26,7 +26,7 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 getrandom = "0.4.3"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Pipes","Win32_Storage_FileSystem", "Win32_System_Console","Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Pipes","Win32_Storage_FileSystem", "Win32_System_Console","Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 rfd = { version = "0.18.0", default-features = false }
 insta = { version = "1.49.0", features = ["json"] }
 

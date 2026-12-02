@@ -187,6 +187,31 @@ impl ProcessFence {
         cmd
     }
 
+    /// A contained-process specification with the fenced environment and the fence root as
+    /// working folder. All three streams default to pipes so a supervisor can drain them.
+    pub fn process_spec<I, S>(&self, program: impl AsRef<OsStr>, args: I) -> crate::os::ProcessSpec
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        crate::os::ProcessSpec {
+            program: program.as_ref().to_os_string(),
+            args: args
+                .into_iter()
+                .map(|arg| arg.as_ref().to_os_string())
+                .collect(),
+            env_overrides: self
+                .vars
+                .iter()
+                .map(|(name, dir)| (OsString::from(*name), dir.as_os_str().to_os_string()))
+                .collect(),
+            cwd: self.root.clone(),
+            stdin: crate::os::StdioMode::Pipe,
+            stdout: crate::os::StdioMode::Pipe,
+            stderr: crate::os::StdioMode::Pipe,
+        }
+    }
+
     /// Apply the environment and the hidden console to a command. Does not change its
     /// working folder or stdio. Windows: sets the creation flags, replacing any set earlier.
     pub fn apply(&self, cmd: &mut Command) {

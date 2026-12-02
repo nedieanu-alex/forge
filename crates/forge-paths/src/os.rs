@@ -6,8 +6,12 @@
 //! no pointer kept past the call. Each function has a `cfg(not(windows))` twin.
 #![allow(unsafe_code)]
 
+use std::ffi::OsString;
+use std::fs::File;
 use std::io;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 /// `CREATE_NO_WINDOW`: the child owns a console with no window; console grandchildren
 /// inherit that hidden console.
@@ -19,6 +23,105 @@ pub const BACKGROUND_CREATION_FLAGS: u32 = CHILD_CREATION_FLAGS | 0x0000_0200;
 /// `CREATE_BREAKAWAY_FROM_JOB`, tried first so the child outlives a parent job.
 #[cfg(windows)]
 const BREAKAWAY_FLAG: u32 = 0x0100_0000;
+
+/// One spawn request for a process whose whole tree Forge owns. `env_overrides` overlays the
+/// inherited parent environment; it does not replace unrelated variables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessSpec {
+    /// The executable path or program name.
+    pub program: OsString,
+    /// Arguments passed without a shell.
+    pub args: Vec<OsString>,
+    /// Environment variables that replace same-named inherited variables.
+    pub env_overrides: Vec<(OsString, OsString)>,
+    /// The child's working folder.
+    pub cwd: PathBuf,
+    /// stdin behavior.
+    pub stdin: StdioMode,
+    /// stdout behavior.
+    pub stdout: StdioMode,
+    /// stderr behavior.
+    pub stderr: StdioMode,
+}
+
+/// How one standard stream is connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdioMode {
+    /// Connect the stream to the operating system's null device.
+    Null,
+    /// Give the parent an owned blocking pipe end.
+    Pipe,
+}
+
+/// A child process exit status in one cross-platform shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessExit {
+    /// The exit code when the OS reports one.
+    pub code: Option<i32>,
+    /// The terminating signal on Unix.
+    pub signal: Option<i32>,
+}
+
+/// A running child whose descendants are contained in one OS-owned tree. Dropping this value
+/// kills any tree members that are still running.
+pub struct ContainedChild {
+    #[cfg(windows)]
+    inner: wintree::ContainedChild,
+    #[cfg(unix)]
+    inner: unixtree::ContainedChild,
+}
+
+impl ContainedChild {
+    /// The OS process id of the direct child.
+    pub fn pid(&self) -> u32 {
+        self.inner.pid()
+    }
+
+    /// Take the parent-owned stdin pipe end once.
+    pub fn take_stdin(&mut self) -> Option<File> {
+        self.inner.take_stdin()
+    }
+
+    /// Take the parent-owned stdout pipe end once.
+    pub fn take_stdout(&mut self) -> Option<File> {
+        self.inner.take_stdout()
+    }
+
+    /// Take the parent-owned stderr pipe end once.
+    pub fn take_stderr(&mut self) -> Option<File> {
+        self.inner.take_stderr()
+    }
+
+    /// Return the exit status if the direct child has exited.
+    pub fn try_wait(&mut self) -> io::Result<Option<ProcessExit>> {
+        self.inner.try_wait()
+    }
+
+    /// Block until the direct child exits and return its status.
+    pub fn wait(&mut self) -> io::Result<ProcessExit> {
+        self.inner.wait()
+    }
+
+    /// Terminate the whole tree. Windows terminates its job at once. Unix sends SIGTERM to the
+    /// process group, waits up to `grace`, then sends SIGKILL. Repeating the call is a no-op.
+    pub fn terminate_tree(&mut self, grace: Duration) -> io::Result<()> {
+        self.inner.terminate_tree(grace)
+    }
+}
+
+/// Spawn `spec` inside a new process tree Forge owns. Windows puts the child in a Job Object
+/// at creation time. Unix puts it in a new process group. A spawn that cannot be contained is
+/// an error and never falls back to an uncontained child.
+pub fn spawn_in_process_tree(spec: &ProcessSpec) -> io::Result<ContainedChild> {
+    #[cfg(windows)]
+    {
+        wintree::spawn(spec).map(|inner| ContainedChild { inner })
+    }
+    #[cfg(unix)]
+    {
+        unixtree::spawn(spec).map(|inner| ContainedChild { inner })
+    }
+}
 
 /// Whether this process has a console and whether its window is visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,15 +317,807 @@ pub fn process_alive(pid: u32) -> bool {
     {
         winsec::process_alive(pid)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        let mut cmd = Command::new("kill");
-        cmd.arg("-0")
-            .arg(pid.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        cmd.status().map(|s| s.success()).unwrap_or(false)
+        // SAFETY: signal 0 performs only the process-existence check; pid is scalar input and
+        // no memory is passed or kept.
+        let result = unsafe { libc::kill(pid as i32, 0) };
+        if result == 0 {
+            return true;
+        }
+        io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+#[cfg(windows)]
+mod wintree {
+    use std::ffi::{OsStr, OsString, c_void};
+    use std::fs::File;
+    use std::io;
+    use std::mem::size_of;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use std::time::Duration;
+
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, GENERIC_READ, GENERIC_WRITE, HANDLE,
+        INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+    };
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+        DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+        GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+        LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+        PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+        UpdateProcThreadAttribute, WaitForSingleObject,
+    };
+
+    use super::{ProcessExit, ProcessSpec, StdioMode};
+
+    fn last_error() -> io::Error {
+        io::Error::last_os_error()
+    }
+
+    struct OwnedHandle(HANDLE);
+
+    // Windows kernel handles may be used and closed from another thread. Ownership stays
+    // exclusive because OwnedHandle is neither Clone nor Sync.
+    unsafe impl Send for OwnedHandle {}
+
+    impl OwnedHandle {
+        fn from_raw(raw: HANDLE) -> Self {
+            OwnedHandle(raw)
+        }
+
+        fn raw(&self) -> HANDLE {
+            self.0
+        }
+
+        fn into_raw(self) -> HANDLE {
+            let raw = self.0;
+            std::mem::forget(self);
+            raw
+        }
+    }
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                // SAFETY: `self.0` is a live handle owned exclusively by this value, and this is
+                // its single close.
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    pub struct ContainedChild {
+        process: OwnedHandle,
+        job: OwnedHandle,
+        pid: u32,
+        stdin: Option<File>,
+        stdout: Option<File>,
+        stderr: Option<File>,
+        terminated: bool,
+    }
+
+    impl ContainedChild {
+        pub fn pid(&self) -> u32 {
+            self.pid
+        }
+
+        pub fn take_stdin(&mut self) -> Option<File> {
+            self.stdin.take()
+        }
+
+        pub fn take_stdout(&mut self) -> Option<File> {
+            self.stdout.take()
+        }
+
+        pub fn take_stderr(&mut self) -> Option<File> {
+            self.stderr.take()
+        }
+
+        pub fn try_wait(&mut self) -> io::Result<Option<ProcessExit>> {
+            match wait_for_process(self.process.raw(), 0)? {
+                WAIT_OBJECT_0 => Ok(Some(exit_status(self.process.raw())?)),
+                WAIT_TIMEOUT => Ok(None),
+                other => Err(io::Error::other(format!(
+                    "WaitForSingleObject returned {other}"
+                ))),
+            }
+        }
+
+        pub fn wait(&mut self) -> io::Result<ProcessExit> {
+            match wait_for_process(self.process.raw(), INFINITE)? {
+                WAIT_OBJECT_0 => exit_status(self.process.raw()),
+                other => Err(io::Error::other(format!(
+                    "WaitForSingleObject returned {other}"
+                ))),
+            }
+        }
+
+        pub fn terminate_tree(&mut self, grace: Duration) -> io::Result<()> {
+            if self.terminated {
+                return Ok(());
+            }
+            // SAFETY: `job` is a live job handle owned by this child object. Exit code 1 is only
+            // the status Windows reports for processes that the job terminates.
+            let ok = unsafe { TerminateJobObject(self.job.raw(), 1) };
+            if ok == 0 {
+                return Err(last_error());
+            }
+            self.terminated = true;
+            let millis = grace.as_millis().min(u128::from(u32::MAX)) as u32;
+            let _ = wait_for_process(self.process.raw(), millis)?;
+            Ok(())
+        }
+    }
+
+    impl Drop for ContainedChild {
+        fn drop(&mut self) {
+            // SAFETY: `job` is still owned by this value. Failure is safe to ignore because the
+            // job handle closes right after this, and KILL_ON_JOB_CLOSE performs the same kill.
+            unsafe {
+                TerminateJobObject(self.job.raw(), 1);
+            }
+        }
+    }
+
+    fn wait_for_process(process: HANDLE, millis: u32) -> io::Result<u32> {
+        // SAFETY: `process` is a live process handle owned by the caller; the call only waits.
+        let result = unsafe { WaitForSingleObject(process, millis) };
+        if result == WAIT_FAILED {
+            return Err(last_error());
+        }
+        Ok(result)
+    }
+
+    fn exit_status(process: HANDLE) -> io::Result<ProcessExit> {
+        let mut code = 0u32;
+        // SAFETY: `process` is a live process handle and `code` is a valid out-pointer.
+        let ok = unsafe { GetExitCodeProcess(process, &mut code) };
+        if ok == 0 {
+            return Err(last_error());
+        }
+        Ok(ProcessExit {
+            code: Some(code as i32),
+            signal: None,
+        })
+    }
+
+    fn create_job() -> io::Result<OwnedHandle> {
+        // SAFETY: null attributes and name are allowed; the returned handle is owned by us.
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw.is_null() {
+            return Err(last_error());
+        }
+        let job = OwnedHandle::from_raw(raw);
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `job` is live, `info` is a valid extended-limit struct for the duration of the
+        // call, and Windows copies it before returning.
+        let ok = unsafe {
+            SetInformationJobObject(
+                job.raw(),
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(last_error());
+        }
+        Ok(job)
+    }
+
+    struct AttributeList {
+        buffer: Vec<u64>,
+        ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
+    }
+
+    impl AttributeList {
+        fn new(count: u32) -> io::Result<Self> {
+            let mut size = 0usize;
+            // SAFETY: the null list pointer is the documented size probe; `size` is a valid
+            // out-pointer. The call is expected to fail after writing the required size.
+            unsafe {
+                InitializeProcThreadAttributeList(std::ptr::null_mut(), count, 0, &mut size);
+            }
+            if size == 0 {
+                return Err(last_error());
+            }
+            let words = size.div_ceil(size_of::<u64>());
+            let mut buffer = vec![0u64; words];
+            let ptr = buffer.as_mut_ptr().cast::<c_void>();
+            // SAFETY: `buffer` is u64-aligned and at least `size` bytes long; `size` is a valid
+            // in-out size pointer. The initialized list is deleted in Drop.
+            let ok = unsafe { InitializeProcThreadAttributeList(ptr, count, 0, &mut size) };
+            if ok == 0 {
+                return Err(last_error());
+            }
+            Ok(AttributeList { buffer, ptr })
+        }
+
+        fn update(
+            &mut self,
+            attribute: u32,
+            value: *const c_void,
+            value_size: usize,
+        ) -> io::Result<()> {
+            // SAFETY: `ptr` is an initialized list owned by this value. `value` points to data
+            // that outlives both this call and the later CreateProcessW call, as documented at
+            // the call site. Windows copies neither attribute payload nor handles, so that
+            // lifetime is the soundness requirement.
+            let ok = unsafe {
+                UpdateProcThreadAttribute(
+                    self.ptr,
+                    0,
+                    attribute as usize,
+                    value,
+                    value_size,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            if ok == 0 {
+                return Err(last_error());
+            }
+            Ok(())
+        }
+
+        fn ptr(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+            debug_assert!(!self.buffer.is_empty());
+            self.ptr
+        }
+    }
+
+    impl Drop for AttributeList {
+        fn drop(&mut self) {
+            // SAFETY: `ptr` is an initialized attribute list owned by this value, deleted once.
+            unsafe {
+                DeleteProcThreadAttributeList(self.ptr);
+            }
+        }
+    }
+
+    fn valid_handle(raw: HANDLE) -> bool {
+        !raw.is_null() && raw != INVALID_HANDLE_VALUE
+    }
+
+    fn duplicate_inheritable(source: HANDLE) -> io::Result<OwnedHandle> {
+        let mut target = std::ptr::null_mut();
+        // SAFETY: `source` is a live handle owned by the caller. Both process parameters use the
+        // current-process pseudo handle. `target` is a valid out-pointer; the duplicated handle
+        // is owned by us. DUPLICATE_SAME_ACCESS keeps the source open.
+        let ok = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                source,
+                GetCurrentProcess(),
+                &mut target,
+                0,
+                1,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        if ok == 0 || !valid_handle(target) {
+            return Err(last_error());
+        }
+        Ok(OwnedHandle::from_raw(target))
+    }
+
+    fn file_from_handle(handle: OwnedHandle) -> File {
+        let raw = handle.into_raw();
+        // SAFETY: `raw` is a live pipe or file handle whose ownership was just moved out of
+        // OwnedHandle. File becomes the only owner and closes it once.
+        unsafe { File::from_raw_handle(raw) }
+    }
+
+    fn anonymous_pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
+        let mut read = std::ptr::null_mut();
+        let mut write = std::ptr::null_mut();
+        // SAFETY: null security attributes are allowed and create non-inheritable handles. The
+        // out-pointers are valid. On success the two returned handles are owned by us.
+        let ok = unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), 0) };
+        if ok == 0 {
+            return Err(last_error());
+        }
+        Ok((OwnedHandle::from_raw(read), OwnedHandle::from_raw(write)))
+    }
+
+    fn pipe_child_input() -> io::Result<(OwnedHandle, Option<File>)> {
+        let (read, write) = anonymous_pipe()?;
+        let child = duplicate_inheritable(read.raw())?;
+        drop(read);
+        Ok((child, Some(file_from_handle(write))))
+    }
+
+    fn pipe_child_output() -> io::Result<(OwnedHandle, Option<File>)> {
+        let (read, write) = anonymous_pipe()?;
+        let child = duplicate_inheritable(write.raw())?;
+        drop(write);
+        Ok((child, Some(file_from_handle(read))))
+    }
+
+    fn null_handle(read: bool) -> io::Result<OwnedHandle> {
+        let name: Vec<u16> = "NUL\0".encode_utf16().collect();
+        let access = if read { GENERIC_READ } else { GENERIC_WRITE };
+        // SAFETY: `name` is a NUL-terminated UTF-16 string alive for the call. Null security
+        // attributes and template handle are allowed. The returned handle is owned by us.
+        let raw = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if !valid_handle(raw) {
+            return Err(last_error());
+        }
+        let owned = OwnedHandle::from_raw(raw);
+        duplicate_inheritable(owned.raw())
+    }
+
+    struct StdioHandles {
+        child_stdin: OwnedHandle,
+        child_stdout: OwnedHandle,
+        child_stderr: OwnedHandle,
+        parent_stdin: Option<File>,
+        parent_stdout: Option<File>,
+        parent_stderr: Option<File>,
+    }
+
+    fn stdio_pair(mode: StdioMode, input: bool) -> io::Result<(OwnedHandle, Option<File>)> {
+        match (mode, input) {
+            (StdioMode::Pipe, true) => pipe_child_input(),
+            (StdioMode::Pipe, false) => pipe_child_output(),
+            (StdioMode::Null, input) => null_handle(input).map(|handle| (handle, None)),
+        }
+    }
+
+    fn prepare_stdio(spec: &ProcessSpec) -> io::Result<StdioHandles> {
+        let (child_stdin, parent_stdin) = stdio_pair(spec.stdin, true)?;
+        let (child_stdout, parent_stdout) = stdio_pair(spec.stdout, false)?;
+        let (child_stderr, parent_stderr) = stdio_pair(spec.stderr, false)?;
+        Ok(StdioHandles {
+            child_stdin,
+            child_stdout,
+            child_stderr,
+            parent_stdin,
+            parent_stdout,
+            parent_stderr,
+        })
+    }
+
+    fn folded_key(key: &OsStr) -> Vec<u16> {
+        let mut folded = Vec::new();
+        for unit in char::decode_utf16(key.encode_wide()) {
+            match unit {
+                Ok(ch) => {
+                    for upper in ch.to_uppercase() {
+                        let mut encoded = [0u16; 2];
+                        folded.extend_from_slice(upper.encode_utf16(&mut encoded));
+                    }
+                }
+                Err(err) => folded.push(err.unpaired_surrogate()),
+            }
+        }
+        folded
+    }
+
+    fn validate_env(spec: &ProcessSpec) -> io::Result<()> {
+        for (key, value) in &spec.env_overrides {
+            if key.is_empty()
+                || key
+                    .encode_wide()
+                    .any(|unit| unit == 0 || unit == u16::from(b'='))
+                || value.encode_wide().any(|unit| unit == 0)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "environment overrides must not contain NUL or '=' in the name",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn environment_block(spec: &ProcessSpec) -> io::Result<Vec<u16>> {
+        validate_env(spec)?;
+        let mut entries: Vec<(OsString, OsString)> = Vec::new();
+        for (key, value) in std::env::vars_os() {
+            let folded = folded_key(&key);
+            if entries
+                .iter()
+                .any(|(existing, _)| folded_key(existing) == folded)
+            {
+                continue;
+            }
+            entries.push((key, value));
+        }
+        for (key, value) in &spec.env_overrides {
+            let folded = folded_key(key);
+            entries.retain(|(existing, _)| folded_key(existing) != folded);
+            entries.push((key.clone(), value.clone()));
+        }
+        entries.sort_by_key(|(key, _)| folded_key(key));
+
+        let mut block = Vec::new();
+        for (key, value) in entries {
+            block.extend(key.encode_wide());
+            block.push(u16::from(b'='));
+            block.extend(value.encode_wide());
+            block.push(0);
+        }
+        block.push(0);
+        Ok(block)
+    }
+
+    fn append_msvc_arg(out: &mut Vec<u16>, arg: &OsStr) -> io::Result<()> {
+        let wide: Vec<u16> = arg.encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "argv values must not contain NUL",
+            ));
+        }
+        let quote = wide.is_empty()
+            || wide.iter().any(|unit| {
+                *unit == u16::from(b' ') || *unit == u16::from(b'\t') || *unit == u16::from(b'"')
+            });
+        if !quote {
+            out.extend(wide);
+            return Ok(());
+        }
+
+        out.push(u16::from(b'"'));
+        let mut backslashes = 0usize;
+        for unit in wide {
+            if unit == u16::from(b'\\') {
+                backslashes += 1;
+                continue;
+            }
+            if unit == u16::from(b'"') {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push(u16::from(b'\\'));
+                }
+                out.push(u16::from(b'"'));
+            } else {
+                for _ in 0..backslashes {
+                    out.push(u16::from(b'\\'));
+                }
+                out.push(unit);
+            }
+            backslashes = 0;
+        }
+        for _ in 0..(backslashes * 2) {
+            out.push(u16::from(b'\\'));
+        }
+        out.push(u16::from(b'"'));
+        Ok(())
+    }
+
+    fn command_line(spec: &ProcessSpec) -> io::Result<Vec<u16>> {
+        if spec.program.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "program must not be empty",
+            ));
+        }
+        let mut line = Vec::new();
+        append_msvc_arg(&mut line, &spec.program)?;
+        for arg in &spec.args {
+            line.push(u16::from(b' '));
+            append_msvc_arg(&mut line, arg)?;
+        }
+        line.push(0);
+        Ok(line)
+    }
+
+    fn wide_path(path: &std::path::Path) -> io::Result<Vec<u16>> {
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "paths must not contain NUL",
+            ));
+        }
+        wide.push(0);
+        Ok(wide)
+    }
+
+    pub fn spawn(spec: &ProcessSpec) -> io::Result<ContainedChild> {
+        let job = create_job()?;
+        let stdio = prepare_stdio(spec)?;
+        let mut attributes = AttributeList::new(2)?;
+        let jobs = [job.raw()];
+        attributes.update(
+            PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            jobs.as_ptr().cast::<c_void>(),
+            size_of::<[HANDLE; 1]>(),
+        )?;
+        let inherited = [
+            stdio.child_stdin.raw(),
+            stdio.child_stdout.raw(),
+            stdio.child_stderr.raw(),
+        ];
+        attributes.update(
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            inherited.as_ptr().cast::<c_void>(),
+            size_of::<[HANDLE; 3]>(),
+        )?;
+
+        let mut line = command_line(spec)?;
+        let environment = environment_block(spec)?;
+        let cwd = wide_path(&spec.cwd)?;
+        let mut startup = STARTUPINFOEXW::default();
+        startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = stdio.child_stdin.raw();
+        startup.StartupInfo.hStdOutput = stdio.child_stdout.raw();
+        startup.StartupInfo.hStdError = stdio.child_stderr.raw();
+        startup.lpAttributeList = attributes.ptr();
+        let mut process_info = PROCESS_INFORMATION::default();
+        let flags = CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+
+        // SAFETY: every pointer is valid for the call. `line` is a mutable NUL-terminated
+        // UTF-16 command line because CreateProcessW may write into it. `environment` is a
+        // double-NUL-terminated UTF-16 block because CREATE_UNICODE_ENVIRONMENT is set. `cwd` is
+        // NUL-terminated. `startup` points at an initialized attribute list whose backing buffer
+        // and whose job/handle arrays `jobs` and `inherited` all outlive this call. The three
+        // standard handles are live inheritable handles. Null security attributes are allowed.
+        // On success Windows duplicates the standard handles into the child, so the parent-side
+        // child ends are closed below exactly once.
+        let created = unsafe {
+            CreateProcessW(
+                std::ptr::null(),
+                line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+                flags,
+                environment.as_ptr().cast::<c_void>(),
+                cwd.as_ptr(),
+                (&mut startup as *mut STARTUPINFOEXW).cast(),
+                &mut process_info,
+            )
+        };
+        if created == 0 {
+            return Err(last_error());
+        }
+
+        let process = OwnedHandle::from_raw(process_info.hProcess);
+        let thread = OwnedHandle::from_raw(process_info.hThread);
+        drop(thread);
+        let pid = process_info.dwProcessId;
+        let StdioHandles {
+            child_stdin,
+            child_stdout,
+            child_stderr,
+            parent_stdin,
+            parent_stdout,
+            parent_stderr,
+        } = stdio;
+        drop(child_stdin);
+        drop(child_stdout);
+        drop(child_stderr);
+
+        Ok(ContainedChild {
+            process,
+            job,
+            pid,
+            stdin: parent_stdin,
+            stdout: parent_stdout,
+            stderr: parent_stderr,
+            terminated: false,
+        })
+    }
+}
+
+#[cfg(unix)]
+mod unixtree {
+    use std::ffi::OsStr;
+    use std::fs::File;
+    use std::io;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::{Child, Command, Stdio};
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    use super::{ProcessExit, ProcessSpec, StdioMode};
+
+    pub struct ContainedChild {
+        child: Child,
+        pgid: i32,
+        stdin: Option<File>,
+        stdout: Option<File>,
+        stderr: Option<File>,
+        terminated: bool,
+    }
+
+    impl ContainedChild {
+        pub fn pid(&self) -> u32 {
+            self.child.id()
+        }
+
+        pub fn take_stdin(&mut self) -> Option<File> {
+            self.stdin.take()
+        }
+
+        pub fn take_stdout(&mut self) -> Option<File> {
+            self.stdout.take()
+        }
+
+        pub fn take_stderr(&mut self) -> Option<File> {
+            self.stderr.take()
+        }
+
+        pub fn try_wait(&mut self) -> io::Result<Option<ProcessExit>> {
+            self.child.try_wait().map(|status| status.map(exit_status))
+        }
+
+        pub fn wait(&mut self) -> io::Result<ProcessExit> {
+            self.child.wait().map(exit_status)
+        }
+
+        pub fn terminate_tree(&mut self, grace: Duration) -> io::Result<()> {
+            if self.terminated {
+                return Ok(());
+            }
+            signal_group(self.pgid, libc::SIGTERM)?;
+            let start = Instant::now();
+            while start.elapsed() < grace && group_exists(self.pgid) {
+                let _ = self.child.try_wait();
+                sleep(Duration::from_millis(10));
+            }
+            if group_exists(self.pgid) {
+                signal_group(self.pgid, libc::SIGKILL)?;
+            }
+            let _ = self.child.try_wait();
+            self.terminated = true;
+            Ok(())
+        }
+    }
+
+    impl Drop for ContainedChild {
+        fn drop(&mut self) {
+            if !self.terminated {
+                let _ = signal_group(self.pgid, libc::SIGKILL);
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn exit_status(status: std::process::ExitStatus) -> ProcessExit {
+        ProcessExit {
+            code: status.code(),
+            signal: status.signal(),
+        }
+    }
+
+    fn validate_os(value: &OsStr, name: &str) -> io::Result<()> {
+        if value.as_bytes().contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{name} must not contain NUL"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_spec(spec: &ProcessSpec) -> io::Result<()> {
+        if spec.program.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "program must not be empty",
+            ));
+        }
+        validate_os(&spec.program, "program")?;
+        validate_os(spec.cwd.as_os_str(), "cwd")?;
+        for arg in &spec.args {
+            validate_os(arg, "argv values")?;
+        }
+        for (key, value) in &spec.env_overrides {
+            if key.is_empty() || key.as_bytes().contains(&b'=') {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "environment names must not be empty or contain '='",
+                ));
+            }
+            validate_os(key, "environment names")?;
+            validate_os(value, "environment values")?;
+        }
+        Ok(())
+    }
+
+    fn stdio(mode: StdioMode) -> Stdio {
+        match mode {
+            StdioMode::Null => Stdio::null(),
+            StdioMode::Pipe => Stdio::piped(),
+        }
+    }
+
+    fn signal_group(pgid: i32, signal: i32) -> io::Result<()> {
+        // SAFETY: `kill` is one process-control call with scalar inputs and no memory access. A
+        // negative pid addresses the process group that `process_group(0)` created.
+        let result = unsafe { libc::kill(-pgid, signal) };
+        if result == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            Ok(())
+        } else {
+            Err(err)
+        }
+    }
+
+    fn group_exists(pgid: i32) -> bool {
+        // SAFETY: signal 0 performs the liveness check only; a negative pid addresses the
+        // process group. No memory is passed or kept.
+        let result = unsafe { libc::kill(-pgid, 0) };
+        if result == 0 {
+            return true;
+        }
+        io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+
+    pub fn spawn(spec: &ProcessSpec) -> io::Result<ContainedChild> {
+        validate_spec(spec)?;
+        let mut cmd = Command::new(&spec.program);
+        cmd.args(&spec.args)
+            .current_dir(&spec.cwd)
+            .stdin(stdio(spec.stdin))
+            .stdout(stdio(spec.stdout))
+            .stderr(stdio(spec.stderr))
+            .process_group(0);
+        for (key, value) in &spec.env_overrides {
+            cmd.env(key, value);
+        }
+        let mut child = cmd.spawn()?;
+        let pgid = child.id() as i32;
+        let stdin = child
+            .stdin
+            .take()
+            .map(|pipe| File::from(OwnedFd::from(pipe)));
+        let stdout = child
+            .stdout
+            .take()
+            .map(|pipe| File::from(OwnedFd::from(pipe)));
+        let stderr = child
+            .stderr
+            .take()
+            .map(|pipe| File::from(OwnedFd::from(pipe)));
+        Ok(ContainedChild {
+            child,
+            pgid,
+            stdin,
+            stdout,
+            stderr,
+            terminated: false,
+        })
     }
 }
 
