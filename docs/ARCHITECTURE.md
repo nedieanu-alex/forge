@@ -14,7 +14,7 @@ forge-app (egui window) ──IPC──▶ forged (daemon, tokio)
 ```
 
 - The **daemon** owns all state and long work; the UI is a client. Closing the window doesn't kill running agents; quitting from the tray does (after asking).
-- **IPC:** local only — a named pipe on Windows, a Unix socket on macOS — with a per-install token file. Never a TCP port unless remote access is on.
+- **IPC:** local only — a named pipe on Windows, a Unix socket on macOS — with a token file in the data folder (`ipc/token`). Never a TCP port unless remote access is on.
 - One binary `forge` with subcommands: `forge` (UI), `forge daemon`, `forge mcp-serve`, `forge doctor`, `forge run|send|ls|attach` (CLI client like `trb`).
 
 ## Crates (`crates/`)

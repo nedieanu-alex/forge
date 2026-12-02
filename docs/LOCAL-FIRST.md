@@ -22,7 +22,7 @@ Everything the build needs lives inside `G:\Forge`:
 
 ### First run
 - The installer asks for the install folder (Velopack `Setup.exe --installto <dir>`, or the MSI's folder picker). Default suggestion is a folder on the same drive as the user's projects, not `%LocalAppData%`.
-- On first launch Forge asks for its **data folder** (settings, database, logs, caches, Vault). Everything Forge writes goes there or into project folders.
+- On first launch Forge asks for its **data folder** (settings, database, logs, caches, Vault) with the native folder picker. The choice is kept in `forge-data-dir.txt` next to the exe, the one file Forge writes outside the data folder and projects. A folder on C: gets one "are you sure?" box, remembered in that file. `--data-dir` overrides the pointer and writes nothing.
 
 ### Per project
 Each project gets a git-ignored `.forge/` folder:
@@ -38,7 +38,7 @@ Each project gets a git-ignored `.forge/` folder:
 
 ### The fence around every agent process
 When Forge starts an engine (Claude Code, Codex…) or any tool for a project, it sets the child's environment so "home" folders point into the project:
-`CARGO_HOME`, `RUSTUP_HOME`, `npm_config_cache`, `npm_config_prefix`, `PIP_CACHE_DIR`, `PIPX_HOME`, `UV_CACHE_DIR`, `GRADLE_USER_HOME`, `ANDROID_SDK_ROOT`, `ANDROID_AVD_HOME`, `PLAYWRIGHT_BROWSERS_PATH`, `TEMP`, `TMP`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME` (macOS/Linux), plus the engine-specific config-dir variables where the CLI supports one. This lives in one place: `crates/forge-paths` → `ProcessFence`.
+`CARGO_HOME`, `RUSTUP_HOME`, `npm_config_cache`, `npm_config_prefix`, `PIP_CACHE_DIR`, `PIPX_HOME`, `UV_CACHE_DIR`, `GRADLE_USER_HOME`, `ANDROID_SDK_ROOT`, `ANDROID_AVD_HOME`, `PLAYWRIGHT_BROWSERS_PATH`, `TEMP`, `TMP`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME` (macOS/Linux), plus the engine-specific config-dir variables where the CLI supports one. If the parent already sets `CARGO_HOME`, `RUSTUP_HOME`, `ANDROID_SDK_ROOT` or `ANDROID_AVD_HOME`, the fence keeps that value (D40). This lives in one place: `crates/forge-paths` → `ProcessFence`.
 
 ### Shared tools
 Anything used beyond one project (Node, Git, Ghidra, apktool, Android SDK, Chrome for Testing) is installed only after Forge asks "Install where?" and shows the default it suggests. Settings › Tools lists them.

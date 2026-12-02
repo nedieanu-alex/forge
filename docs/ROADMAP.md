@@ -7,7 +7,7 @@ Status: ☐ not started · ◐ in progress · ☑ done
 | # | Milestone | Sessions | Status |
 |---|---|---|---|
 | M0 | Bootstrap | 1 | ☑ |
-| M1 | Paths, storage, daemon | 2 | ☐ |
+| M1 | Paths, storage, daemon | 2 | ◐ |
 | M2 | Engines | 2 | ☐ |
 | M3 | Agentic mode UI | 3 | ☐ |
 | M4 | Hydra (heads, worktrees, merge) | 3 | ☐ |
@@ -55,6 +55,17 @@ Dogfooding: from M4 on, use Forge to build Forge where it helps.
 - `forge-store` (`Store` trait + SQLite/rusqlite, migrations, WAL). `forge-core` types. `forge-daemon` with IPC (named pipe / Unix socket + token), event hub with replay, single instance.
 - `forge doctor` (paths, IPC, store).
 **Accept:** unit + integration tests for fence env, install map, C: watch (temp dirs), store migrations; UI ↔ daemon round-trip test; daemon survives UI restart.
+
+**Evidence (built 2026-12-02 on Windows; in review, so the boxes stay open until the review pass ends):** test names were found by grep; the run output is not stored in the repo.
+- Fence env: `fence_sets_every_var_inside_project`, `fence_keeps_toolchain_home_if_set`, `fence_for_data_uses_the_data_folder`, `fenced_child_sees_fenced_env` (`crates/forge-paths/tests/fence.rs`).
+- No console window: `probe_direct_child_console_is_not_visible`, `fenced_grandchild_console_is_not_visible`, `no_source_uses_detached_process` (`crates/forge-paths/tests/no_console.rs`).
+- Install map: `install_map_*` (8 tests, `crates/forge-paths/tests/install_map.rs`), incl. `install_map_corrupt_file_is_an_error_not_a_panic`.
+- C: watch on temp dirs: `cwatch_*` (9 tests, `crates/forge-paths/tests/cwatch.rs`), incl. `cwatch_missing_root_is_ok`.
+- Store migrations: `migrate_*` (`crates/forge-store/src/migrate.rs`); `open_sets_wal_fk_and_memory_temp`, `inspect_never_creates_or_migrates`, `schema_v1_tables_and_indexes` (`crates/forge-store/tests/sqlite.rs`).
+- UI ↔ daemon round trip: `client_server_roundtrip_in_process` (`crates/forge-daemon/tests/server.rs`); `ping_spawns_daemon_and_round_trips` (`crates/forge-app/tests/daemon_cli.rs`).
+- Daemon survives UI restart: `daemon_survives_spawner_exit` (`crates/forge-app/tests/daemon_cli.rs`).
+- Doctor: `doctor_json_reports_paths_ipc_store` (`crates/forge-app/tests/daemon_cli.rs`); real output, daemon down (exit 1) and up (exit 0), in `docs/evidence/M1/doctor.txt`.
+- Not yet proven: macOS paths and socket are compiled for but untested (CI is manual-only, D26).
 
 ### M2 — Engines
 - Detect `claude`, `codex`, `cursor-agent`, `opencode` (+ versions) like TreeBoss; registry builds argv/env; NDJSON stream parsers per engine; resume; interrupt (process group / job object); idle + ceiling timeouts; usage/cost capture; plan-usage readers where the CLI exposes them.

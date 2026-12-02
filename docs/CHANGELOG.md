@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-02: M1 Paths, storage, daemon (in review)
+- `forge-paths`: data folder from `--data-dir`, else `forge-data-dir.txt` next to the exe, else a native folder picker (a C: folder is confirmed once). `ProcessFence` (env + hidden console), project `.forge/` layout, `InstallMap` (`installs.json`), C: watch (library; no turn calls it yet).
+- `forge-store` (SQLite, WAL, versioned migrations) and `forge-core` types; `forge-daemon` with token-checked IPC (named pipe / Unix socket), event hub with replay, single instance, 10 min idle exit.
+- `forge` connects to or starts the daemon in the background. New: `forge daemon [--stop]`, `forge doctor`, hidden `forge ping`.
+- Evidence: test list in `docs/ROADMAP.md` (M1) and `docs/evidence/M1/doctor.txt`. macOS compiled but untested (D26). Review pass still running.
+
 ## 2026-12-02: M0 Bootstrap (done on Windows)
 - Cargo workspace with the 18 crates from `ARCHITECTURE.md`; toolchain pinned to 1.100.1 inside `G:\Forge\.toolchain`; `scripts/forge-env.ps1` and `.sh` set the env.
 - `forge-paths`: `DataDir` from `--data-dir` only (no AppData). `forge-app` logs to stderr, plus a daily rolling file under `<data-dir>/logs` when a data dir is given.
