@@ -1,0 +1,18 @@
+# c-watch noise list. Format (TAB separated): pattern<TAB>reason<TAB>owner[<TAB>mode]
+#   pattern  -like glob on <root>\<relative path>; %VAR% expanded at diff time. ~/... patterns apply on macOS only.
+#   mode     all (default) = explains NEW/REMOVED/CHANGED; changed-only = explains CHANGED only (NEW still fails);
+#            present-only = never explains NEW/CHANGED, only documents that the entry pre-existed.
+# Rule: never add a pattern that would hide .cargo / .rustup / G:\rust changes.
+# Every line below must be separated by real TABs.
+%UserProfile%\.claude*	Claude Code's own config, history and cache	claude-code
+%AppData%\Claude*	Claude desktop app data	claude-desktop
+%LocalAppData%\Temp\claude*	Claude Code harness scratch under the real %TEMP%	claude-code
+%LocalAppData%\Microsoft*	Windows/Office/Edge per-user data; directory mtime churn only (a NEW top-level entry still fails)	windows	changed-only
+%UserProfile%\NTUSER.DAT*	Windows per-user registry hive and its transaction logs	windows
+%UserProfile%\ntuser.*	Windows per-user registry hive settings	windows
+%LocalAppData%\IconCache.db	Windows shell icon cache	windows
+%LocalAppData%\D3DSCache*	GPU shader cache written by the driver/DirectX; Forge cannot move it (user-approved exception, Q6)	gpu-driver
+%LocalAppData%\NVIDIA*	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6)	gpu-driver
+%UserProfile%\.cargo*	Pre-existing stray install from before Forge; must stay untouched. Changes are NOT explained	user	present-only
+%UserProfile%\.rustup*	Pre-existing stray install from before Forge; must stay untouched. Changes are NOT explained	user	present-only
+G:\rust*	Pre-existing other Rust install on G:; must stay untouched. Changes are NOT explained	user	present-only

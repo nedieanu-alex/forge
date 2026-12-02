@@ -7,8 +7,17 @@ Author: architect · 2026-12-02 · Status: **approved by the user 2026-12-02**, 
 | Q | Decision |
 |---|---|
 | 1 | Pin the toolchain to `1.100.1`. |
-| 2 | **Fonts are in M0.** The user wants the app to look like the canvas, fully functional, light and very fast. Embed only the weights the UI uses, as static TTFs with their OFL licence files: Inter 400/500/600, JetBrains Mono 400, and Geist 600 if the wordmark is drawn. Fetch the single TTF files (not the ~45 MB zips) from the projects' official GitHub releases into `.tools\downloads\`, keeping about 1–1.5 MB in `crates/forge-ui/assets/fonts/`. eframe's `default_fonts` feature goes off if nothing needs it. The researcher confirms the exact URLs and sizes first. |
-| 3 | CI push: **not answered yet**, asked again. |
+| 2 | **Fonts are in M0.** The user wants the app to look like the canvas, fully functional, light and very fast. Embed only the weights the UI uses, as static TTFs with their OFL licence files: Inter 400/500/600, JetBrains Mono 400, and Geist 600 if the wordmark is drawn. Fetch the single TTF files (not the ~45 MB zips) from the projects' official GitHub releases into `.tools\downloads\`, keeping about 1–1.5 MB in `crates/forge-ui/assets/fonts/`. eframe's `default_fonts` feature goes off if nothing needs it. **Sources (Lead checked via `gh api`, 2026-12-02):** Inter v4.1 ships static TTFs only inside `Inter-4.1.zip` (32.1 MB, https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip); the repo has only `InterVariable.ttf`. So the zip is downloaded once to `.tools\downloads\`, the three static TTFs + `LICENSE.txt` are extracted, and the zip is deleted. JetBrains Mono v2.304: `fonts/ttf/JetBrainsMono-Regular.ttf` (267 KB) + `OFL.txt` straight from the tagged repo. Geist v1.9.2 `fonts/Geist/ttf/Geist-SemiBold.ttf` (124 KB) only if a wordmark is drawn (not in the M0 title bar, so skipped). SHA-256 of every kept file goes into `crates/forge-ui/assets/fonts/SOURCES.md`. |
+
+**API corrections from the researcher (eframe/egui 0.38.0):**
+- `eframe::App` requires `fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame)`; optional `fn logic(&mut self, ctx, frame)`. `update` is gone (since 0.34).
+- Screenshot is `ViewportCommand::Screenshot(ScreenshotCallback)` / `Context::request_screenshot`; there is **no** `Event::Screenshot` variant. Read the source before writing `screenshot.rs`.
+- Icon type is `egui::IconData`; the PNG helper path is unconfirmed.
+- Dark native title bar: likely `ViewportCommand::SetTheme(SystemTheme)`; unconfirmed whether it sets DWM dark mode.
+- eframe 0.38 default features: accesskit, clipboard, default_fonts, links, system_fonts, wayland, web_screen_reader, wgpu, winit/default, x11. MSRV 1.95. Deps: egui-wgpu 0.38, winit 0.30.13, image 0.25.10.
+- Unconfirmed items (wgpu fallback adapter fields, `install_image_loaders`, `Image::tint` on SVG, variable fonts) are settled by **reading the crate source in `G:\Forge\.toolchain\cargo\registry\src\`** once slice A has fetched it. Never guess an API.
+- Leads only: egui #8772/#8918 report parallel `egui_kittest` runs crashing on Windows WARP. If fallback 2 is used, run those tests serially.
+| 3 | **Yes**: push `main` to `nedieanu-alex/forge` (private) so CI runs. Push only; no tags, releases or publishing. Remote added by the Lead when CI is ready to run. |
 | 4 | No `--data-dir`: log to stderr only and write no files (the Lead's call; the user deferred). M1 adds the first-run data-folder picker. |
 | 5 | Yes: create `.claude/settings.local.json` (git-ignored) with `G:\Forge\.toolchain\cargo\bin` first on PATH; the user restarts Claude Code. |
 | 6 | Yes: GPU driver shader caches (`%LocalAppData%\D3DSCache`, `NVIDIA\DXCache`, …) go into LOCAL-FIRST's "may still touch C:" list and the c-watch noise file. |
