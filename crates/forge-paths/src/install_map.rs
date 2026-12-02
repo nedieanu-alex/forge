@@ -58,6 +58,12 @@ pub struct InstallRecord {
     pub installed_by: InstalledBy,
     /// When it was recorded, unix milliseconds.
     pub installed_at_ms: i64,
+    /// The project folder it was recorded under, if any.
+    #[serde(default)]
+    pub project_root: Option<PathBuf>,
+    /// The user chose this location (so it may lie outside the data and project folders).
+    #[serde(default)]
+    pub user_chosen_location: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -105,17 +111,12 @@ impl InstallMap {
         if !new.path.is_absolute() {
             return Err(PathsError::NotAbsolute(new.path));
         }
-        if !new.user_chosen_location {
-            let in_data = is_within(&new.path, &self.data_root);
-            let in_project = new
-                .project_root
-                .as_deref()
-                .is_some_and(|root| is_within(&new.path, root));
-            if !in_data && !in_project {
-                return Err(PathsError::OutsideAllowedRoots(new.path));
-            }
+        if !new.user_chosen_location && !self.allowed(&new.path, new.project_root.as_deref()) {
+            return Err(PathsError::OutsideAllowedRoots(new.path));
         }
         let record = InstallRecord {
+            project_root: new.project_root,
+            user_chosen_location: new.user_chosen_location,
             size_bytes: size_of_path(&new.path),
             name: new.name,
             version: new.version,
@@ -160,14 +161,17 @@ impl InstallMap {
     /// Delete the files of an entry, then forget it. Returns whether the entry existed.
     /// A file that is already gone is fine.
     pub fn remove(&mut self, name: &str, path: &Path) -> Result<bool, PathsError> {
-        if !self
+        let Some(entry) = self
             .entries
             .iter()
-            .any(|e| e.name == name && e.path == path)
-        {
+            .find(|e| e.name == name && e.path == path)
+        else {
             return Ok(false);
-        }
-        if path.parent().is_none() {
+        };
+        // installs.json is plain text a user or a bug could edit: re-check before deleting.
+        if path.parent().is_none()
+            || (!entry.user_chosen_location && !self.allowed(path, entry.project_root.as_deref()))
+        {
             return Err(PathsError::OutsideAllowedRoots(path.to_path_buf()));
         }
         let result = match std::fs::symlink_metadata(path) {
@@ -189,6 +193,11 @@ impl InstallMap {
             entry.size_bytes = size_of_path(&entry.path);
         }
         self.save()
+    }
+
+    /// Strictly below the data folder or the given project folder.
+    fn allowed(&self, path: &Path, project_root: Option<&Path>) -> bool {
+        is_within(path, &self.data_root) || project_root.is_some_and(|root| is_within(path, root))
     }
 
     fn save(&self) -> Result<(), PathsError> {
@@ -235,7 +244,7 @@ fn size_of_path(path: &Path) -> u64 {
     read.flatten().map(|e| size_of_path(&e.path())).sum()
 }
 
-/// Whether `path` is `root` or below it, compared by components (case-insensitive on
+/// Whether `path` is strictly below `root` (not `root` itself), compared by components (case-insensitive on
 /// Windows). Any `..` in `path` makes it not within, since it could climb out.
 fn is_within(path: &Path, root: &Path) -> bool {
     if path.components().any(|c| c == Component::ParentDir) {
@@ -250,7 +259,7 @@ fn is_within(path: &Path, root: &Path) -> bool {
             .collect()
     };
     let (path, root) = (norm(path), norm(root));
-    path.len() >= root.len() && path[..root.len()] == root[..]
+    path.len() > root.len() && path[..root.len()] == root[..]
 }
 
 #[cfg(test)]
@@ -261,7 +270,7 @@ mod tests {
     fn within_is_component_based_and_rejects_dotdot() {
         let root = Path::new("data");
         assert!(is_within(Path::new("data/a/b"), root));
-        assert!(is_within(Path::new("data"), root));
+        assert!(!is_within(Path::new("data"), root));
         assert!(!is_within(Path::new("data2/a"), root));
         assert!(!is_within(Path::new("data/../x"), root));
     }
