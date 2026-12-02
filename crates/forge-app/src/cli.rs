@@ -90,4 +90,63 @@ mod tests {
         let err = Cli::try_parse_from(["forge", "--log-level", "loud"]).expect_err("must fail");
         assert_eq!(err.kind(), ErrorKind::ValueValidation);
     }
+
+    fn parse<const N: usize>(args: [&str; N]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(args)
+    }
+
+    #[test]
+    fn exit_after_frames_zero_is_accepted() {
+        let cli = parse(["forge", "--exit-after-frames", "0"]).expect("parse");
+        assert_eq!(cli.exit_after_frames, Some(0));
+        assert_eq!(cli.effective_exit_after_frames(), Some(0));
+    }
+
+    #[test]
+    fn exit_after_frames_huge_value_bounds() {
+        let max = parse(["forge", "--exit-after-frames", "4294967295"]).expect("u32::MAX");
+        assert_eq!(max.exit_after_frames, Some(u32::MAX));
+        let err = parse(["forge", "--exit-after-frames", "4294967296"]).expect_err("overflow");
+        assert_eq!(err.kind(), ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn exit_after_frames_negative_or_garbage_is_rejected() {
+        for bad in ["-1", "-5", "abc", "1.5", ""] {
+            let args = ["forge", "--exit-after-frames", bad];
+            assert!(parse(args).is_err(), "{bad:?} must be rejected");
+        }
+        let eq = parse(["forge", "--exit-after-frames=-1"]).expect_err("negative");
+        assert_eq!(eq.kind(), ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn data_dir_with_spaces_is_one_value() {
+        let cli = parse(["forge", "--data-dir", "My Data/forge data"]).expect("parse");
+        assert_eq!(cli.data_dir, Some(PathBuf::from("My Data/forge data")));
+        let eq = parse(["forge", "--data-dir=a b/c d"]).expect("parse");
+        assert_eq!(eq.data_dir, Some(PathBuf::from("a b/c d")));
+    }
+
+    #[test]
+    fn data_dir_without_value_is_an_error() {
+        let err = parse(["forge", "--data-dir"]).expect_err("missing value");
+        assert_eq!(err.kind(), ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn unknown_flag_is_a_clap_error() {
+        let err = parse(["forge", "--bogus"]).expect_err("unknown flag");
+        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
+        let err = parse(["forge", "positional"]).expect_err("no positionals");
+        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn log_level_is_case_insensitive_and_all_five_levels_work() {
+        for level in ["error", "WARN", "Info", "debug", "TRACE"] {
+            let cli = parse(["forge", "--log-level", level]).expect("parse");
+            assert_eq!(cli.log_level, level.to_ascii_lowercase());
+        }
+    }
 }

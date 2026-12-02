@@ -115,6 +115,140 @@ impl ScreenshotDriver {
     }
 }
 
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::items_after_test_module)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let exe = std::env::current_exe().expect("test exe path");
+        let base = exe
+            .parent()
+            .expect("deps dir")
+            .join("forge-app-scratch-shot")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("create scratch");
+        base
+    }
+
+    fn image(w: usize, h: usize) -> egui::ColorImage {
+        egui::ColorImage::filled([w, h], egui::Color32::TRANSPARENT)
+    }
+
+    #[test]
+    fn save_png_creates_nested_missing_folders() {
+        let path = scratch("nested").join("a").join("b c").join("out.png");
+        save_png(&image(8, 4), &path).expect("save");
+        let decoded = image::open(&path).expect("decode").into_rgba8();
+        assert_eq!(decoded.dimensions(), (8, 4));
+        assert_eq!(decoded.get_pixel(0, 0).0, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn save_png_to_relative_bare_file_name_has_no_parent_to_create() {
+        // `Path::new("x.png").parent()` is Some(""): must not try to create "".
+        let path = scratch("bare").join("x.png");
+        save_png(&image(2, 2), &path).expect("save");
+        assert!(path.is_file());
+    }
+
+    #[test]
+    fn save_png_to_impossible_path_is_an_error_not_a_panic() {
+        let base = scratch("impossible");
+        let file = base.join("plain.txt");
+        std::fs::write(&file, b"x").expect("write");
+        let err = save_png(&image(2, 2), &file.join("sub").join("out.png")).expect_err("fail");
+        assert!(format!("{err:#}").contains("cannot create"), "{err:#}");
+        // Writing onto an existing folder is also an error.
+        let dir = base.join("is_a_dir.png");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let err = save_png(&image(2, 2), &dir).expect_err("fail");
+        assert!(format!("{err:#}").contains("cannot write"), "{err:#}");
+    }
+
+    #[test]
+    fn save_png_overwrites_an_existing_file() {
+        let path = scratch("overwrite").join("o.png");
+        save_png(&image(2, 2), &path).expect("first");
+        save_png(&image(6, 3), &path).expect("second");
+        assert_eq!(image::open(&path).expect("decode").width(), 6);
+    }
+
+    #[test]
+    fn frames_are_counted_and_request_waits_for_n() {
+        let ctx = egui::Context::default();
+        let mut d = ScreenshotDriver::new(scratch("count").join("c.png"), 3);
+        d.on_frame(&ctx);
+        d.on_frame(&ctx);
+        assert_eq!(d.frames, 2);
+        assert!(
+            !d.requested && d.rx.is_none(),
+            "not requested before frame 3"
+        );
+        d.on_frame(&ctx);
+        assert!(d.requested && d.rx.is_some(), "requested at frame 3");
+        assert!(!d.status().is_failed());
+        // A late frame does not request a second time.
+        d.on_frame(&ctx);
+        assert_eq!(d.frames, 4);
+        // Resolve so the 20 s watchdog thread stops.
+        d.status.0.store(DONE, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn zero_frames_requests_on_the_first_frame() {
+        let ctx = egui::Context::default();
+        let mut d = ScreenshotDriver::new(scratch("zero").join("z.png"), 0);
+        d.on_frame(&ctx);
+        assert!(d.requested);
+        d.status.0.store(DONE, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn delivered_image_is_saved_and_marks_done() {
+        let ctx = egui::Context::default();
+        let path = scratch("deliver").join("d.png");
+        let mut d = ScreenshotDriver::new(path.clone(), 1);
+        let (tx, rx) = channel();
+        d.requested = true;
+        d.rx = Some(rx);
+        tx.send(Arc::new(image(5, 5))).expect("send");
+        d.on_frame(&ctx);
+        assert!(path.is_file());
+        assert!(!d.status().is_failed());
+        assert_eq!(d.status.0.load(Ordering::SeqCst), DONE);
+        assert!(d.rx.is_none());
+    }
+
+    #[test]
+    fn unwritable_target_marks_failed() {
+        let ctx = egui::Context::default();
+        let base = scratch("unwritable");
+        let file = base.join("plain.txt");
+        std::fs::write(&file, b"x").expect("write");
+        let mut d = ScreenshotDriver::new(file.join("o.png"), 1);
+        let (tx, rx) = channel();
+        d.requested = true;
+        d.rx = Some(rx);
+        tx.send(Arc::new(image(2, 2))).expect("send");
+        d.on_frame(&ctx);
+        assert!(d.status().is_failed(), "exit code 2 path");
+    }
+
+    #[test]
+    fn dropped_sender_marks_failed() {
+        let ctx = egui::Context::default();
+        let mut d = ScreenshotDriver::new(scratch("disc").join("x.png"), 1);
+        let (tx, rx) = channel::<Arc<egui::ColorImage>>();
+        d.requested = true;
+        d.rx = Some(rx);
+        drop(tx);
+        d.on_frame(&ctx);
+        assert!(d.status().is_failed());
+    }
+}
+
 /// Write an egui screenshot as an RGBA PNG.
 pub fn save_png(image: &egui::ColorImage, path: &Path) -> anyhow::Result<()> {
     let [w, h] = image.resolution();
