@@ -19,7 +19,7 @@ pub type RequestId = u64;
 pub type SubId = u64;
 
 /// A message from a client to the daemon.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
     /// First frame of every connection.
@@ -38,6 +38,27 @@ pub enum ClientMsg {
         /// What is asked.
         req: Request,
     },
+}
+
+// Hand-written so the Hello token never reaches a log through `{:?}`.
+impl std::fmt::Debug for ClientMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ClientMsg::Hello {
+                protocol, client, ..
+            } => f
+                .debug_struct("Hello")
+                .field("token", &"<redacted>")
+                .field("protocol", protocol)
+                .field("client", client)
+                .finish(),
+            ClientMsg::Request { id, req } => f
+                .debug_struct("Request")
+                .field("id", id)
+                .field("req", req)
+                .finish(),
+        }
+    }
 }
 
 /// What a client can ask.
@@ -183,6 +204,18 @@ mod tests {
             kind: "note".into(),
             payload: serde_json::json!({"k": 1}),
         }
+    }
+
+    #[test]
+    fn hello_debug_redacts_the_token() {
+        let hello = ClientMsg::Hello {
+            token: "s3cret-token-value".into(),
+            protocol: PROTOCOL_VERSION,
+            client: "test".into(),
+        };
+        let text = format!("{hello:?} {hello:#?}");
+        assert!(!text.contains("s3cret-token-value"), "{text}");
+        assert!(text.contains("redacted"));
     }
 
     #[test]

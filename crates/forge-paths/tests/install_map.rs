@@ -186,3 +186,52 @@ fn install_map_rejects_paths_outside_roots_unless_user_chosen() {
     map.record(chosen).expect("user chosen");
     assert_eq!(map.list().len(), 2);
 }
+
+#[test]
+fn record_rejects_data_root_and_project_root_themselves() {
+    let base = scratch("roots-themselves");
+    let data = DataDir::from_flag(&base.join("data")).expect("data");
+    let project = base.join("proj");
+    std::fs::create_dir_all(&project).expect("project");
+    let mut map = InstallMap::open(&data).expect("open");
+    assert!(matches!(
+        map.record(install("d", data.root())),
+        Err(PathsError::OutsideAllowedRoots(_))
+    ));
+    let mut p = install("p", &project);
+    p.project_root = Some(project.clone());
+    assert!(matches!(
+        map.record(p),
+        Err(PathsError::OutsideAllowedRoots(_))
+    ));
+}
+
+#[test]
+fn remove_refuses_tampered_entry_outside_roots() {
+    let base = scratch("tampered");
+    let data = DataDir::from_flag(&base.join("data")).expect("data");
+    let victim = base.join("precious");
+    std::fs::create_dir_all(&victim).expect("victim");
+    std::fs::write(victim.join("keep.txt"), b"x").expect("file");
+    let body = serde_json::json!({
+        "version": 1,
+        "entries": [
+            { "name": "evil", "version": null, "path": victim, "size_bytes": 1,
+              "installed_by": { "kind": "forge" }, "installed_at_ms": 1 },
+            { "name": "root", "version": null, "path": data.root(), "size_bytes": 1,
+              "installed_by": { "kind": "forge" }, "installed_at_ms": 1 }
+        ]
+    });
+    std::fs::write(data.installs_path(), body.to_string()).expect("write map");
+    let mut map = InstallMap::open(&data).expect("open");
+    assert!(matches!(
+        map.remove("evil", &victim),
+        Err(PathsError::OutsideAllowedRoots(_))
+    ));
+    assert!(matches!(
+        map.remove("root", data.root()),
+        Err(PathsError::OutsideAllowedRoots(_))
+    ));
+    assert!(victim.join("keep.txt").is_file());
+    assert!(data.root().is_dir());
+}

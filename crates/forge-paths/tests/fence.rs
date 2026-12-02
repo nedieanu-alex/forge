@@ -49,6 +49,8 @@ fn fence_sets_every_var_inside_project() {
     };
     assert_eq!(get("TEMP"), Some(project.tmp()));
     assert_eq!(get("TMP"), Some(project.tmp()));
+    #[cfg(unix)]
+    assert_eq!(get("TMPDIR"), Some(project.tmp()));
     assert!(project.forge_dir().join(".gitignore").is_file());
 }
 
@@ -88,8 +90,8 @@ fn fence_keeps_toolchain_home_if_set() {
             .expect("var")
     };
     assert_eq!(value("CARGO_HOME"), mine);
-    // Not set by the user, so redirected into the project.
-    assert!(value("RUSTUP_HOME").starts_with(project.forge_dir()));
+    // The pair is kept together: the other half stays unset, not redirected.
+    assert!(fence.vars().iter().all(|(n, _)| *n != "RUSTUP_HOME"));
     // The kept folder is not created inside the project.
     assert!(!project.tools().join("cargo").exists());
     // TEMP is never kept.
@@ -156,4 +158,63 @@ fn fenced_child_sees_fenced_env() {
             "child env is missing `{want}`"
         );
     }
+}
+
+fn value_of(fence: &ProcessFence, name: &str) -> Option<PathBuf> {
+    fence
+        .vars()
+        .iter()
+        .find(|(v, _)| *v == name)
+        .map(|(_, p)| p.clone())
+}
+
+#[test]
+fn fence_keeps_android_home_and_aligns_sdk_root() {
+    let dir = scratch("android");
+    let project = ProjectDirs::open(&dir).expect("open");
+    let sdk = PathBuf::from(r"G:\android\sdk");
+    let parent = |n: &str| (n == "ANDROID_HOME").then(|| sdk.clone().into_os_string());
+    let fence = ProcessFence::for_project_with(&project, &parent).expect("fence");
+    assert_eq!(value_of(&fence, "ANDROID_HOME"), Some(sdk.clone()));
+    assert_eq!(value_of(&fence, "ANDROID_SDK_ROOT"), Some(sdk.clone()));
+    let parent = |n: &str| (n == "ANDROID_SDK_ROOT").then(|| sdk.clone().into_os_string());
+    let fence = ProcessFence::for_project_with(&project, &parent).expect("fence");
+    assert_eq!(value_of(&fence, "ANDROID_HOME"), Some(sdk.clone()));
+    // Neither set: both point at the project's sdk folder.
+    let fence = ProcessFence::for_project_with(&project, &no_parent).expect("fence");
+    let home = value_of(&fence, "ANDROID_HOME").expect("home");
+    assert!(home.starts_with(project.forge_dir()));
+    assert_eq!(value_of(&fence, "ANDROID_SDK_ROOT"), Some(home));
+}
+
+#[test]
+fn fence_keeps_rustup_home_when_only_cargo_home_set() {
+    let dir = scratch("rustup-pair");
+    let project = ProjectDirs::open(&dir).expect("open");
+    let parent = |n: &str| (n == "CARGO_HOME").then(|| OsString::from(r"G:\rust\cargo"));
+    let fence = ProcessFence::for_project_with(&project, &parent).expect("fence");
+    assert_eq!(
+        value_of(&fence, "CARGO_HOME"),
+        Some(PathBuf::from(r"G:\rust\cargo"))
+    );
+    assert_eq!(value_of(&fence, "RUSTUP_HOME"), None);
+}
+
+#[test]
+fn fence_keeps_default_rustup_install_found_on_path() {
+    let dir = scratch("rust-on-path");
+    let project = ProjectDirs::open(&dir).expect("open");
+    let bin = dir.join("fake-bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let name = if cfg!(windows) { "cargo.exe" } else { "cargo" };
+    std::fs::write(bin.join(name), b"").expect("fake cargo");
+    let path = std::env::join_paths([&bin]).expect("join");
+    let parent = |n: &str| (n == "PATH").then(|| path.clone());
+    let fence = ProcessFence::for_project_with(&project, &parent).expect("fence");
+    assert_eq!(value_of(&fence, "CARGO_HOME"), None);
+    assert_eq!(value_of(&fence, "RUSTUP_HOME"), None);
+    // No Rust anywhere: both redirected into the project.
+    let fence = ProcessFence::for_project_with(&project, &no_parent).expect("fence");
+    assert!(value_of(&fence, "CARGO_HOME").is_some());
+    assert!(value_of(&fence, "RUSTUP_HOME").is_some());
 }

@@ -19,11 +19,14 @@ const FENCE_TABLE: &[(&str, &str)] = &[
     ("PIPX_HOME", "tools/pipx"),
     ("UV_CACHE_DIR", "cache/uv"),
     ("GRADLE_USER_HOME", "cache/gradle"),
+    ("ANDROID_HOME", "android/sdk"),
     ("ANDROID_SDK_ROOT", "android/sdk"),
     ("ANDROID_AVD_HOME", "android/avd"),
     ("PLAYWRIGHT_BROWSERS_PATH", "browser/playwright"),
     ("TEMP", "tmp"),
     ("TMP", "tmp"),
+    #[cfg(unix)]
+    ("TMPDIR", "tmp"),
     #[cfg(unix)]
     ("XDG_CACHE_HOME", "cache/xdg"),
     #[cfg(unix)]
@@ -42,11 +45,14 @@ pub const FENCED_VARS: &[&str] = &[
     "PIPX_HOME",
     "UV_CACHE_DIR",
     "GRADLE_USER_HOME",
+    "ANDROID_HOME",
     "ANDROID_SDK_ROOT",
     "ANDROID_AVD_HOME",
     "PLAYWRIGHT_BROWSERS_PATH",
     "TEMP",
     "TMP",
+    #[cfg(unix)]
+    "TMPDIR",
     #[cfg(unix)]
     "XDG_CACHE_HOME",
     #[cfg(unix)]
@@ -60,6 +66,7 @@ pub const FENCED_VARS: &[&str] = &[
 pub const KEEP_IF_SET: &[&str] = &[
     "CARGO_HOME",
     "RUSTUP_HOME",
+    "ANDROID_HOME",
     "ANDROID_SDK_ROOT",
     "ANDROID_AVD_HOME",
 ];
@@ -73,6 +80,17 @@ pub struct ProcessFence {
 
 fn real_env(name: &str) -> Option<OsString> {
     std::env::var_os(name)
+}
+
+/// True when `cargo` or `rustup` is found in a folder of the given PATH value.
+fn rust_install_on_path(path: &Option<OsString>) -> bool {
+    let Some(path) = path else { return false };
+    let names: &[&str] = if cfg!(windows) {
+        &["cargo.exe", "rustup.exe"]
+    } else {
+        &["cargo", "rustup"]
+    };
+    std::env::split_paths(path).any(|dir| names.iter().any(|n| dir.join(n).is_file()))
 }
 
 impl ProcessFence {
@@ -109,15 +127,35 @@ impl ProcessFence {
         parent_env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, PathsError> {
         let mut vars = Vec::with_capacity(FENCE_TABLE.len());
+        let get = |n: &str| parent_env(n).filter(|v| !v.is_empty());
+        let rust_on_path = rust_install_on_path(&get("PATH"));
         for (name, sub) in FENCE_TABLE {
-            let kept = KEEP_IF_SET
-                .contains(name)
-                .then(|| parent_env(name))
-                .flatten()
-                .filter(|value| !value.is_empty());
-            if let Some(value) = kept {
-                vars.push((*name, PathBuf::from(value)));
-                continue;
+            let pair = match *name {
+                "ANDROID_HOME" => Some("ANDROID_SDK_ROOT"),
+                "ANDROID_SDK_ROOT" => Some("ANDROID_HOME"),
+                "CARGO_HOME" => Some("RUSTUP_HOME"),
+                "RUSTUP_HOME" => Some("CARGO_HOME"),
+                _ => None,
+            };
+            if KEEP_IF_SET.contains(name) {
+                if let Some(value) = get(name) {
+                    vars.push((*name, PathBuf::from(value)));
+                    continue;
+                }
+                if let Some(other) = pair
+                    && let Some(value) = get(other)
+                {
+                    if other.starts_with("ANDROID") {
+                        // Same SDK folder for both names.
+                        vars.push((*name, PathBuf::from(value)));
+                    }
+                    // Rust pair: the user's setup is kept; the other half stays unset.
+                    continue;
+                }
+                if matches!(*name, "CARGO_HOME" | "RUSTUP_HOME") && rust_on_path {
+                    // A default install (no variables) found on PATH is the user's own.
+                    continue;
+                }
             }
             let dir = sub.split('/').fold(base.to_path_buf(), |p, s| p.join(s));
             if dir.exists() && !dir.is_dir() {

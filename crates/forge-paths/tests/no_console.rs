@@ -129,3 +129,82 @@ fn no_source_uses_detached_process() {
     }
     assert!(offenders.is_empty(), "DETACHED_PROCESS used: {offenders:?}");
 }
+
+fn all_sources() -> Vec<PathBuf> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir")
+        .to_path_buf();
+    let mut files = Vec::new();
+    collect_rs(&crates, &mut files);
+    assert!(!files.is_empty(), "no sources found");
+    files
+}
+
+fn is_this_file(file: &Path) -> bool {
+    file.file_name() == Path::new(file!()).file_name()
+}
+
+fn path_ends_with(file: &Path, tail: &str) -> bool {
+    file.to_string_lossy().replace('\\', "/").ends_with(tail)
+}
+
+#[test]
+fn no_source_uses_new_console_or_raw_flag_values() {
+    let mut offenders = Vec::new();
+    for file in all_sources() {
+        if is_this_file(&file) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file).expect("read source");
+        for (n, line) in text.lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with("//") {
+                continue;
+            }
+            let raw_flag = line.contains("creation_flags(")
+                && [
+                    "0x8)",
+                    "0x10)",
+                    "0x0000_0008",
+                    "0x0000_0010",
+                    "0x08)",
+                    "0x8 ",
+                ]
+                .iter()
+                .any(|lit| line.contains(lit));
+            if line.contains("CREATE_NEW_CONSOLE") || raw_flag {
+                offenders.push(format!("{}:{}", file.display(), n + 1));
+            }
+        }
+    }
+    assert!(offenders.is_empty(), "console flag misuse: {offenders:?}");
+}
+
+#[test]
+fn command_new_is_only_used_by_the_fence_os_and_client() {
+    const ALLOWED: &[&str] = &[
+        "forge-paths/src/fence.rs",
+        "forge-paths/src/os.rs",
+        "forge-daemon/src/client.rs",
+    ];
+    let mut offenders = Vec::new();
+    for file in all_sources() {
+        let norm = file.to_string_lossy().replace('\\', "/");
+        if !norm.contains("/src/") || ALLOWED.iter().any(|a| path_ends_with(&file, a)) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file).expect("read source");
+        // Non-test code only: stop at the first `#[cfg(test)]`.
+        let code = text.split("#[cfg(test)]").next().unwrap_or("");
+        for (n, line) in code.lines().enumerate() {
+            if line.contains("Command::new") && !line.trim_start().starts_with("//") {
+                offenders.push(format!("{}:{}", file.display(), n + 1));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "Command::new outside the fence: {offenders:?}"
+    );
+}
