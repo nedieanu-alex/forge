@@ -1,0 +1,216 @@
+//! The project switcher popup (`design/canvases/ProjectMenu.dc.html`).
+//!
+//! Only "No project" works today, so it is the one active item. Everything else is shown
+//! disabled until the project system exists. The canvas's sample project names are not shipped.
+
+use std::sync::Arc;
+
+use egui::epaint::Shadow;
+use egui::text::{LayoutJob, TextFormat};
+use egui::{
+    CornerRadius, CursorIcon, Frame, Galley, Margin, Popup, PopupCloseBehavior, Rect, Response,
+    Role, Sense, Stroke, Ui, WidgetInfo, vec2,
+};
+
+use crate::copy;
+use crate::theme::{Theme, font_regular, font_semibold};
+
+/// Total popup width: the canvas card is 340 px minus 16 px of page padding on each side.
+const MENU_WIDTH: f32 = 308.0;
+
+/// Whether a menu row does something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemState {
+    /// The current choice (highlighted).
+    Active,
+    /// Clickable.
+    Enabled,
+    /// Not built yet: shown dimmed and ignores input.
+    Disabled,
+}
+
+/// One row of the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// Small caps header.
+    Header(&'static str),
+    /// A row with an optional right-aligned hint.
+    Item {
+        label: &'static str,
+        hint: Option<&'static str>,
+        state: ItemState,
+    },
+    /// A 1 px divider.
+    Divider,
+}
+
+/// The menu, top to bottom.
+pub const ENTRIES: &[Entry] = &[
+    Entry::Header(copy::MENU_HEADER),
+    Entry::Item {
+        label: copy::PROJECT_NONE,
+        hint: Some(copy::PROJECT_NONE_HINT),
+        state: ItemState::Active,
+    },
+    Entry::Divider,
+    Entry::Item {
+        label: copy::MENU_OPEN_FOLDER,
+        hint: None,
+        state: ItemState::Disabled,
+    },
+    Entry::Item {
+        label: copy::MENU_CLONE,
+        hint: None,
+        state: ItemState::Disabled,
+    },
+    Entry::Item {
+        label: copy::MENU_NEW_PROJECT,
+        hint: Some(copy::MENU_NEW_PROJECT_HINT),
+        state: ItemState::Disabled,
+    },
+    Entry::Divider,
+    Entry::Item {
+        label: copy::MENU_LINK_SEO,
+        hint: None,
+        state: ItemState::Disabled,
+    },
+];
+
+/// Is the project menu open for this button?
+pub fn is_open(button: &Response) -> bool {
+    Popup::is_id_open(&button.ctx, Popup::default_response_id(button))
+}
+
+/// Toggle the popup when `button` was clicked and show it while open. Closes on a click outside
+/// and on Escape.
+pub fn show(button: &Response, theme: &Theme) {
+    let c = theme.colors;
+    let frame = Frame::new()
+        .fill(c.surface_2)
+        .stroke(Stroke::new(1.0, c.border_strong))
+        .corner_radius(CornerRadius::same(theme.radii.r10))
+        .inner_margin(Margin::same(theme.space.s6 as i8))
+        .shadow(Shadow {
+            offset: [0, 12],
+            blur: 32,
+            spread: 0,
+            color: c.shadow,
+        });
+    let mut close = false;
+    Popup::menu(button)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .gap(theme.space.s4)
+        .frame(frame)
+        .width(MENU_WIDTH)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            ui.set_width(MENU_WIDTH - 2.0 * (theme.space.s6 + 1.0));
+            for entry in ENTRIES {
+                match *entry {
+                    Entry::Header(text) => header(ui, theme, text),
+                    Entry::Divider => divider(ui, theme),
+                    Entry::Item { label, hint, state } => {
+                        if item(ui, theme, label, hint, state).clicked() {
+                            close = true;
+                        }
+                    }
+                }
+            }
+        });
+    if close {
+        Popup::close_id(&button.ctx, Popup::default_response_id(button));
+    }
+}
+
+fn galley(ui: &Ui, text: &str, font: egui::FontId, color: egui::Color32) -> Arc<Galley> {
+    ui.painter().layout_no_wrap(text.to_owned(), font, color)
+}
+
+fn header(ui: &mut Ui, theme: &Theme, text: &str) {
+    let c = theme.colors;
+    let size = theme.text.micro;
+    let mut job = LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        TextFormat {
+            font_id: font_semibold(size),
+            color: c.text_muted,
+            extra_letter_spacing: size * 0.07,
+            ..Default::default()
+        },
+    );
+    let g = ui.painter().layout_job(job);
+    let height = 6.0 + (size * theme.text.line).round() + 4.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let pos = egui::pos2(rect.left() + 10.0, rect.top() + 6.0);
+        ui.painter().galley(pos, g, c.text_muted);
+    }
+}
+
+fn divider(ui: &mut Ui, theme: &Theme) {
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), 1.0 + 2.0 * theme.space.s6),
+        Sense::hover(),
+    );
+    if ui.is_rect_visible(rect) {
+        let line = Rect::from_min_max(
+            egui::pos2(rect.left() + theme.space.s4, rect.top() + theme.space.s6),
+            egui::pos2(
+                rect.right() - theme.space.s4,
+                rect.top() + theme.space.s6 + 1.0,
+            ),
+        );
+        ui.painter()
+            .rect_filled(line, 0.0, theme.colors.border_strong);
+    }
+}
+
+fn item(ui: &mut Ui, theme: &Theme, label: &str, hint: Option<&str>, state: ItemState) -> Response {
+    let c = theme.colors;
+    let t = theme.text;
+    let height = (t.dense * t.line + 2.0 * 7.0).round();
+    let enabled = state != ItemState::Disabled;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let (bg, fg, hint_color) = match state {
+        ItemState::Active => (Some(c.border_strong), c.text_strong, c.text_2),
+        ItemState::Enabled if response.hovered() => {
+            (Some(c.hover_strong), c.text_strong, c.text_muted)
+        }
+        ItemState::Enabled => (None, c.text_2, c.text_muted),
+        ItemState::Disabled => (None, c.text_disabled, c.text_disabled),
+    };
+    let painter = ui.painter();
+    if let Some(bg) = bg {
+        painter.rect_filled(rect, CornerRadius::same(theme.radii.r7), bg);
+    }
+    let label_galley = galley(ui, label, font_regular(t.dense), fg);
+    let pos = egui::pos2(
+        rect.left() + 10.0,
+        rect.center().y - label_galley.size().y / 2.0,
+    );
+    ui.painter().galley(pos, label_galley, fg);
+    if let Some(hint) = hint {
+        let g = galley(ui, hint, font_regular(t.micro), hint_color);
+        let pos = egui::pos2(
+            rect.right() - 10.0 - g.size().x,
+            rect.center().y - g.size().y / 2.0,
+        );
+        ui.painter().galley(pos, g, hint_color);
+    }
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}

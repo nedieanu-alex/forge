@@ -1,5 +1,8 @@
 //! egui app: shell, title bar, activity bar, panels, theme and icons.
 
+pub mod copy;
+pub mod icons;
+pub mod project_menu;
 pub mod shell;
 pub mod theme;
 pub mod title_bar;

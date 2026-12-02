@@ -2,6 +2,7 @@
 
 use egui::{CentralPanel, Frame, RichText, Ui};
 
+use crate::copy;
 use crate::theme::Theme;
 use crate::title_bar::{TitleBarOutput, title_bar};
 
@@ -24,9 +25,18 @@ impl AppKind {
     /// The label shown in the app switch.
     pub fn label(self) -> &'static str {
         match self {
-            AppKind::Code => "Code",
-            AppKind::Seo => "SEO",
-            AppKind::Automations => "Automations",
+            AppKind::Code => copy::APP_CODE,
+            AppKind::Seo => copy::APP_SEO,
+            AppKind::Automations => copy::APP_AUTOMATIONS,
+        }
+    }
+
+    /// The calm empty state shown in the body until the app has something to show.
+    pub fn empty_state(self) -> &'static str {
+        match self {
+            AppKind::Code => copy::EMPTY_CODE,
+            AppKind::Seo => copy::EMPTY_SEO,
+            AppKind::Automations => copy::EMPTY_AUTOMATIONS,
         }
     }
 }
@@ -72,7 +82,7 @@ impl Shell {
             .frame(Frame::new().fill(c.bg))
             .show(ui, |ui| {
                 ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Open a project to start").color(c.text_muted));
+                    ui.label(RichText::new(self.app.empty_state()).color(c.text_muted));
                 });
             });
         ShellOutput {
