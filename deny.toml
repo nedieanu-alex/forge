@@ -1,0 +1,43 @@
+﻿# cargo-deny policy for Forge (cargo-deny 0.22.x).
+# Run: cargo deny check
+
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+
+[advisories]
+# Default RustSec DB; cargo-deny fetches it into CARGO_HOME\advisory-dbs.
+yanked = "deny"
+
+[licenses]
+confidence-threshold = 0.9
+# Anything not listed fails, which includes GPL, LGPL and AGPL.
+# Adding a licence here needs the user's say-so.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "BSL-1.0",
+]
+
+[licenses.private]
+# Our own crates are publish = false with LicenseRef-Proprietary.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # rust-toolchain.toml pins 1.100.1 with rustfmt and clippy; rustup installs it here.
+      - name: Install pinned toolchain
+        run: rustup show
+
+      - name: Cache cargo and target
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install cargo-nextest and cargo-deny (prebuilt)
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152,cargo-deny@0.22.2
+
+      - name: cargo fmt
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo nextest
+        run: cargo nextest run --workspace --profile ci
+
+      # Licences, bans and sources are identical on both OSes; run once.
+      - name: cargo deny
+        if: runner.os == 'Windows'
+        run: cargo deny check
+
+      # ---- Window proof -------------------------------------------------
+      - name: Build forge
+        run: cargo build -p forge-app
+
+      - name: Prepare window-proof folders
+        shell: bash
+        run: mkdir -p "$RUNNER_TEMP/shots" "$RUNNER_TEMP/forge-data"
+
+      # c-watch on runners is report-only: runner images write their own noise.
+      # It is real proof only on the user's PC.
+      - name: c-watch before (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        continue-on-error: true
+        run: ./scripts/c-watch.ps1 snapshot before -Root "$env:GITHUB_WORKSPACE"
+
+      - name: c-watch before (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        continue-on-error: true
+        run: ./scripts/c-watch.sh snapshot before
+
+      # Debug logging so the wgpu adapter choice is visible if a GPU-less runner fails here.
+      - name: Window proof, screenshot (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          & "$env:GITHUB_WORKSPACE\target\debug\forge.exe" `
+            --log-level debug `
+            --data-dir "$env:RUNNER_TEMP\forge-data" `
+            --screenshot "$env:RUNNER_TEMP\shots\forge-window-$env:RUNNER_OS.png" `
+            --exit-after-frames 30
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::forge exited with code $LASTEXITCODE. On windows-latest (no GPU) check the wgpu adapter lines above (expected: a Microsoft Basic Render Driver / WARP adapter)."
+            exit $LASTEXITCODE
+          }
+
+      - name: Window proof, screenshot (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          "$GITHUB_WORKSPACE/target/debug/forge" \
+            --log-level debug \
+            --data-dir "$RUNNER_TEMP/forge-data" \
+            --screenshot "$RUNNER_TEMP/shots/forge-window-$RUNNER_OS.png" \
+            --exit-after-frames 30
+
+      - name: c-watch after and diff (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          ./scripts/c-watch.ps1 snapshot after -Root "$env:GITHUB_WORKSPACE"
+          ./scripts/c-watch.ps1 diff before after -Root "$env:GITHUB_WORKSPACE"
+
+      - name: c-watch after and diff (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        shell: bash
+        continue-on-error: true
+        run: |
+          ./scripts/c-watch.sh snapshot after
+          ./scripts/c-watch.sh diff before after
+
+      # nextest writes junit.xml to <target>/nextest/<profile>/junit.xml.
+      - name: Upload window proof and reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: forge-ci-${{ runner.os }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/shots/*.png
+            ${{ runner.temp }}/forge-data/logs
+            target/nextest/ci/junit.xml
+            .tmp/c-watch/diff-before-after.txt
