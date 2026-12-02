@@ -1,0 +1,29 @@
+---
+source: crates/forge-engines/tests/parsers.rs
+assertion_line: 79
+expression: combined
+---
+== claude/ping.ndjson
+{"t":"session_started","engine":"claude","session_id":"<session>","resume":"<resume>","model":"claude-haiku-4-5-20251001"}
+{"t":"text_delta","text":"pong"}
+{"t":"text_final","text":"pong"}
+{"t":"plan_usage","usage":{"engine":"claude","captured_at_ms":0,"windows":[{"name":"five_hour","used_percent":8,"used_units":null,"limit_units":null,"unit":null,"resets_at_ms":1796266200000},{"name":"seven_day","used_percent":1,"used_units":null,"limit_units":null,"unit":null,"resets_at_ms":1796418000000}]}}
+{"t":"usage","usage":{"input_tokens":3624,"output_tokens":44,"cache_read_tokens":0,"cache_write_tokens":0,"cost_usd_micros":3844}}
+== claude/read-tool.ndjson
+{"t":"session_started","engine":"claude","session_id":"<session>","resume":"<resume>","model":"claude-haiku-4-5-20251001"}
+{"t":"tool_call_started","id":"<tool>","name":"Read","input_summary":"{\"file_path\":\"G:\\\\Forge\\\\.tmp\\\\m2-research\\\\claude\\\\hello.txt\"}"}
+{"t":"plan_usage","usage":{"engine":"claude","captured_at_ms":0,"windows":[{"name":"five_hour","used_percent":7,"used_units":null,"limit_units":null,"unit":null,"resets_at_ms":1796266200000},{"name":"seven_day","used_percent":1,"used_units":null,"limit_units":null,"unit":null,"resets_at_ms":1796418000000}]}}
+{"t":"tool_call_ended","id":"<tool>","is_error":false,"output_summary":"1\thello world\n2\t"}
+{"t":"text_delta","text":"The"}
+{"t":"text_delta","text":" first word in hello"}
+{"t":"text_delta","text":".txt is **"}
+{"t":"text_delta","text":"hello**."}
+{"t":"text_final","text":"The first word in hello.txt is **hello**."}
+{"t":"usage","usage":{"input_tokens":18,"output_tokens":176,"cache_read_tokens":4957,"cache_write_tokens":5147,"cost_usd_micros":11688}}
+== claude/resume.ndjson
+{"t":"session_started","engine":"claude","session_id":"<session>","resume":"<resume>","model":"claude-haiku-4-5-20251001"}
+{"t":"text_delta","text":"p"}
+{"t":"text_delta","text":"ong-again"}
+{"t":"text_final","text":"pong-again"}
+{"t":"plan_usage","usage":{"engine":"claude","captured_at_ms":0,"windows":[{"name":"five_hour","used_percent":8,"used_units":null,"limit_units":null,"unit":null,"resets_at_ms":1796266200000},{"name":"seven_day","used_percent":1,"used_units":null,"limit_units":null,"unit":null,"resets_at_ms":1796418000000}]}}
+{"t":"usage","usage":{"input_tokens":3715,"output_tokens":50,"cache_read_tokens":0,"cache_write_tokens":0,"cost_usd_micros":7809}}
