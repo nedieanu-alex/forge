@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # C: watch for Forge, macOS twin of c-watch.ps1 (bash 3.2 compatible, BSD stat).
 #   c-watch.sh snapshot <label>   write $FORGE_ROOT/.tmp/c-watch/<label>.tsv
-#   c-watch.sh diff <a> <b>       write $FORGE_ROOT/.tmp/c-watch/diff-<a>-<b>.txt; exit 1 on unexplained NEW/CHANGED
+#   c-watch.sh diff <a> <b>       write $FORGE_ROOT/.tmp/c-watch/diff-<a>-<b>.txt; exit 1 on unexplained NEW/REMOVED/CHANGED
 # Rows: root<TAB>relative-path<TAB>kind(d/f)<TAB>size<TAB>mtime UTC ISO-8601. No hashing.
 # Noise file: scripts/c-watch-noise.txt (pattern<TAB>reason<TAB>owner[<TAB>mode]); only ~/ patterns apply here.
-#   mode: all (default) | changed-only (explains CHANGED only) | present-only (never explains NEW/CHANGED)
+#   mode: all (default) | changed-only (explains CHANGED only; NEW and REMOVED still fail) | present-only (never explains anything)
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -147,7 +147,7 @@ diff_snapshots() {
     echo "== EXPLAINED (noise) ($n_exp) =="; printf '%s' "$sec_exp"
   } >"$out"
   echo "diff $a -> $b: NEW $n_new, REMOVED $n_rem, CHANGED $n_chg, EXPLAINED $n_exp -> $out"
-  [ $((n_new + n_chg)) -eq 0 ]
+  [ $((n_new + n_rem + n_chg)) -eq 0 ]
 }
 
 case "${1:-}" in

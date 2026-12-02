@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use egui::load::{ImagePoll, SizeHint};
 use egui::{Color32, Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
-use forge_ui::theme::{font_medium, font_regular, font_semibold};
+use forge_ui::theme::{font_regular, font_semibold};
 use forge_ui::{AppKind, Shell, ShellOutput, Theme, copy, icons, project_menu};
 
 const DESIGN_MD: &str = include_str!("../../../docs/DESIGN.md");
@@ -310,7 +310,7 @@ fn ui_copy_has_no_glyphs_missing_from_inter() {
     let h = Harness::new();
     h.ctx.fonts_mut(|fonts| {
         for text in copy::ALL {
-            for font in [font_regular(12.0), font_medium(12.0), font_semibold(12.0)] {
+            for font in [font_regular(12.0), font_semibold(12.0)] {
                 assert!(
                     fonts.has_glyphs(&font, text),
                     "{text:?} has a glyph that {:?} lacks",

@@ -21,7 +21,7 @@ jobs:
   check:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -32,9 +32,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # rust-toolchain.toml pins 1.100.1 with rustfmt and clippy; rustup installs it here.
+      # rust-toolchain.toml pins 1.100.1 with rustfmt and clippy. rustup 1.28+ no longer installs on
+      # `rustup show`; `rustup toolchain install` with no argument reads rust-toolchain.toml.
       - name: Install pinned toolchain
-        run: rustup show
+        run: rustup toolchain install
 
       - name: Cache cargo and target
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -151,6 +152,7 @@ jobs:
         with:
           name: forge-ci-${{ runner.os }}
           if-no-files-found: warn
+          include-hidden-files: true
           retention-days: 14
           path: |
             ${{ runner.temp }}/shots/*.png

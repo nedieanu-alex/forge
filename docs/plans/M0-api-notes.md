@@ -61,7 +61,7 @@ Read from the registry source on 2026-12-02. `R` = `G:\Forge\.toolchain\cargo\re
 
 - `epaint-0.38.0/src/text/font_data.rs:31` `FontData::from_static(&'static [u8])`, `:35` `from_owned(Vec<u8>)`.
 - `epaint-0.38.0/src/text/font_definitions.rs:47` `FontDefinitions { font_data: BTreeMap<String, Arc<FontData>>, families: BTreeMap<FontFamily, Vec<String>> }`; `:197` `FontDefinitions::empty()` (Proportional and Monospace with no fonts). `FontDefinitions::default()` and `builtin_font_names()` exist only with `default_fonts`.
-- `epaint-0.38.0/src/text/font_id.rs:59` `FontFamily { Proportional, Monospace, Name(Arc<str>) }`. A named family needs an entry in `families`; we register `"Inter-Medium"` and `"Inter-SemiBold"` that way, so a 500/600 label is `RichText::new(..).family(FontFamily::Name("Inter-SemiBold".into()))`.
+- `epaint-0.38.0/src/text/font_id.rs:59` `FontFamily { Proportional, Monospace, Name(Arc<str>) }`. A named family needs an entry in `families`; we register `"Inter-SemiBold"` that way (Inter-Medium was dropped as unused), so a 600 label is `RichText::new(..).family(FontFamily::Name("Inter-SemiBold".into()))`.
 - Install with `ctx.set_fonts(defs)` (`context.rs:2524`).
 - A glyph missing from every font of a family draws a tofu box by default (`Context::set_missing_glyph_policy`, `context.rs:923`; `MissingGlyphPolicy::Panic` is for tests). Inter has no emoji or arrows, so avoid those characters in copy.
 

@@ -182,14 +182,7 @@ fn item(ui: &mut Ui, theme: &Theme, label: &str, hint: Option<&str>, state: Item
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let (bg, fg, hint_color) = match state {
-        ItemState::Active => (Some(c.border_strong), c.text_strong, c.text_2),
-        ItemState::Enabled if response.hovered() => {
-            (Some(c.hover_strong), c.text_strong, c.text_muted)
-        }
-        ItemState::Enabled => (None, c.text_2, c.text_muted),
-        ItemState::Disabled => (None, c.text_disabled, c.text_disabled),
-    };
+    let (bg, fg, hint_color) = item_colors(&c, state, response.hovered());
     let painter = ui.painter();
     if let Some(bg) = bg {
         painter.rect_filled(rect, CornerRadius::same(theme.radii.r7), bg);
@@ -212,5 +205,52 @@ fn item(ui: &mut Ui, theme: &Theme, label: &str, hint: Option<&str>, state: Item
         response.on_hover_cursor(CursorIcon::PointingHand)
     } else {
         response
+    }
+}
+
+/// Row colours as (background, label, hint). The hint is `text_muted` in every live
+/// state, as in `ProjectMenu.dc.html`.
+fn item_colors(
+    c: &crate::theme::Colors,
+    state: ItemState,
+    hovered: bool,
+) -> (Option<egui::Color32>, egui::Color32, egui::Color32) {
+    match state {
+        ItemState::Active => (Some(c.border_strong), c.text_strong, c.text_muted),
+        ItemState::Enabled if hovered => (Some(c.hover_strong), c.text_strong, c.text_muted),
+        ItemState::Enabled => (None, c.text_2, c.text_muted),
+        ItemState::Disabled => (None, c.text_disabled, c.text_disabled),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_row_hint_is_text_muted_not_text_2() {
+        let c = Theme::forge_dark().colors;
+        let (bg, fg, hint) = item_colors(&c, ItemState::Active, false);
+        assert_eq!(hint, c.text_muted);
+        assert_ne!(hint, c.text_2);
+        assert_eq!(bg, Some(c.border_strong));
+        assert_eq!(fg, c.text_strong);
+    }
+
+    #[test]
+    fn other_states_keep_their_colours() {
+        let c = Theme::forge_dark().colors;
+        assert_eq!(
+            item_colors(&c, ItemState::Enabled, false),
+            (None, c.text_2, c.text_muted)
+        );
+        assert_eq!(
+            item_colors(&c, ItemState::Enabled, true),
+            (Some(c.hover_strong), c.text_strong, c.text_muted)
+        );
+        assert_eq!(
+            item_colors(&c, ItemState::Disabled, false),
+            (None, c.text_disabled, c.text_disabled)
+        );
     }
 }

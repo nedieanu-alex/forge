@@ -58,6 +58,9 @@ impl DataDir {
     /// `<root>/logs`, created if missing.
     pub fn logs_dir(&self) -> Result<PathBuf, PathsError> {
         let dir = self.0.join("logs");
+        if dir.exists() && !dir.is_dir() {
+            return Err(PathsError::NotADirectory(dir));
+        }
         std::fs::create_dir_all(&dir).map_err(|source| PathsError::Create {
             path: dir.clone(),
             source,

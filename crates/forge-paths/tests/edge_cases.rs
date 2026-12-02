@@ -37,7 +37,6 @@ fn logs_path_that_is_a_file_is_an_error() {
 }
 
 #[test]
-#[ignore = "BUG: logs_dir() on an existing file returns PathsError::Create, not NotADirectory (only from_flag checks)"]
 fn logs_path_that_is_a_file_gives_not_a_directory() {
     let root = scratch("logs_file");
     let data = DataDir::from_flag(&root).expect("from_flag");
