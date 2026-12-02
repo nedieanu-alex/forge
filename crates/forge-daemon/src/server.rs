@@ -1,0 +1,358 @@
+//! The IPC server: accept loop, per-connection protocol, idle exit.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use forge_core::ipc::{
+    ClientMsg, DaemonStatus, IpcError, IpcErrorCode, PROTOCOL_VERSION, Reply, Request, ServerMsg,
+    SubId,
+};
+use forge_core::now_ms;
+use forge_store::{Store, StoreError};
+use tokio::io::{BufReader, split};
+use tokio::sync::{mpsc, watch};
+use tokio::task::AbortHandle;
+
+use crate::frame::{FrameRead, read_frame, write_frame};
+use crate::hub::{EventHub, blocking};
+use crate::lock::InstanceLock;
+use crate::token::Token;
+use crate::transport::{BoxIo, Listener};
+use crate::{BusyCounter, DaemonConfig, DaemonError};
+
+const HUB_CAPACITY: usize = 1024;
+const OUTBOX: usize = 1024;
+
+struct Shared {
+    hub: EventHub,
+    store: Arc<dyn Store>,
+    token: Token,
+    started_at_ms: i64,
+    data_dir: PathBuf,
+    /// Authenticated clients.
+    clients: AtomicU32,
+    /// Open connections, authenticated or not (drained on shutdown).
+    conns: AtomicU32,
+    busy: BusyCounter,
+    hello_timeout: Duration,
+    max_frame: usize,
+    shutdown: watch::Sender<bool>,
+}
+
+/// Decrements a counter on drop.
+struct CountGuard<'a>(&'a AtomicU32);
+
+impl<'a> CountGuard<'a> {
+    fn new(counter: &'a AtomicU32) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter)
+    }
+}
+
+impl Drop for CountGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Serve until `shutdown` resolves, a client sends `Shutdown`, or the idle timeout passes.
+/// Takes the single-instance lock first: a second daemon on the same data folder gets
+/// `AlreadyRunning`.
+pub async fn serve(
+    config: DaemonConfig,
+    store: Arc<dyn Store>,
+    shutdown: impl Future<Output = ()> + Send,
+) -> Result<(), DaemonError> {
+    let _lock = InstanceLock::acquire(&config.data)?;
+    let token = Token::load_or_create(&config.data)?;
+    let endpoint = config.data.ipc_endpoint()?;
+    let mut listener = Listener::bind(&endpoint)?;
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let shared = Arc::new(Shared {
+        hub: EventHub::new(Arc::clone(&store), HUB_CAPACITY),
+        store,
+        token,
+        started_at_ms: now_ms(),
+        data_dir: config.data.root().to_path_buf(),
+        clients: AtomicU32::new(0),
+        conns: AtomicU32::new(0),
+        busy: config.busy.clone(),
+        hello_timeout: config.hello_timeout,
+        max_frame: config.max_frame_bytes,
+        shutdown: shutdown_tx,
+    });
+    tracing::info!(pid = std::process::id(), "daemon listening");
+
+    let accept_shared = Arc::clone(&shared);
+    let accept_task = tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok(io) => {
+                    let shared = Arc::clone(&accept_shared);
+                    tokio::spawn(handle_connection(io, shared));
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "accept failed");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+    });
+    let idle_task = config
+        .idle_exit
+        .map(|idle| tokio::spawn(idle_monitor(Arc::clone(&shared), idle)));
+
+    tokio::pin!(shutdown);
+    tokio::select! {
+        () = &mut shutdown => {}
+        () = async { let _ = shutdown_rx.wait_for(|stop| *stop).await; } => {}
+    }
+    tracing::info!("daemon stopping");
+    shared.shutdown.send_replace(true);
+    accept_task.abort();
+    let _ = accept_task.await;
+    if let Some(task) = idle_task {
+        task.abort();
+    }
+    // Let open connections flush their last frame (for example the `ShuttingDown` reply).
+    for _ in 0..200 {
+        if shared.conns.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    Ok(())
+}
+
+/// Stops the daemon after `idle` with no client and no running work.
+async fn idle_monitor(shared: Arc<Shared>, idle: Duration) {
+    let tick = (idle / 10).clamp(Duration::from_millis(10), Duration::from_secs(5));
+    let mut idle_since: Option<Instant> = None;
+    loop {
+        tokio::time::sleep(tick).await;
+        if shared.clients.load(Ordering::SeqCst) > 0 || shared.busy.count() > 0 {
+            idle_since = None;
+            continue;
+        }
+        let since = *idle_since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= idle {
+            tracing::info!("idle timeout reached");
+            shared.shutdown.send_replace(true);
+            return;
+        }
+    }
+}
+
+fn ipc_error(code: IpcErrorCode, message: impl Into<String>) -> IpcError {
+    IpcError {
+        code,
+        message: message.into(),
+    }
+}
+
+fn store_error(err: &StoreError) -> IpcError {
+    ipc_error(IpcErrorCode::Store, err.to_string())
+}
+
+async fn handle_connection(io: BoxIo, shared: Arc<Shared>) {
+    let _conn = CountGuard::new(&shared.conns);
+    let mut shutdown_rx = shared.shutdown.subscribe();
+    let (reader, mut writer) = split(io);
+    let mut reader = BufReader::new(reader);
+    let mut buf = Vec::new();
+
+    // Handshake: the first frame must be a valid Hello, in time.
+    let first = tokio::time::timeout(
+        shared.hello_timeout,
+        read_frame(&mut reader, &mut buf, shared.max_frame),
+    )
+    .await;
+    let reject = match first {
+        Err(_) => Some(ipc_error(IpcErrorCode::HelloRequired, "no hello in time")),
+        Ok(Err(_) | Ok(FrameRead::Eof)) => return,
+        Ok(Ok(FrameRead::TooLarge)) => {
+            Some(ipc_error(IpcErrorCode::FrameTooLarge, "frame too large"))
+        }
+        Ok(Ok(FrameRead::Frame)) => match serde_json::from_slice::<ClientMsg>(&buf) {
+            Ok(ClientMsg::Hello {
+                token, protocol, ..
+            }) => {
+                if !shared.token.matches(&token) {
+                    Some(ipc_error(IpcErrorCode::BadToken, "bad token"))
+                } else if protocol != PROTOCOL_VERSION {
+                    Some(ipc_error(
+                        IpcErrorCode::BadProtocol,
+                        format!("daemon speaks protocol {PROTOCOL_VERSION}"),
+                    ))
+                } else {
+                    None
+                }
+            }
+            Ok(ClientMsg::Request { .. }) => Some(ipc_error(
+                IpcErrorCode::HelloRequired,
+                "hello must come first",
+            )),
+            Err(err) => Some(ipc_error(IpcErrorCode::BadRequest, err.to_string())),
+        },
+    };
+    if let Some(reason) = reject {
+        let _ = write_frame(&mut writer, &ServerMsg::Bye { reason }).await;
+        return;
+    }
+    let welcome = ServerMsg::Welcome {
+        protocol: PROTOCOL_VERSION,
+        daemon_pid: std::process::id(),
+    };
+    if write_frame(&mut writer, &welcome).await.is_err() {
+        return;
+    }
+    let _client = CountGuard::new(&shared.clients);
+
+    // One task owns the write half; everything else sends through the outbox.
+    let (out, mut outbox) = mpsc::channel::<ServerMsg>(OUTBOX);
+    let writer_task = tokio::spawn(async move {
+        while let Some(msg) = outbox.recv().await {
+            if write_frame(&mut writer, &msg).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut subs: HashMap<SubId, AbortHandle> = HashMap::new();
+    let mut next_sub: SubId = 1;
+
+    loop {
+        let read = tokio::select! {
+            read = read_frame(&mut reader, &mut buf, shared.max_frame) => read,
+            _ = shutdown_rx.changed() => break,
+        };
+        match read {
+            Ok(FrameRead::Frame) => {}
+            Ok(FrameRead::Eof) | Err(_) => break,
+            Ok(FrameRead::TooLarge) => {
+                let reason = ipc_error(IpcErrorCode::FrameTooLarge, "frame too large");
+                let _ = out.send(ServerMsg::Bye { reason }).await;
+                break;
+            }
+        }
+        let (id, req) = match serde_json::from_slice::<ClientMsg>(&buf) {
+            Ok(ClientMsg::Request { id, req }) => (id, req),
+            Ok(ClientMsg::Hello { .. }) => {
+                let reason = ipc_error(IpcErrorCode::BadRequest, "hello sent twice");
+                let _ = out.send(ServerMsg::Bye { reason }).await;
+                break;
+            }
+            Err(err) => {
+                let reason = ipc_error(IpcErrorCode::BadRequest, err.to_string());
+                let _ = out.send(ServerMsg::Bye { reason }).await;
+                break;
+            }
+        };
+        let stop_after = matches!(req, Request::Shutdown);
+        let result = handle_request(&shared, req, &mut subs, &mut next_sub).await;
+        // The response goes out before any replayed event of a new subscription.
+        let (result, pending_sub) = match result {
+            Ok((reply, sub)) => (Ok(reply), sub),
+            Err(err) => (Err(err), None),
+        };
+        if out.send(ServerMsg::Response { id, result }).await.is_err() {
+            break;
+        }
+        if let Some((sub, subscription)) = pending_sub {
+            let forward_out = out.clone();
+            let task = tokio::spawn(forward_events(sub, subscription, forward_out));
+            subs.insert(sub, task.abort_handle());
+        }
+        if stop_after {
+            shared.shutdown.send_replace(true);
+            break;
+        }
+    }
+
+    for handle in subs.values() {
+        handle.abort();
+    }
+    drop(out);
+    let _ = tokio::time::timeout(Duration::from_secs(1), writer_task).await;
+}
+
+type Pending = Option<(SubId, crate::hub::Subscription)>;
+
+async fn handle_request(
+    shared: &Shared,
+    req: Request,
+    subs: &mut HashMap<SubId, AbortHandle>,
+    next_sub: &mut SubId,
+) -> Result<(Reply, Pending), IpcError> {
+    match req {
+        Request::Ping => Ok((Reply::Pong, None)),
+        Request::Status => {
+            let schema_version = blocking(&shared.store, |s| s.schema_version())
+                .await
+                .map_err(|e| store_error(&e))?;
+            let last_seq = blocking(&shared.store, |s| s.last_event_seq())
+                .await
+                .map_err(|e| store_error(&e))?;
+            Ok((
+                Reply::Status(DaemonStatus {
+                    pid: std::process::id(),
+                    started_at_ms: shared.started_at_ms,
+                    data_dir: shared.data_dir.clone(),
+                    schema_version,
+                    clients: shared.clients.load(Ordering::SeqCst),
+                    last_seq,
+                }),
+                None,
+            ))
+        }
+        Request::Publish { event } => {
+            let stored = shared
+                .hub
+                .publish(event)
+                .await
+                .map_err(|e| store_error(&e))?;
+            Ok((Reply::Published { seq: stored.seq }, None))
+        }
+        Request::Subscribe { after, topic } => {
+            let subscription = shared
+                .hub
+                .subscribe(after, topic)
+                .await
+                .map_err(|e| store_error(&e))?;
+            let sub = *next_sub;
+            *next_sub += 1;
+            Ok((Reply::Subscribed { sub }, Some((sub, subscription))))
+        }
+        Request::Unsubscribe { sub } => match subs.remove(&sub) {
+            Some(handle) => {
+                handle.abort();
+                Ok((Reply::Unsubscribed, None))
+            }
+            None => Err(ipc_error(IpcErrorCode::BadRequest, "unknown subscription")),
+        },
+        Request::Shutdown => Ok((Reply::ShuttingDown, None)),
+    }
+}
+
+async fn forward_events(
+    sub: SubId,
+    mut subscription: crate::hub::Subscription,
+    out: mpsc::Sender<ServerMsg>,
+) {
+    while let Some(next) = subscription.next().await {
+        match next {
+            Ok(event) => {
+                if out.send(ServerMsg::Event { sub, event }).await.is_err() {
+                    return;
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "subscription store error");
+                return;
+            }
+        }
+    }
+}
