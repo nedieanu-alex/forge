@@ -26,6 +26,8 @@ Author: architect · 2026-12-02 · Status: **approved by the user 2026-12-02**, 
 | 9 | Leave `G:\rust` and `%UserProfile%\.cargo`, `.rustup` untouched; list them as pre-existing in the noise file. |
 | 10 | Proprietary: `license = "LicenseRef-Proprietary"`, `publish = false`; cargo-deny `[licenses.private] ignore = true` for our own crates. |
 
+**No console windows, ever (user, 2026-12-02).** `forge.exe` is built with `windows_subsystem = "windows"` in every profile. From M1 on, every child process Forge starts on Windows uses `CREATE_NO_WINDOW`, set in one place (ProcessFence) and covered by a test. CLI subcommands attach to the parent console rather than creating one. CI starts the GUI exe with `Start-Process -Wait -PassThru`.
+
 Standing UI principle from the user: no fake data or dead controls. Anything not built yet is shown **disabled**, never as a working-looking mock.
 
 ## 1. Goal and acceptance criteria
