@@ -1,0 +1,58 @@
+---
+source: crates/forge-core/src/ipc.rs
+assertion_line: 220
+expression: msgs
+---
+[
+  {
+    "t": "hello",
+    "token": "sample-token",
+    "protocol": 1,
+    "client": "test"
+  },
+  {
+    "t": "request",
+    "id": 1,
+    "req": {
+      "op": "ping"
+    }
+  },
+  {
+    "t": "request",
+    "id": 2,
+    "req": {
+      "op": "publish",
+      "event": {
+        "topic": "project:1",
+        "kind": "note",
+        "payload": {
+          "k": 1
+        }
+      }
+    }
+  },
+  {
+    "t": "request",
+    "id": 3,
+    "req": {
+      "op": "subscribe",
+      "after": 5,
+      "topic": null
+    }
+  },
+  {
+    "t": "request",
+    "id": 4,
+    "req": {
+      "op": "unsubscribe",
+      "sub": 7
+    }
+  },
+  {
+    "t": "request",
+    "id": 5,
+    "req": {
+      "op": "shutdown"
+    }
+  }
+]

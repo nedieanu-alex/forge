@@ -11,7 +11,12 @@ workspace = true
 
 [dependencies]
 forge-paths.workspace = true
+forge-core.workspace = true
+forge-store.workspace = true
+forge-daemon.workspace = true
 forge-ui.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
 eframe.workspace = true
 egui.workspace = true
 image.workspace = true
@@ -20,6 +25,12 @@ tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 clap.workspace = true
 anyhow.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+rfd.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
 
 [[bin]]
 name = "forge"

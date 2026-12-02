@@ -1,0 +1,233 @@
+//! Finding the data folder: `--data-dir` flag, then the pointer file next to the exe, then ask.
+//!
+//! The pointer file is two lines at most: the absolute folder, then `c-confirmed` once the user
+//! confirmed a folder on the system drive (so that question is asked only once). The OS message
+//! box itself belongs to the app; this module only says when it is needed.
+
+use std::io;
+use std::path::{Component, Path, PathBuf, Prefix};
+
+use crate::{DataDir, PathsError};
+
+/// Name of the pointer file, stored next to the executable.
+pub const POINTER_FILE_NAME: &str = "forge-data-dir.txt";
+const C_CONFIRMED_LINE: &str = "c-confirmed";
+
+/// Where the data folder came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataDirSource {
+    /// The `--data-dir` flag.
+    Flag,
+    /// The pointer file.
+    Pointer,
+    /// The folder picker, just now.
+    Picked,
+}
+
+/// A resolved data folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    /// The folder.
+    pub dir: DataDir,
+    /// How it was found.
+    pub source: DataDirSource,
+    /// The folder is on the system drive and the user has not confirmed that yet. The caller
+    /// shows a message box; on yes call [`confirm_c_folder`], on no call [`clear_pointer`]
+    /// (and ask again). Never set for the `--data-dir` flag (an explicit command-line choice).
+    pub needs_c_confirmation: bool,
+}
+
+/// The pointer file's content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PointerRecord {
+    /// The data folder it points at (absolute).
+    pub path: PathBuf,
+    /// The user already confirmed this folder although it is on the system drive.
+    pub c_confirmed: bool,
+}
+
+/// The folder holding the running executable.
+pub fn exe_dir() -> Result<PathBuf, PathsError> {
+    let exe = std::env::current_exe().map_err(|source| PathsError::Io {
+        path: PathBuf::from("<current exe>"),
+        source,
+    })?;
+    exe.parent()
+        .map(Path::to_path_buf)
+        .ok_or(PathsError::NotAbsolute(exe))
+}
+
+/// Whether `path` is on drive `letter` (case-insensitive). Windows only; elsewhere `false`.
+pub fn is_on_drive(path: &Path, letter: char) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    match path.components().next() {
+        Some(Component::Prefix(p)) => match p.kind() {
+            Prefix::Disk(b) | Prefix::VerbatimDisk(b) => {
+                char::from(b).eq_ignore_ascii_case(&letter)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Whether `path` is on the system drive (`%SystemDrive%`, default `C:`). Windows only.
+pub fn is_on_system_drive(path: &Path) -> bool {
+    let letter = std::env::var_os("SystemDrive")
+        .and_then(|v| v.to_string_lossy().chars().next())
+        .unwrap_or('C');
+    is_on_drive(path, letter)
+}
+
+fn pointer_file(exe_dir: &Path) -> PathBuf {
+    exe_dir.join(POINTER_FILE_NAME)
+}
+
+fn parse_pointer(text: &str) -> Option<PointerRecord> {
+    let mut lines = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
+    let path = PathBuf::from(lines.next()?);
+    if !path.is_absolute() {
+        return None;
+    }
+    let c_confirmed = lines.next() == Some(C_CONFIRMED_LINE);
+    Some(PointerRecord { path, c_confirmed })
+}
+
+/// Read the pointer file. Missing, empty or garbage content gives `Ok(None)`.
+pub fn read_pointer_record(exe_dir: &Path) -> Result<Option<PointerRecord>, PathsError> {
+    let file = pointer_file(exe_dir);
+    match std::fs::read(&file) {
+        Ok(bytes) => Ok(parse_pointer(&String::from_utf8_lossy(&bytes))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(PathsError::Pointer { path: file, source }),
+    }
+}
+
+/// The folder the pointer file names, if any.
+pub fn read_pointer(exe_dir: &Path) -> Result<Option<PathBuf>, PathsError> {
+    Ok(read_pointer_record(exe_dir)?.map(|r| r.path))
+}
+
+/// Write the pointer file (temp file + rename) with an explicit confirmation flag.
+pub fn write_pointer_record(
+    exe_dir: &Path,
+    data: &DataDir,
+    c_confirmed: bool,
+) -> Result<(), PathsError> {
+    let file = pointer_file(exe_dir);
+    let tmp = exe_dir.join(format!("{POINTER_FILE_NAME}.tmp"));
+    let mut text = format!("{}\n", data.root().display());
+    if c_confirmed {
+        text.push_str(C_CONFIRMED_LINE);
+        text.push('\n');
+    }
+    let fail = |source| PathsError::Pointer {
+        path: file.clone(),
+        source,
+    };
+    std::fs::write(&tmp, text).map_err(fail)?;
+    std::fs::rename(&tmp, &file).map_err(|source| {
+        let _ = std::fs::remove_file(&tmp);
+        fail(source)
+    })
+}
+
+/// Write the pointer file, not yet confirmed for the system drive.
+pub fn write_pointer(exe_dir: &Path, data: &DataDir) -> Result<(), PathsError> {
+    write_pointer_record(exe_dir, data, false)
+}
+
+/// Remember that the user confirmed this (system-drive) folder, so it is not asked again.
+pub fn confirm_c_folder(exe_dir: &Path, data: &DataDir) -> Result<(), PathsError> {
+    write_pointer_record(exe_dir, data, true)
+}
+
+/// Delete the pointer file (the user declined the folder). A missing file is fine.
+pub fn clear_pointer(exe_dir: &Path) -> Result<(), PathsError> {
+    let file = pointer_file(exe_dir);
+    match std::fs::remove_file(&file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(PathsError::Pointer { path: file, source }),
+    }
+}
+
+/// Resolve without ever asking: flag, then a usable pointer. `None` means the caller must ask
+/// (or, for CLI subcommands, fail). A pointer to a folder that no longer exists gives `None`.
+pub fn resolve_no_prompt(
+    flag: Option<&Path>,
+    exe_dir: &Path,
+) -> Result<Option<Resolved>, PathsError> {
+    if let Some(flag) = flag {
+        return Ok(Some(Resolved {
+            dir: DataDir::from_flag(flag)?,
+            source: DataDirSource::Flag,
+            needs_c_confirmation: false,
+        }));
+    }
+    let Some(record) = read_pointer_record(exe_dir)? else {
+        return Ok(None);
+    };
+    if !record.path.is_dir() {
+        return Ok(None);
+    }
+    let needs = !record.c_confirmed && is_on_system_drive(&record.path);
+    Ok(Some(Resolved {
+        dir: DataDir::from_flag(&record.path)?,
+        source: DataDirSource::Pointer,
+        needs_c_confirmation: needs,
+    }))
+}
+
+/// Resolve, calling `ask` when neither flag nor usable pointer exists. `ask` gets the old
+/// pointer target when it vanished (to start the picker there) and returns the chosen folder,
+/// or `None` if cancelled (then nothing is written and this returns `Ok(None)`). A picked
+/// folder is written to the pointer file at once, unconfirmed.
+pub fn resolve_or_ask(
+    flag: Option<&Path>,
+    exe_dir: &Path,
+    ask: impl FnOnce(Option<&Path>) -> Option<PathBuf>,
+) -> Result<Option<Resolved>, PathsError> {
+    if let Some(found) = resolve_no_prompt(flag, exe_dir)? {
+        return Ok(Some(found));
+    }
+    let old = read_pointer(exe_dir)?;
+    let Some(picked) = ask(old.as_deref()) else {
+        return Ok(None);
+    };
+    let dir = DataDir::from_flag(&picked)?;
+    write_pointer(exe_dir, &dir)?;
+    let needs = is_on_system_drive(dir.root());
+    Ok(Some(Resolved {
+        dir,
+        source: DataDirSource::Picked,
+        needs_c_confirmation: needs,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rejects_garbage_and_relative() {
+        assert_eq!(parse_pointer(""), None);
+        assert_eq!(parse_pointer("   \n\n"), None);
+        assert_eq!(parse_pointer("relative/dir"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_check_is_case_insensitive() {
+        assert!(is_on_drive(Path::new(r"c:\x"), 'C'));
+        assert!(is_on_drive(Path::new(r"\\?\C:\x"), 'c'));
+        assert!(!is_on_drive(Path::new(r"G:\x"), 'C'));
+        assert!(!is_on_drive(Path::new(r"\\server\share\x"), 'C'));
+    }
+}
