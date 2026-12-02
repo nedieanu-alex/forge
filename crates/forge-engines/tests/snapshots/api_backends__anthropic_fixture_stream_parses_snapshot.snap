@@ -1,0 +1,45 @@
+---
+source: crates/forge-engines/tests/api_backends.rs
+expression: events
+---
+[
+  {
+    "t": "usage",
+    "usage": {
+      "input_tokens": 12,
+      "output_tokens": 1,
+      "cache_read_tokens": 3,
+      "cache_write_tokens": 2,
+      "cost_usd_micros": null
+    }
+  },
+  {
+    "t": "text_delta",
+    "text": "Hel"
+  },
+  {
+    "t": "text_delta",
+    "text": "lo"
+  },
+  {
+    "t": "usage",
+    "usage": {
+      "input_tokens": 12,
+      "output_tokens": 4,
+      "cache_read_tokens": 3,
+      "cache_write_tokens": 2,
+      "cost_usd_micros": null
+    }
+  },
+  {
+    "t": "text_final",
+    "text": "Hello"
+  },
+  {
+    "t": "exited",
+    "outcome": {
+      "end": "completed",
+      "exit_code": null
+    }
+  }
+]
