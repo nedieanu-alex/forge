@@ -36,6 +36,14 @@ pub struct Colors {
     pub bone: Color32,
     /// Segmented-control background; a one-off canvas value (approximate).
     pub seg_bg: Color32,
+    /// Pure white, used by the canvas for the active segment and hovered menu rows.
+    pub text_strong: Color32,
+    /// Hover fill of buttons and menu rows (canvas one-off, a step above `hover`).
+    pub hover_strong: Color32,
+    /// Text of controls that are not built yet (approximate; not in the canvas).
+    pub text_disabled: Color32,
+    /// Drop shadow colour of popups.
+    pub shadow: Color32,
 }
 
 /// Corner radii in points.
@@ -84,6 +92,10 @@ pub struct TextSizes {
     pub session_title: f32,
     pub page_title: f32,
     pub mono: f32,
+    /// Smallest UI text (menu headers and hints).
+    pub micro: f32,
+    /// Line height as a multiple of the font size (canvas: 1.45).
+    pub line: f32,
 }
 
 /// All tokens of one theme.
@@ -100,6 +112,21 @@ pub struct Theme {
 pub const FONT_MEDIUM: &str = "Inter-Medium";
 /// Font family name for Inter SemiBold (600).
 pub const FONT_SEMIBOLD: &str = "Inter-SemiBold";
+
+/// Inter Regular (400) at `size` points.
+pub fn font_regular(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+/// Inter Medium (500) at `size` points.
+pub fn font_medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(FONT_MEDIUM.into()))
+}
+
+/// Inter SemiBold (600) at `size` points.
+pub fn font_semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(FONT_SEMIBOLD.into()))
+}
 
 impl Theme {
     /// The default theme, Forge Dark.
@@ -128,6 +155,10 @@ impl Theme {
                 ember_light: hex(0xFF8A3D),
                 bone: hex(0xF5F2EC),
                 seg_bg: hex(0x121213),
+                text_strong: hex(0xFFFFFF),
+                hover_strong: hex(0x1C1C1E),
+                text_disabled: hex(0x6B6B72),
+                shadow: Color32::from_black_alpha(128),
             },
             radii: Radii {
                 r6: 6,
@@ -164,6 +195,8 @@ impl Theme {
                 session_title: 14.0,
                 page_title: 18.0,
                 mono: 13.0,
+                micro: 11.0,
+                line: 1.45,
             },
         }
     }
@@ -224,7 +257,7 @@ impl Theme {
         v.widgets.noninteractive.bg_fill = c.panel;
         v.widgets.noninteractive.weak_bg_fill = c.panel;
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, c.border);
-        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, c.text_2);
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, c.text);
         v.widgets.inactive.bg_fill = c.surface_2;
         v.widgets.inactive.weak_bg_fill = c.surface_2;
         v.widgets.inactive.bg_stroke = Stroke::new(1.0, c.border_strong);

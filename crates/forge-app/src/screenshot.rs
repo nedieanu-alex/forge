@@ -89,7 +89,13 @@ impl ScreenshotDriver {
             Ok(image) => {
                 match save_png(&image, &self.path) {
                     Ok(()) => {
-                        tracing::info!(path = %self.path.display(), "screenshot saved");
+                        let [w, h] = image.resolution();
+                        tracing::info!(
+                            path = %self.path.display(),
+                            width = w,
+                            height = h,
+                            "screenshot saved"
+                        );
                         self.status.0.store(DONE, Ordering::SeqCst);
                     }
                     Err(err) => {
@@ -116,6 +122,10 @@ pub fn save_png(image: &egui::ColorImage, path: &Path) -> anyhow::Result<()> {
         u32::try_from(w).context("screenshot too wide")?,
         u32::try_from(h).context("screenshot too tall")?,
     );
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
     image::save_buffer(path, image.as_raw(), w, h, image::ExtendedColorType::Rgba8)
         .with_context(|| format!("cannot write {}", path.display()))
 }
