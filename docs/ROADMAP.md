@@ -8,7 +8,7 @@ Status: ☐ not started · ◐ in progress · ☑ done
 |---|---|---|---|
 | M0 | Bootstrap | 1 | ☑ |
 | M1 | Paths, storage, daemon | 2 | ☑ |
-| M2 | Engines | 2 | ☐ |
+| M2 | Engines | 2 | ☑ |
 | M3 | Agentic mode UI | 3 | ☐ |
 | M4 | Hydra (heads, worktrees, merge) | 3 | ☐ |
 | M5 | IDE mode | 3 | ☐ |
@@ -71,6 +71,17 @@ Dogfooding: from M4 on, use Forge to build Forge where it helps.
 - Detect `claude`, `codex`, `cursor-agent`, `opencode` (+ versions) like TreeBoss; registry builds argv/env; NDJSON stream parsers per engine; resume; interrupt (process group / job object); idle + ceiling timeouts; usage/cost capture; plan-usage readers where the CLI exposes them.
 - Optional API-key and Ollama backends behind the same trait (for cheap jobs).
 **Accept:** recorded-stream fixtures per engine parse into identical event sequences (insta snapshots); a live smoke test (`--ignored`) runs a trivial prompt on each installed engine; interrupt leaves no orphan processes (test).
+
+**Evidence (done 2026-12-03 on Windows; plan `docs/plans/M2-engines.md`, CLI notes `docs/plans/M2-engine-cli-notes.md`, decisions D43–D62; macOS code not compiled, D26):** `cargo nextest run -p forge-core -p forge-paths -p forge-engines`: 170 pass, 10 live tests ignored; workspace clippy and fmt clean.
+- Fixtures → identical sequences: `claude_fixture_parses_snapshot`, `codex_fixture_parses_snapshot`, `opencode_fixture_parses_snapshot`, `cursor_agent_fixture_parses_snapshot` (insta, `crates/forge-engines/tests/snapshots/parsers__*.snap`) and `fixtures_parse_to_same_canonical_sequence` (`tests/parsers.rs`). Claude, codex and opencode fixtures are recorded from the real CLIs; cursor-agent is not installed, so its fixture is synthetic from the vendor docs.
+- Live smoke: `live_smoke_{claude,codex,cursor_agent,opencode}` (`tests/live_smoke.rs`, ignored). Fresh turn + resumed turn pass on claude 2.1.280, codex 0.165.0 and opencode 2.2.5; cursor-agent skipped (not installed): `docs/evidence/M2/live-smoke.txt`.
+- No orphans: `interrupt_leaves_no_orphan_processes`, `normal_exit_kills_leftover_grandchild`, `runner_drop_terminates_live_tree` (`tests/orphans.rs`, fake engine with child + grandchild); `terminate_tree_kills_grandchild`, `drop_kills_tree` (`crates/forge-paths/tests/process_tree.rs`).
+- No visible console, real engines: `real_engine_tool_grandchild_has_no_visible_console_{claude,codex,opencode}` (`tests/real_engine_console.rs`, ignored): each engine's shell tool started a probe that reported `absent`: `docs/evidence/M2/real-engine-console.txt`. Fake-engine twin: `faked_engine_grandchild_console_is_not_visible`.
+- Detection, registry, resume: `tests/detect.rs`, `tests/resolve.rs`, `tests/registry.rs` (incl. `no_engine_launch_uses_bypass_flags`, `argv_prompt_starting_with_dash_is_never_an_option`), `tests/cli_backend.rs` (`cli_backend_resume_passes_token_to_engine`).
+- Timeouts: `idle_timeout_finishes_once`, `ceiling_timeout_finishes_once`, `interrupt_is_idempotent_and_finishes_once` (`tests/process_timeouts.rs`).
+- Usage/cost and plan usage: `usage_is_cumulative_and_cost_is_exact`, `claude_rate_limit_event_becomes_plan_usage` (plan usage comes from claude's stream; no CLI has a headless reader, `unsupported_engine_has_no_plan_reader`).
+- API-key and Ollama backends: `tests/api_backends.rs` against a local mock server (key redaction, loopback-only Ollama, no network at construction).
+- Not done: the security-auditor pass was skipped by the user's decision (2026-12-03) and is deferred to one audit when the app is finished. macOS twins compile-untested (D26); on macOS the fence redirects `XDG_DATA_HOME`/`XDG_CONFIG_HOME`, which would hide opencode's sign-in (check before macOS work).
 
 ### M3 — Agentic mode UI (`design/canvases/Main.dc.html`)
 - Sessions sidebar (current project only), transcript with grouped tool calls, plan cards, checkpoint + rewind, composer exactly as specified (status slot, chips, `+`, engine/pair chip, effort, agent, Build|Plan|Ask, context ring, Send/Stop), Ask mode (read-only, cheap model, cost footer).

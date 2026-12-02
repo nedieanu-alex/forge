@@ -7,7 +7,7 @@ Paste everything below the line into a new Claude Code session opened in `G:\For
 You are the **Lead** for Forge (see `CLAUDE.md`). Continue from where the last Lead stopped.
 
 ## Read first, in this order
-`CLAUDE.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/LOCAL-FIRST.md`, `docs/AGENT-TEAM.md`, `docs/DECISIONS.md` (D1–D42), then `docs/plans/M1-paths-store-daemon.md` for how M1 was built. The approved UI lives in `design/canvases/` (see `design/README.md`).
+`CLAUDE.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/LOCAL-FIRST.md`, `docs/AGENT-TEAM.md`, `docs/DECISIONS.md` (D1–D62), then `docs/plans/M2-engines.md` for how the engine layer was built. The approved UI lives in `design/canvases/` (see `design/README.md`).
 
 ## The goal
 Forge is a local-first Rust (egui/eframe) desktop app for Windows and macOS. It runs the AI coding CLIs already signed in on the PC (Claude Code, Codex, Cursor, opencode) as a team. It also has an IDE, an agent browser, live artifacts, an SEO app and automations. It has no cloud of its own and puts nothing on C:. The UI must look like the canvases, be fully functional, and be light and very fast.
@@ -30,10 +30,17 @@ Forge is a local-first Rust (egui/eframe) desktop app for Windows and macOS. It 
     - Exits after 10 min idle; `forge daemon --stop` stops it.
   - `forge-app` subcommands: `daemon`, `doctor`, hidden `ping`. The GUI links to the daemon in the background and reconnects.
   - One security review was done and every finding is fixed (D42). The affected tests pass (184/184); workspace clippy and fmt are clean.
+- **M2 Engines: ☑ on Windows** (plan `docs/plans/M2-engines.md`, CLI notes `docs/plans/M2-engine-cli-notes.md`, D43–D62, evidence in ROADMAP and `docs/evidence/M2/`).
+  - `forge-core::engine`: the common `EngineEvent` stream. `forge-engines`: detection, `CliRegistry` (ReadOnly/Build mode, model, effort, resume per engine; no bypass flags), per-engine parsers, `ProcessRunner` (timeouts, interrupt), `CliBackend`, API-key and loopback Ollama backends.
+  - `forge-paths/src/os.rs`: `spawn_in_process_tree` (Windows Job Object from creation; macOS process group). A turn owns its tree.
+  - Live on this PC: claude 2.1.280, codex 0.165.0, opencode 2.2.5 run and resume a turn; their shell tools' children have no console. Cursor CLI is not installed (its parser and fixture follow the vendor docs, unverified).
+  - The user skipped the M2 security audit; one audit is planned when the app is finished.
 - **Not proven:**
   - macOS code was never compiled. CI is manual-only (D26); run `gh workflow run CI --repo nedieanu-alex/forge` only if the user asks.
   - The real folder picker and the C: message box were never shown on screen.
 - **Open, noted for later:**
+  - macOS: the fence redirects `XDG_DATA_HOME`/`XDG_CONFIG_HOME`, where opencode keeps its sign-in; check before macOS work. `ProcessFence::command()` (std path, used for version probes) still passes `PWD` through; only `spawn_in_process_tree` drops it (D62).
+  - The runner's internal event queue is unbounded between the supervisor and the public channel; fine for M2, revisit if a consumer can stall for long.
   - The startup and memory budgets are missed because of GPU driver init (~490 ms, ~220 MB; D24, `docs/evidence/M0/startup.txt`). Revisit in a performance pass.
   - A single merged title bar (frameless chrome) is planned for M3 (D22).
 - **Git:** everything is committed on `main`; the remote is `origin` (GitHub, private). Never push or tag unless the user asks.
@@ -50,27 +57,12 @@ Forge is a local-first Rust (egui/eframe) desktop app for Windows and macOS. It 
 - **Worktrees:** `isolation: worktree` agents start from an OLD commit (origin/main). Every brief must say: "first `git merge --ff-only main` (or `git reset --hard main` if the branch has no commits of its own), check `git log -1`". Give each parallel agent its own `CARGO_TARGET_DIR` (`G:\Forge\target\wt-<slice>`). Agents can't commit in the main checkout; merge their branches yourself.
 - Give each subagent a short brief that stands on its own. Slices own disjoint files. Never let an agent review its own work. Every bug fix gets a test.
 
-## Next: M2 — Engines (ROADMAP)
-- **Goal:** Forge can drive each installed engine CLI as a child process and turn its output into one common event stream. This is the base every later UI (M3 agentic mode, M4 Hydra) sits on.
-- **Scope:**
-  - Detect `claude`, `codex`, `cursor-agent` and `opencode`, with their versions.
-  - A registry builds argv/env per engine, always through `ProcessFence`.
-  - NDJSON stream parsers per engine.
-  - Resume and interrupt. Interrupt uses a process group / Job Object, so no orphans.
-  - Idle and ceiling timeouts.
-  - Usage/cost capture, plus plan-usage readers where the CLI exposes them.
-  - Optional API-key and Ollama backends behind the same trait.
-- **Accept:**
-  - Recorded-stream fixtures per engine parse into identical event sequences (insta).
-  - A live smoke test (`--ignored`) runs a trivial prompt on each installed engine.
-  - Interrupt leaves no orphan processes.
-  - New for this user: a grandchild-console test with a real engine that starts a subagent or shell, proving no visible console. M1 noted that an engine explicitly asking for a new console would still show one, so check how each CLI spawns its tools.
-- **Steps:**
-  1. `architect` writes `docs/plans/M2-engines.md`, with slices and disjoint files.
-  2. `researcher` captures each CLI's current stream flags and formats. Only for engines installed on this PC; ask before installing any.
-  3. 3–4 `rust-implementer` slices in worktrees.
-  4. Merge; run the affected tests.
-  5. One `security-auditor` pass (processes); fix.
-  6. `docs-keeper`; commit.
+## Next: M3 — Agentic mode UI (ROADMAP, `design/canvases/Main.dc.html`)
+- **Goal:** the first real screen: sessions sidebar, transcript, composer, driving real engine turns through the M2 `EngineBackend` via the daemon.
+- **Scope (ROADMAP M3):** sessions sidebar (current project only); virtualized transcript with grouped tool calls, plan cards, markdown and highlighted code blocks; checkpoint + rewind; the composer exactly as the canvas (status slot, chips, `+`, engine/pair chip, effort, agent, Build|Plan|Ask, context ring, Send/Stop); Ask mode (read-only, cheap model, cost footer). The single merged title bar (frameless chrome, D22) is planned here.
+- **Engine side to add first:** daemon IPC requests to start/interrupt a turn and stream `EngineEvent`s to the hub (D57 left this to M3), one `BusyCounter` guard per running turn, Build/Plan/Ask mapped onto `TurnMode` + per-engine flags.
+- **Accept:** visual match to the canvas (user screenshot sign-off); 10k-message transcript at 60 fps; Build/Plan/Ask enforced per engine (tests).
+- **Design:** the canvases in `design/canvases/` are already approved; build to them. A change to what they show needs a canvas update and the user's approval first.
+- **Hydra note (2026-12-03):** Hydra/Devin heads were killed every time the user sent a message while they worked, and the user then asked the Lead to code directly. Ask the user how they want the work run before spawning heads.
 
-Start by reading the docs above, then launch the M2 architect.
+Start by reading the docs above and `design/canvases/Main.dc.html`, then plan M3.
