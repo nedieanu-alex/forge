@@ -86,14 +86,35 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: |
-          & "$env:GITHUB_WORKSPACE\target\debug\forge.exe" `
-            --log-level debug `
-            --data-dir "$env:RUNNER_TEMP\forge-data" `
-            --screenshot "$env:RUNNER_TEMP\shots\forge-window-$env:RUNNER_OS.png" `
-            --exit-after-frames 30
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "::error::forge exited with code $LASTEXITCODE. On windows-latest (no GPU) check the wgpu adapter lines above (expected: a Microsoft Basic Render Driver / WARP adapter)."
-            exit $LASTEXITCODE
+          # forge.exe is a GUI-subsystem app: no console, stderr is gone, and PowerShell
+          # does not wait for it. Start-Process -Wait does; the log file has the output.
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'target\debug\forge.exe'
+          $data = Join-Path $env:RUNNER_TEMP 'forge-data'
+          $shot = Join-Path $env:RUNNER_TEMP "shots\forge-window-$($env:RUNNER_OS).png"
+          $forgeArgs = @(
+            '--log-level', 'debug',
+            '--data-dir', "`"$data`"",
+            '--screenshot', "`"$shot`"",
+            '--exit-after-frames', '30'
+          )
+          $p = Start-Process -FilePath $exe -ArgumentList $forgeArgs -Wait -PassThru
+          $code = $p.ExitCode
+          Write-Host "forge exit code: $code"
+          $logs = Join-Path $data 'logs'
+          $latest = $null
+          if (Test-Path $logs) {
+            $latest = Get-ChildItem $logs -File | Sort-Object LastWriteTime | Select-Object -Last 1
+          }
+          if ($latest) {
+            Write-Host "---- tail of $($latest.Name) ----"
+            Get-Content $latest.FullName -Tail 80
+            Write-Host "---- end of log ----"
+          } else {
+            Write-Host "::warning::no forge log file found under $logs"
+          }
+          if ($code -ne 0) {
+            Write-Host "::error::forge exited with code $code. On windows-latest (no GPU) check the wgpu adapter lines in the log tail above (expected: a Microsoft Basic Render Driver / WARP adapter)."
+            exit $code
           }
 
       - name: Window proof, screenshot (macOS)
