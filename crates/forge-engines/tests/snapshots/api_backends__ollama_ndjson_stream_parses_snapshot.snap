@@ -1,0 +1,35 @@
+---
+source: crates/forge-engines/tests/api_backends.rs
+expression: events
+---
+[
+  {
+    "t": "text_delta",
+    "text": "po"
+  },
+  {
+    "t": "text_delta",
+    "text": "ng"
+  },
+  {
+    "t": "text_final",
+    "text": "pong"
+  },
+  {
+    "t": "usage",
+    "usage": {
+      "input_tokens": 7,
+      "output_tokens": 2,
+      "cache_read_tokens": null,
+      "cache_write_tokens": null,
+      "cost_usd_micros": null
+    }
+  },
+  {
+    "t": "exited",
+    "outcome": {
+      "end": "completed",
+      "exit_code": null
+    }
+  }
+]
