@@ -1,0 +1,310 @@
+//! The client side of the IPC: connect, or spawn the daemon and then connect.
+
+use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use forge_core::ipc::{
+    ClientMsg, DaemonStatus, IpcError, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request,
+    RequestId, ServerMsg, SubId,
+};
+use forge_core::{Event, EventSeq, NewEvent, Topic};
+use forge_paths::{DataDir, PathsError};
+use tokio::io::{BufReader, ReadHalf, WriteHalf, split};
+use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use crate::DaemonError;
+use crate::frame::{FrameRead, read_frame, write_frame};
+use crate::token::Token;
+use crate::transport::{BoxIo, connect as connect_io};
+
+const WELCOME_TIMEOUT: Duration = Duration::from_secs(5);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const SPAWN_POLL: Duration = Duration::from_millis(50);
+
+/// Errors from talking to the daemon.
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    /// No daemon is listening for this data folder.
+    #[error("the daemon is not running")]
+    NotRunning,
+    /// An I/O call failed.
+    #[error("i/o: {0}")]
+    Io(#[from] std::io::Error),
+    /// The daemon sent something unexpected, or the connection closed.
+    #[error("protocol: {0}")]
+    Protocol(String),
+    /// The daemon refused the request or the connection.
+    #[error("rejected: {0}")]
+    Rejected(IpcError),
+    /// The daemon did not answer in time.
+    #[error("timed out")]
+    Timeout,
+    /// A daemon-side helper failed (token, paths).
+    #[error("daemon: {0}")]
+    Daemon(DaemonError),
+}
+
+impl From<PathsError> for ClientError {
+    fn from(err: PathsError) -> Self {
+        ClientError::Daemon(DaemonError::Paths(err))
+    }
+}
+
+type Pending = Arc<Mutex<HashMap<RequestId, oneshot::Sender<Result<Reply, IpcError>>>>>;
+
+/// One authenticated connection to the daemon.
+pub struct Client {
+    writer: Mutex<WriteHalf<BoxIo>>,
+    pending: Pending,
+    events: mpsc::UnboundedReceiver<(SubId, Event)>,
+    next_id: AtomicU64,
+    pid: u32,
+    reader: JoinHandle<()>,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+impl Client {
+    /// Connect to a running daemon; `NotRunning` if there is none.
+    pub async fn connect(data: &DataDir, client_name: &str) -> Result<Client, ClientError> {
+        let token = match Token::load(data) {
+            Ok(token) => token,
+            Err(DaemonError::Io(err)) if err.kind() == ErrorKind::NotFound => {
+                return Err(ClientError::NotRunning);
+            }
+            Err(err) => return Err(ClientError::Daemon(err)),
+        };
+        Self::connect_with_token(data, token.expose(), client_name).await
+    }
+
+    /// Connect presenting an explicit token (tests use this to prove a wrong token is refused).
+    pub async fn connect_with_token(
+        data: &DataDir,
+        token: &str,
+        client_name: &str,
+    ) -> Result<Client, ClientError> {
+        let endpoint = data.ipc_endpoint()?;
+        let io = match connect_io(&endpoint).await {
+            Ok(io) => io,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ) =>
+            {
+                return Err(ClientError::NotRunning);
+            }
+            Err(err) => return Err(ClientError::Io(err)),
+        };
+        let (reader, mut writer) = split(io);
+        let mut reader = BufReader::new(reader);
+        let hello = ClientMsg::Hello {
+            token: token.to_owned(),
+            protocol: PROTOCOL_VERSION,
+            client: client_name.to_owned(),
+        };
+        write_frame(&mut writer, &hello).await?;
+        let mut buf = Vec::new();
+        let first = tokio::time::timeout(
+            WELCOME_TIMEOUT,
+            read_frame(&mut reader, &mut buf, MAX_FRAME_BYTES),
+        )
+        .await
+        .map_err(|_| ClientError::Timeout)??;
+        match first {
+            FrameRead::Frame => {}
+            FrameRead::Eof => return Err(ClientError::Protocol("connection closed".into())),
+            FrameRead::TooLarge => return Err(ClientError::Protocol("frame too large".into())),
+        }
+        let pid = match serde_json::from_slice::<ServerMsg>(&buf) {
+            Ok(ServerMsg::Welcome { daemon_pid, .. }) => daemon_pid,
+            Ok(ServerMsg::Bye { reason }) => return Err(ClientError::Rejected(reason)),
+            Ok(other) => return Err(ClientError::Protocol(format!("unexpected {other:?}"))),
+            Err(err) => return Err(ClientError::Protocol(err.to_string())),
+        };
+
+        let pending: Pending = Arc::default();
+        let (events_tx, events) = mpsc::unbounded_channel();
+        let reader_task = tokio::spawn(read_loop(reader, Arc::clone(&pending), events_tx));
+        Ok(Client {
+            writer: Mutex::new(writer),
+            pending,
+            events,
+            next_id: AtomicU64::new(1),
+            pid,
+            reader: reader_task,
+        })
+    }
+
+    /// Connect, starting the daemon (`<forge_exe> daemon --data-dir <data>`) first if needed,
+    /// then retry until `wait` has passed.
+    pub async fn connect_or_spawn(
+        data: &DataDir,
+        forge_exe: &Path,
+        client_name: &str,
+        wait: Duration,
+    ) -> Result<Client, ClientError> {
+        match Self::connect(data, client_name).await {
+            Err(ClientError::NotRunning) => {}
+            other => return other,
+        }
+        spawn_daemon(data, forge_exe)?;
+        let deadline = Instant::now() + wait;
+        loop {
+            match Self::connect(data, client_name).await {
+                Err(ClientError::NotRunning) if Instant::now() < deadline => {
+                    tokio::time::sleep(SPAWN_POLL).await;
+                }
+                Err(ClientError::NotRunning) => return Err(ClientError::Timeout),
+                other => return other,
+            }
+        }
+    }
+
+    /// The daemon's process id.
+    pub fn daemon_pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Round-trip time of one ping.
+    pub async fn ping(&self) -> Result<Duration, ClientError> {
+        let start = Instant::now();
+        match self.request(Request::Ping).await? {
+            Reply::Pong => Ok(start.elapsed()),
+            other => unexpected(other),
+        }
+    }
+
+    /// The daemon's status.
+    pub async fn status(&self) -> Result<DaemonStatus, ClientError> {
+        match self.request(Request::Status).await? {
+            Reply::Status(status) => Ok(status),
+            other => unexpected(other),
+        }
+    }
+
+    /// Publish an event; returns its sequence number.
+    pub async fn publish(&self, event: NewEvent) -> Result<EventSeq, ClientError> {
+        match self.request(Request::Publish { event }).await? {
+            Reply::Published { seq } => Ok(seq),
+            other => unexpected(other),
+        }
+    }
+
+    /// Subscribe: replay after `after`, then live. Events arrive through [`Client::next_event`].
+    pub async fn subscribe(
+        &self,
+        after: Option<EventSeq>,
+        topic: Option<Topic>,
+    ) -> Result<SubId, ClientError> {
+        match self.request(Request::Subscribe { after, topic }).await? {
+            Reply::Subscribed { sub } => Ok(sub),
+            other => unexpected(other),
+        }
+    }
+
+    /// Stop a subscription.
+    pub async fn unsubscribe(&self, sub: SubId) -> Result<(), ClientError> {
+        match self.request(Request::Unsubscribe { sub }).await? {
+            Reply::Unsubscribed => Ok(()),
+            other => unexpected(other),
+        }
+    }
+
+    /// The next streamed event of any subscription.
+    pub async fn next_event(&mut self) -> Result<(SubId, Event), ClientError> {
+        self.events
+            .recv()
+            .await
+            .ok_or_else(|| ClientError::Protocol("connection closed".into()))
+    }
+
+    /// Ask the daemon to exit.
+    pub async fn shutdown(self) -> Result<(), ClientError> {
+        match self.request(Request::Shutdown).await? {
+            Reply::ShuttingDown => Ok(()),
+            other => unexpected(other),
+        }
+    }
+
+    async fn request(&self, req: Request) -> Result<Reply, ClientError> {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().await.insert(id, tx);
+        let sent = {
+            let mut writer = self.writer.lock().await;
+            write_frame(&mut *writer, &ClientMsg::Request { id, req }).await
+        };
+        if let Err(err) = sent {
+            self.pending.lock().await.remove(&id);
+            return Err(ClientError::Io(err));
+        }
+        match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
+            Ok(Ok(Ok(reply))) => Ok(reply),
+            Ok(Ok(Err(err))) => Err(ClientError::Rejected(err)),
+            Ok(Err(_)) => Err(ClientError::Protocol("connection closed".into())),
+            Err(_) => {
+                self.pending.lock().await.remove(&id);
+                Err(ClientError::Timeout)
+            }
+        }
+    }
+}
+
+fn unexpected<T>(reply: Reply) -> Result<T, ClientError> {
+    Err(ClientError::Protocol(format!("unexpected reply {reply:?}")))
+}
+
+async fn read_loop(
+    mut reader: BufReader<ReadHalf<BoxIo>>,
+    pending: Pending,
+    events: mpsc::UnboundedSender<(SubId, Event)>,
+) {
+    let mut buf = Vec::new();
+    loop {
+        match read_frame(&mut reader, &mut buf, MAX_FRAME_BYTES).await {
+            Ok(FrameRead::Frame) => {}
+            _ => break,
+        }
+        match serde_json::from_slice::<ServerMsg>(&buf) {
+            Ok(ServerMsg::Response { id, result }) => {
+                if let Some(waiter) = pending.lock().await.remove(&id) {
+                    let _ = waiter.send(result);
+                }
+            }
+            Ok(ServerMsg::Event { sub, event }) => {
+                if events.send((sub, event)).is_err() {
+                    break;
+                }
+            }
+            Ok(ServerMsg::Bye { .. }) | Err(_) => break,
+            Ok(ServerMsg::Welcome { .. }) => {}
+        }
+    }
+    // Dropping the senders wakes every waiting request with "connection closed".
+    pending.lock().await.clear();
+}
+
+/// Start `<forge_exe> daemon --data-dir <data>` detached from the caller, without a window.
+/// Returns the new process id. The daemon outlives this process.
+pub fn spawn_daemon(data: &DataDir, forge_exe: &Path) -> Result<u32, ClientError> {
+    let tmp = data.tmp_dir()?;
+    let mut cmd = std::process::Command::new(forge_exe);
+    cmd.arg("daemon")
+        .arg("--data-dir")
+        .arg(data.root())
+        .current_dir(data.root())
+        .env("TEMP", &tmp)
+        .env("TMP", &tmp);
+    let child = forge_paths::os::spawn_background(&mut cmd)?;
+    Ok(child.id())
+}
