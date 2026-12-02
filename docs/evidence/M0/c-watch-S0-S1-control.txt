@@ -1,0 +1,23 @@
+c-watch diff S0 -> S1
+
+== NEW (0) ==
+
+== REMOVED (4) ==
+C:\Users\andu0\AppData\Local\Temp\0d0f618f-e9ed-4a3f-8a45-503731e630b9.tmp	f	0	2026-12-02T20:00:42.940Z
+C:\Users\andu0\AppData\Local\Temp\3786ad80-3050-4761-b5a1-bba32f10c1ca.tmp	f	0	2026-12-02T18:37:38.886Z
+C:\Users\andu0\AppData\Local\Temp\491a043c-2187-4476-81c5-f38956673e9a.tmp	f	0	2026-12-02T20:00:42.690Z
+C:\Users\andu0\AppData\Local\Temp\9684e195-f15b-4e58-9127-715ced6905eb.tmp	f	0	2026-12-02T17:58:15.388Z
+
+== CHANGED (0) ==
+
+== EXPLAINED (noise) (8) ==
+CHANGED	C:\Users\andu0\.claude.json	f	size 192840 -> 192840	mtime 2026-12-02T20:00:55.062Z -> 2026-12-02T20:02:26.619Z	Claude Code's own config, history and cache [claude-code]
+CHANGED	C:\Users\andu0\AppData\Local\NVIDIA\DXCache	d	size 0 -> 0	mtime 2026-12-02T20:00:51.693Z -> 2026-12-02T20:02:43.108Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+CHANGED	C:\Users\andu0\AppData\Local\NVIDIA\DXCache\0002a93ce4e0c354.nvph	f	size 65536 -> 65536	mtime 2026-12-02T11:45:18.791Z -> 2026-12-02T20:02:43.135Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+CHANGED	C:\Users\andu0\AppData\Local\NVIDIA\DXCache\ed01a93ce4e0c355.nvph	f	size 4096 -> 4096	mtime 2026-12-02T11:45:18.790Z -> 2026-12-02T20:02:43.134Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+CHANGED	C:\Users\andu0\AppData\Local\Temp	d	size 0 -> 0	mtime 2026-12-02T20:01:31.867Z -> 2026-12-02T20:11:40.568Z	The real C: temp folder's own mtime changes whenever any program adds or removes a file there (seen in the S0->S1 control window); NEW entries inside it still fail [windows]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\claude	d	size 0 -> 0	mtime 2026-12-02T20:01:34.612Z -> 2026-12-02T20:04:09.418Z	Claude Code harness scratch under the real %TEMP% [claude-code]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\claude\bash-edit-diff	d	size 0 -> 0	mtime 2026-12-01T22:25:34.335Z -> 2026-12-02T20:01:53.524Z	Claude Code harness scratch under the real %TEMP% [claude-code]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\claude\cache-break-state-028055cd-7e61-430e-a7d2-720161da5c46.json	f	size 6469 -> 6619	mtime 2026-12-02T20:01:34.610Z -> 2026-12-02T20:04:09.416Z	Claude Code harness scratch under the real %TEMP% [claude-code]
+
+(present-only matches, unchanged in both snapshots: 31)

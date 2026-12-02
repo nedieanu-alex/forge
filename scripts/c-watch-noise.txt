@@ -16,3 +16,5 @@
 %UserProfile%\.cargo*	Pre-existing stray install from before Forge; must stay untouched. Changes are NOT explained	user	present-only
 %UserProfile%\.rustup*	Pre-existing stray install from before Forge; must stay untouched. Changes are NOT explained	user	present-only
 G:\rust*	Pre-existing other Rust install on G:; must stay untouched. Changes are NOT explained	user	present-only
+%LocalAppData%\Temp	The real C: temp folder's own mtime changes whenever any program adds or removes a file there (seen in the S0->S1 control window); NEW entries inside it still fail	windows	changed-only
+%LocalAppData%\Temp\????????-????-????-????-????????????.tmp	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested)	other-app

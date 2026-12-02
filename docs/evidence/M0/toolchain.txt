@@ -1,0 +1,29 @@
+﻿ok   CARGO_HOME = G:\Forge\.toolchain\cargo
+ok   RUSTUP_HOME = G:\Forge\.toolchain\rustup
+ok   TEMP = G:\Forge\.tmp
+ok   TMP = G:\Forge\.tmp
+ok   CARGO_TARGET_DIR = G:\Forge\target
+ok   cargo -> G:\Forge\.toolchain\cargo\bin\cargo.exe
+ok   rustup -> G:\Forge\.toolchain\cargo\bin\rustup.exe
+ok   rustc -> G:\Forge\.toolchain\cargo\bin\rustc.exe
+---- rustup show home
+G:\Forge\.toolchain\rustup
+---- rustc -Vv
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-pc-windows-msvc
+release: 1.100.1
+LLVM version: 23.1.5
+---- cargo -V
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+---- cargo nextest --version
+cargo-nextest 0.9.152 (26ebeda79 2026-11-13)
+release: 0.9.152
+commit-hash: 26ebeda79b9ae1d008cf64ddb01984bcaa6e1239
+commit-date: 2026-11-13
+host: x86_64-pc-windows-msvc
+---- cargo deny --version
+cargo-deny 0.22.2
+toolchain check passed
