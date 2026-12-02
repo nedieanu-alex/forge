@@ -113,6 +113,94 @@ mod tests {
     }
 
     #[test]
+    fn file_layer_on_invalid_dir_returns_error() {
+        let base = scratch("invalid_dir");
+        let file = base.join("plain.txt");
+        std::fs::write(&file, b"x").expect("write file");
+        // A folder "under" a file can never be created.
+        let bad = file.join("logs");
+        let result = file_layer::<tracing_subscriber::Registry>(&bad);
+        let err = result.err().expect("must be an error, not a panic");
+        assert!(
+            format!("{err:#}").contains("cannot open the log file"),
+            "got {err:#}"
+        );
+        assert!(file.is_file());
+    }
+
+    #[test]
+    fn log_file_name_is_forge_date_log() {
+        let root = scratch("file_name");
+        let (layer, guard) = file_layer(&root).expect("file layer");
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || tracing::info!("name-check"));
+        drop(guard);
+        let names: Vec<String> = entries(&root)
+            .iter()
+            .filter_map(|p| p.file_name()?.to_str().map(str::to_owned))
+            .collect();
+        assert_eq!(names.len(), 1, "exactly one log file: {names:?}");
+        let name = &names[0];
+        // forge.YYYY-MM-DD.log
+        let date = name
+            .strip_prefix("forge.")
+            .and_then(|r| r.strip_suffix(".log"))
+            .unwrap_or_else(|| panic!("unexpected log file name {name}"));
+        let parts: Vec<&str> = date.split('-').collect();
+        assert_eq!(parts.len(), 3, "date part {date}");
+        assert_eq!(
+            parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+            [4, 2, 2],
+            "date part {date}"
+        );
+        assert!(parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit())));
+    }
+
+    #[test]
+    fn logging_writes_nothing_outside_the_data_dir() {
+        let parent = scratch("outside");
+        let root = parent.join("data");
+        let before = entries(&parent);
+        assert!(before.is_empty());
+        let data = DataDir::from_flag(&root).expect("data dir");
+        let logs = data.logs_dir().expect("logs dir");
+        let (layer, guard) = file_layer(&logs).expect("file layer");
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || tracing::info!("inside-only"));
+        drop(guard);
+        assert_eq!(entries(&parent), vec![root.clone()], "only the data dir");
+        assert_eq!(
+            entries(&root),
+            vec![logs.clone()],
+            "only logs/ in the data dir"
+        );
+        assert_eq!(entries(&logs).len(), 1);
+    }
+
+    #[test]
+    fn log_lines_have_no_ansi_escapes() {
+        let root = scratch("no_ansi");
+        let (layer, guard) = file_layer(&root).expect("file layer");
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || tracing::warn!("plain-text"));
+        drop(guard);
+        let log = entries(&root).pop().expect("log file");
+        let text = std::fs::read_to_string(log).expect("read");
+        assert!(
+            text.contains("plain-text") && !text.contains('\u{1b}'),
+            "{text:?}"
+        );
+    }
+
+    #[test]
+    fn init_with_unusable_logs_dir_is_an_error_not_a_panic() {
+        let root = scratch("init_bad");
+        let data = DataDir::from_flag(&root).expect("data dir");
+        std::fs::write(root.join("logs"), b"x").expect("logs as file");
+        assert!(init(Some(&data), LevelFilter::INFO).is_err());
+    }
+
+    #[test]
     fn no_data_dir_means_no_files() {
         let watched = scratch("no_files");
         let cwd = std::env::current_dir().expect("cwd");

@@ -1,0 +1,225 @@
+//! Headless behaviour tests for the shell: state across frames, disabled menu items, Escape,
+//! title-bar height at several scale factors and the empty-state text per app.
+
+use egui::epaint::Shape;
+use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+use forge_ui::{AppKind, Shell, ShellOutput, copy};
+
+struct Harness {
+    ctx: Context,
+    shell: Shell,
+    time: f64,
+    texts: Vec<String>,
+}
+
+fn collect_text(shape: &Shape, out: &mut Vec<String>) {
+    match shape {
+        Shape::Text(t) => out.push(t.galley.text().to_owned()),
+        Shape::Vec(v) => v.iter().for_each(|s| collect_text(s, out)),
+        _ => {}
+    }
+}
+
+impl Harness {
+    fn new(ppp: f32) -> Self {
+        let ctx = Context::default();
+        ctx.set_pixels_per_point(ppp);
+        let shell = Shell::new(&ctx);
+        Self {
+            ctx,
+            shell,
+            time: 0.0,
+            texts: Vec::new(),
+        }
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> ShellOutput {
+        self.time += 0.05;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let mut out = None;
+        let Harness { ctx, shell, .. } = self;
+        let mut full = ctx.run_ui(input, |ui| out = Some(shell.show(ui)));
+        full.textures_delta.clear();
+        self.texts.clear();
+        for clipped in &full.shapes {
+            collect_text(&clipped.shape, &mut self.texts);
+        }
+        let Some(out) = out else {
+            panic!("shell.show did not run");
+        };
+        out
+    }
+
+    fn click(&mut self, pos: Pos2) -> ShellOutput {
+        self.frame(vec![Event::PointerMoved(pos)]);
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![button(true)]);
+        let out = self.frame(vec![button(false)]);
+        self.frame(vec![]);
+        out
+    }
+
+    fn escape(&mut self) {
+        let key = |pressed| Event::Key {
+            key: Key::Escape,
+            physical_key: Some(Key::Escape),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![key(true)]);
+        self.frame(vec![key(false)]);
+    }
+
+    fn has_text(&self, needle: &str) -> bool {
+        self.texts.iter().any(|t| t == needle)
+    }
+}
+
+#[test]
+fn app_switch_keeps_its_state_across_frames() {
+    let mut h = Harness::new(1.0);
+    h.frame(vec![]);
+    let rects = h.frame(vec![]).title_bar.app_rects;
+    assert_eq!(h.click(rects[1].center()).app, AppKind::Seo);
+    for _ in 0..20 {
+        assert_eq!(h.frame(vec![]).app, AppKind::Seo, "idle frames keep SEO");
+    }
+    // Moving the pointer without clicking does not switch.
+    h.frame(vec![Event::PointerMoved(rects[2].center())]);
+    assert_eq!(h.frame(vec![]).app, AppKind::Seo);
+    // Clicking the active item again is a no-op.
+    assert_eq!(h.click(rects[1].center()).app, AppKind::Seo);
+    assert_eq!(h.click(rects[2].center()).app, AppKind::Automations);
+}
+
+#[test]
+fn clicks_below_the_title_bar_do_not_switch_the_app() {
+    let mut h = Harness::new(1.0);
+    h.frame(vec![]);
+    let out = h.frame(vec![]);
+    let below = Pos2::new(out.title_bar.app_rects[1].center().x, 300.0);
+    assert_eq!(h.click(below).app, AppKind::Code);
+}
+
+#[test]
+fn disabled_menu_items_do_not_close_the_menu_or_change_anything() {
+    let mut h = Harness::new(1.0);
+    h.frame(vec![]);
+    let button = h.frame(vec![]).title_bar.project_button;
+    h.click(button.center());
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    // Layout: popup top ~ button bottom + 4; header ~22 px, "No project" ~30 px, divider ~13 px,
+    // so +90 lands in the first disabled row ("Open folder").
+    let probe = Pos2::new(button.left() + 40.0, button.bottom() + 4.0 + 90.0);
+    let layer = h.ctx.layer_id_at(probe).expect("a layer under the probe");
+    assert_ne!(
+        layer.order,
+        egui::Order::Background,
+        "probe must hit the popup, not the body: {layer:?}"
+    );
+    for _ in 0..3 {
+        let out = h.click(probe);
+        assert!(
+            egui::Popup::is_any_open(&h.ctx),
+            "clicking a disabled item keeps the menu open"
+        );
+        assert_eq!(out.app, AppKind::Code);
+    }
+}
+
+#[test]
+fn escape_with_menu_closed_does_nothing() {
+    let mut h = Harness::new(1.0);
+    h.frame(vec![]);
+    let rects = h.frame(vec![]).title_bar.app_rects;
+    h.click(rects[2].center());
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    h.escape();
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    let out = h.frame(vec![]);
+    assert_eq!(
+        out.app,
+        AppKind::Automations,
+        "Escape must not reset the app"
+    );
+    assert_eq!(out.title_bar.rect.height(), 40.0);
+}
+
+#[test]
+fn escape_closes_menu_and_menu_can_reopen() {
+    let mut h = Harness::new(1.0);
+    h.frame(vec![]);
+    let button = h.frame(vec![]).title_bar.project_button;
+    for _ in 0..3 {
+        h.click(button.center());
+        assert!(egui::Popup::is_any_open(&h.ctx));
+        h.escape();
+        assert!(!egui::Popup::is_any_open(&h.ctx));
+    }
+}
+
+#[test]
+fn title_bar_is_40_points_at_every_scale_factor() {
+    for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+        let mut h = Harness::new(ppp);
+        h.frame(vec![]);
+        let out = h.frame(vec![]);
+        assert_eq!(out.title_bar.rect.height(), 40.0, "ppp {ppp}");
+        assert_eq!(out.title_bar.rect.min.y, 0.0, "ppp {ppp}");
+        let physical = out.title_bar.rect.height() * ppp;
+        assert_eq!(physical, physical.round(), "whole physical pixels at {ppp}");
+        for r in out.title_bar.app_rects {
+            assert!(out.title_bar.rect.contains_rect(r), "ppp {ppp}: {r:?}");
+        }
+        assert!(
+            out.title_bar
+                .rect
+                .contains_rect(out.title_bar.project_button)
+        );
+    }
+}
+
+#[test]
+fn body_shows_the_empty_state_for_each_app() {
+    let expected = [
+        (AppKind::Code, copy::EMPTY_CODE, "Open a project to start"),
+        (AppKind::Seo, copy::EMPTY_SEO, "Add a site to start"),
+        (
+            AppKind::Automations,
+            copy::EMPTY_AUTOMATIONS,
+            "No workflows yet",
+        ),
+    ];
+    let mut h = Harness::new(1.0);
+    h.frame(vec![]);
+    let rects = h.frame(vec![]).title_bar.app_rects;
+    for (i, (kind, constant, literal)) in expected.into_iter().enumerate() {
+        assert_eq!(kind.empty_state(), constant);
+        assert_eq!(constant, literal);
+        let out = h.click(rects[i].center());
+        assert_eq!(out.app, kind);
+        h.frame(vec![]);
+        assert!(h.has_text(literal), "{kind:?}: {:?}", h.texts);
+        for (_, _, other) in expected.into_iter().filter(|(k, _, _)| *k != kind) {
+            assert!(!h.has_text(other), "{kind:?} must not show {other:?}");
+        }
+    }
+}
+
+#[test]
+fn app_kind_labels_and_order() {
+    assert_eq!(AppKind::default(), AppKind::Code);
+    let labels: Vec<_> = AppKind::ALL.iter().map(|k| k.label()).collect();
+    assert_eq!(labels, ["Code", "SEO", "Automations"]);
+}
