@@ -1,0 +1,6 @@
+{"type":"thread.started","thread_id":"01a238d2-6300-7483-9ad2-0e5e50d0c476"}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_0","type":"command_execution","command":"\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command \"Get-Content -Raw -LiteralPath .\\\\hello.txt\"","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_0","type":"command_execution","command":"\"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe\" -Command \"Get-Content -Raw -LiteralPath .\\\\hello.txt\"","aggregated_output":"hello world\n\r\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"The first word is **hello**."}}
+{"type":"turn.completed","usage":{"input_tokens":33693,"cached_input_tokens":20992,"cache_write_input_tokens":0,"output_tokens":99,"reasoning_output_tokens":17}}
