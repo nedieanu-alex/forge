@@ -1,4 +1,6 @@
-//! Every path Forge uses. No other crate builds an OS home/AppData path itself.
+//! Every path Forge uses. This crate is the only place that builds paths; no other crate
+//! builds an OS home/AppData path itself, and this crate never computes one either: every
+//! folder is derived from a folder the user chose (for example `--data-dir`).
 
 use std::io;
 use std::path::{Path, PathBuf};

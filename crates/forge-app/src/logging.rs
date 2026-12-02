@@ -1,11 +1,15 @@
 //! Logging setup: stderr always, a rolling file under `<data-dir>/logs` when a data folder is given.
 
+use std::path::Path;
+
 use anyhow::Context as _;
 use forge_paths::DataDir;
 use tracing::level_filters::LevelFilter;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
+use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
 /// Keeps the background log writer alive; drop it only when the program ends.
@@ -13,22 +17,35 @@ pub struct LogGuard {
     _file: Option<WorkerGuard>,
 }
 
+/// Build the daily rolling file layer (`forge*.log`, 14 files kept) writing into `dir`.
+///
+/// The returned guard flushes the background writer when dropped.
+pub fn file_layer<S>(dir: &Path) -> anyhow::Result<(impl Layer<S>, WorkerGuard)>
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+{
+    let appender = RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix("forge")
+        .filename_suffix("log")
+        .max_log_files(14)
+        .build(dir)
+        .context("cannot open the log file")?;
+    let (writer, guard) = tracing_appender::non_blocking(appender);
+    let layer = tracing_subscriber::fmt::layer()
+        .with_ansi(false)
+        .with_writer(writer);
+    Ok((layer, guard))
+}
+
 /// Install the global tracing subscriber.
+///
+/// Returns an error (never panics) if a global subscriber is already installed.
 pub fn init(data: Option<&DataDir>, level: LevelFilter) -> anyhow::Result<LogGuard> {
     let (file_layer, guard) = match data {
         Some(dir) => {
             let logs = dir.logs_dir().context("cannot create the logs folder")?;
-            let appender = RollingFileAppender::builder()
-                .rotation(Rotation::DAILY)
-                .filename_prefix("forge")
-                .filename_suffix("log")
-                .max_log_files(14)
-                .build(&logs)
-                .context("cannot open the log file")?;
-            let (writer, guard) = tracing_appender::non_blocking(appender);
-            let layer = tracing_subscriber::fmt::layer()
-                .with_ansi(false)
-                .with_writer(writer);
+            let (layer, guard) = file_layer(&logs)?;
             (Some(layer), Some(guard))
         }
         None => (None, None),
@@ -43,4 +60,68 @@ pub fn init(data: Option<&DataDir>, level: LevelFilter) -> anyhow::Result<LogGua
         tracing::info!("no --data-dir: file logging off");
     }
     Ok(LogGuard { _file: guard })
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// A fresh scratch folder next to the test binary (inside the cargo target dir).
+    fn scratch(name: &str) -> PathBuf {
+        let exe = std::env::current_exe().expect("test exe path");
+        let base = exe
+            .parent()
+            .expect("deps dir")
+            .join("forge-app-scratch")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("create scratch");
+        base
+    }
+
+    fn entries(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .expect("read dir")
+            .map(|e| e.expect("entry").path())
+            .collect()
+    }
+
+    #[test]
+    fn file_log_lands_in_data_dir_logs() {
+        let root = scratch("file_log");
+        let data = DataDir::from_flag(&root).expect("data dir");
+        let logs = data.logs_dir().expect("logs dir");
+        let (layer, guard) = file_layer(&logs).expect("file layer");
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("hello-from-forge-test");
+        });
+        drop(guard);
+        let log = entries(&logs)
+            .into_iter()
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("forge") && n.ends_with(".log"))
+            })
+            .expect("a forge*.log file");
+        let text = std::fs::read_to_string(log).expect("read log");
+        assert!(text.contains("hello-from-forge-test"), "log was: {text}");
+    }
+
+    #[test]
+    fn no_data_dir_means_no_files() {
+        let watched = scratch("no_files");
+        let cwd = std::env::current_dir().expect("cwd");
+        let before = entries(&cwd).len();
+        assert!(init(None, LevelFilter::INFO).is_ok());
+        // A second global init returns an error instead of panicking.
+        assert!(init(None, LevelFilter::INFO).is_err());
+        assert!(entries(&watched).is_empty());
+        assert_eq!(entries(&cwd).len(), before);
+        assert!(!cwd.join("logs").exists());
+    }
 }
