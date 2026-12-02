@@ -1,0 +1,16 @@
+c-watch diff S3pre -> S3
+
+== NEW (0) ==
+
+== REMOVED (0) ==
+
+== CHANGED (0) ==
+
+== EXPLAINED (noise) (5) ==
+CHANGED	C:\Users\andu0\AppData\Local\NVIDIA\DXCache	d	size 0 -> 0	mtime 2026-12-02T21:08:11.847Z -> 2026-12-02T21:12:22.756Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+CHANGED	C:\Users\andu0\AppData\Local\NVIDIA\DXCache\0002a93c7362d9d8.nvph	f	size 1048576 -> 1048576	mtime 2026-12-02T21:08:12.390Z -> 2026-12-02T21:12:28.595Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+CHANGED	C:\Users\andu0\AppData\Local\NVIDIA\DXCache\ed01a93c7362d9d8.nvph	f	size 65536 -> 65536	mtime 2026-12-02T21:08:12.389Z -> 2026-12-02T21:12:28.593Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\claude	d	size 0 -> 0	mtime 2026-12-02T21:12:03.698Z -> 2026-12-02T21:12:20.427Z	Claude Code harness scratch under the real %TEMP% [claude-code]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\claude\cache-break-state-028055cd-7e61-430e-a7d2-720161da5c46.json	f	size 8156 -> 8156	mtime 2026-12-02T21:12:03.690Z -> 2026-12-02T21:12:20.426Z	Claude Code harness scratch under the real %TEMP% [claude-code]
+
+(present-only matches, unchanged in both snapshots: 31)

@@ -76,16 +76,14 @@ pub fn spawn_watchdog(
             return;
         }
         tracing::error!("screenshot watchdog: no image after {timeout:?}; closing the window");
-        match ctx.get() {
-            Some(ctx) => {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                ctx.request_repaint();
-                std::thread::sleep(grace);
-                tracing::error!("screenshot watchdog: window still open after {grace:?}; exiting");
-            }
-            // No window yet: nothing to close. Give the log writer a moment, then exit.
-            None => std::thread::sleep(Duration::from_millis(300)),
+        if let Some(ctx) = ctx.get() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            ctx.request_repaint();
+            std::thread::sleep(grace);
+            tracing::error!("screenshot watchdog: window still open after {grace:?}; exiting");
         }
+        // Give the non-blocking log writer a moment to flush the last line, then exit.
+        std::thread::sleep(Duration::from_millis(300));
         hard_exit();
     })
 }

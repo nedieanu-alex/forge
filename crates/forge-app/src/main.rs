@@ -300,7 +300,14 @@ mod tests {
             format!("{:?}", exit_code(None)),
             format!("{:?}", ExitCode::SUCCESS)
         );
-        let driver = ScreenshotDriver::new(std::path::PathBuf::from("unused.png"), 1);
+        // No-op fallback exit: a test must never arm the real `process::exit(2)` watchdog.
+        let driver = ScreenshotDriver::with_watchdog(
+            std::path::PathBuf::from("unused.png"),
+            1,
+            Duration::from_secs(3600),
+            Duration::from_millis(10),
+            || {},
+        );
         let status = driver.status();
         assert_eq!(
             format!("{:?}", exit_code(Some(&status))),

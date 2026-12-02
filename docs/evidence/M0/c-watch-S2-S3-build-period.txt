@@ -1,0 +1,60 @@
+c-watch diff S2 -> S3
+
+== NEW (2) ==
+C:\Users\andu0\AppData\Local\Temp\wctC39F.tmp	f	106097	2026-11-30T22:40:28.000Z
+C:\Users\andu0\AppData\Local\Temp\x	f	0	2026-12-02T21:04:30.790Z
+
+== REMOVED (0) ==
+
+== CHANGED (13) ==
+C:\Users\andu0\.codex	d	size 0 -> 0	mtime 2026-12-02T19:37:32.378Z -> 2026-12-02T20:58:19.221Z
+C:\Users\andu0\.grok	d	size 0 -> 0	mtime 2026-12-02T19:29:27.707Z -> 2026-12-02T20:51:03.537Z
+C:\Users\andu0\.treeboss	d	size 0 -> 0	mtime 2026-11-29T17:53:21.946Z -> 2026-12-02T20:51:07.126Z
+C:\Users\andu0\AppData\Local\Discord	d	size 0 -> 0	mtime 2026-12-02T19:22:19.944Z -> 2026-12-02T20:22:21.292Z
+C:\Users\andu0\AppData\Local\Temp\.ses	f	size 53 -> 53	mtime 2026-12-02T19:29:25.039Z -> 2026-12-02T20:53:26.739Z
+C:\Users\andu0\AppData\Local\Temp\DiagOutputDir\RdClientAutoTrace	d	size 0 -> 0	mtime 2026-12-02T16:07:49.818Z -> 2026-12-02T20:17:08.881Z
+C:\Users\andu0\AppData\Roaming\TreeBoss	d	size 0 -> 0	mtime 2026-11-29T17:53:22.035Z -> 2026-12-02T20:51:07.196Z
+G:\rust\cargo	d	size 0 -> 0	mtime 2026-12-02T13:52:25.369Z -> 2026-12-02T20:42:18.442Z
+G:\rust\cargo\.global-cache	f	size 57344 -> 98304	mtime 2026-12-02T13:52:25.368Z -> 2026-12-02T20:42:18.441Z
+G:\rust\rustup\downloads	d	size 0 -> 0	mtime 2026-12-02T19:41:49.397Z -> 2026-12-02T20:42:06.406Z
+G:\rust\rustup\tmp	d	size 0 -> 0	mtime 2026-12-02T19:41:52.179Z -> 2026-12-02T20:42:06.456Z
+G:\rust\rustup\toolchains	d	size 0 -> 0	mtime 2026-12-02T19:41:45.885Z -> 2026-12-02T20:41:43.011Z
+G:\rust\rustup\update-hashes	d	size 0 -> 0	mtime 2026-12-02T19:41:52.209Z -> 2026-12-02T20:42:06.457Z
+
+== EXPLAINED (noise) (33) ==
+CHANGED	C:\Users\andu0\.claude	d	size 0 -> 0	mtime 2026-12-01T21:07:33.686Z -> 2026-12-02T20:42:44.456Z	Claude Code's own config, history and cache [claude-code]
+CHANGED	C:\Users\andu0\.claude.json	f	size 192840 -> 192840	mtime 2026-12-02T20:02:26.619Z -> 2026-12-02T21:09:35.184Z	Claude Code's own config, history and cache [claude-code]
+CHANGED	C:\Users\andu0\AppData\Local\NVIDIA\DXCache	d	size 0 -> 0	mtime 2026-12-02T20:02:43.110Z -> 2026-12-02T21:12:22.756Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+CHANGED	C:\Users\andu0\AppData\Local\NVIDIA\DXCache\ed01a93c62901ecf.nvph	f	size 4096 -> 4096	mtime 2026-12-02T16:05:09.835Z -> 2026-12-02T20:53:50.720Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+CHANGED	C:\Users\andu0\AppData\Local\NVIDIA\DXCache\ed01a93cc8b9df07.nvph	f	size 65536 -> 65536	mtime 2026-12-02T19:27:34.261Z -> 2026-12-02T20:49:24.628Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+CHANGED	C:\Users\andu0\AppData\Local\Temp	d	size 0 -> 0	mtime 2026-12-02T20:13:44.732Z -> 2026-12-02T21:12:03.788Z	The real C: temp folder's own mtime changes whenever any program adds or removes a file there (seen in the S0->S1 control window); NEW entries inside it still fail [windows]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\117db215-2fdb-4a83-a8ab-7717f8af002f.tmp	f	size 0 -> 30248	mtime 2026-12-02T10:44:28.198Z -> 2026-12-02T18:41:25.090Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\223149bd-5c60-4c2f-a225-a8682ee0f10e.tmp	f	size 0 -> 757443	mtime 2026-12-02T12:44:10.429Z -> 2026-12-02T18:38:51.867Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\2de50e35-153a-4b85-a0c1-45a57dce18d6.tmp	f	size 0 -> 28622	mtime 2026-12-02T10:44:28.121Z -> 2026-12-02T17:13:01.789Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\84ae0aec-20ae-4a25-810f-bbf9bcc38d0f.tmp	f	size 0 -> 563607	mtime 2026-12-02T17:22:15.831Z -> 2026-12-02T19:31:59.817Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\8b591d89-e107-47b6-99db-a12858db22c8.tmp	f	size 0 -> 1949356	mtime 2026-12-02T10:42:24.040Z -> 2026-12-02T10:43:30.844Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\8d5b3a4f-86e4-4cb4-91f5-a6948c9b181c.tmp	f	size 0 -> 4090929	mtime 2026-12-02T11:21:24.704Z -> 2026-12-02T14:54:12.311Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\9401e31d-ca37-49b0-aa3a-38397659673d.tmp	f	size 0 -> 1751	mtime 2026-12-02T16:07:31.710Z -> 2026-12-02T16:07:38.725Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\b324035c-986c-47e0-8fa1-ff23e1e9c183.tmp	f	size 0 -> 26062122	mtime 2026-12-02T13:47:13.239Z -> 2026-12-02T17:22:41.072Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\claude	d	size 0 -> 0	mtime 2026-12-02T20:13:44.333Z -> 2026-12-02T21:12:20.427Z	Claude Code harness scratch under the real %TEMP% [claude-code]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\claude\bash-edit-diff	d	size 0 -> 0	mtime 2026-12-02T20:01:53.524Z -> 2026-12-02T21:01:33.975Z	Claude Code harness scratch under the real %TEMP% [claude-code]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\claude\cache-break-state-028055cd-7e61-430e-a7d2-720161da5c46.json	f	size 6896 -> 8156	mtime 2026-12-02T20:13:44.332Z -> 2026-12-02T21:12:20.426Z	Claude Code harness scratch under the real %TEMP% [claude-code]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\d4487818-2984-4ad0-a07d-3304588f85d0.tmp	f	size 0 -> 109882	mtime 2026-12-02T20:00:43.037Z -> 2026-12-02T20:13:45.898Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+CHANGED	C:\Users\andu0\AppData\Local\Temp\f83d1648-067d-4fd1-ae4d-5b4e40183243.tmp	f	size 0 -> 27940736	mtime 2026-12-02T12:43:06.396Z -> 2026-12-02T20:01:01.165Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+CHANGED	C:\Users\andu0\ntuser.dat.LOG1	f	size 2334720 -> 2404352	mtime 2025-12-15T00:20:42.837Z -> 2025-12-15T00:20:42.837Z	Windows per-user registry hive and its transaction logs [windows]
+CHANGED	C:\Users\andu0\ntuser.dat.LOG2	f	size 2404352 -> 1572864	mtime 2025-12-15T00:20:42.837Z -> 2025-12-15T00:20:42.837Z	Windows per-user registry hive and its transaction logs [windows]
+NEW	C:\Users\andu0\AppData\Local\NVIDIA\DXCache\0002a93c138c1a23.nvph	f	65536	2026-12-02T20:57:05.955Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+NEW	C:\Users\andu0\AppData\Local\NVIDIA\DXCache\0002a93c7362d9d8.nvph	f	1048576	2026-12-02T21:12:28.595Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+NEW	C:\Users\andu0\AppData\Local\NVIDIA\DXCache\0002a93c7362d9d9.nvph	f	65536	2026-12-02T20:51:52.688Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+NEW	C:\Users\andu0\AppData\Local\NVIDIA\DXCache\ed01a93c138c1a23.nvph	f	4096	2026-12-02T20:57:05.953Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+NEW	C:\Users\andu0\AppData\Local\NVIDIA\DXCache\ed01a93c7362d9d8.nvph	f	65536	2026-12-02T21:12:28.593Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+NEW	C:\Users\andu0\AppData\Local\NVIDIA\DXCache\ed01a93c7362d9d9.nvph	f	65536	2026-12-02T20:51:52.686Z	NVIDIA driver caches (DXCache, GLCache); Forge cannot move them (user-approved exception, Q6) [gpu-driver]
+NEW	C:\Users\andu0\AppData\Local\Temp\6cb52dc3-8792-4f83-9275-4bce21388a4e.tmp	f	0	2026-12-02T20:32:56.928Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+NEW	C:\Users\andu0\AppData\Local\Temp\8046e0d6-e508-456e-98e5-9099fe4154ea.tmp	f	0	2026-12-02T20:32:53.157Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+NEW	C:\Users\andu0\AppData\Local\Temp\eace8cca-170a-4df3-8023-d50160fb0f63.tmp	f	0	2026-12-02T21:11:45.853Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+REMOVED	C:\Users\andu0\AppData\Local\Temp\12b24ccd-eef1-4718-a1c6-f5cbd04ca244.tmp	f	0	2026-12-02T18:37:38.985Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+REMOVED	C:\Users\andu0\AppData\Local\Temp\29fc398d-4939-45fa-8d63-dc3e01eb64dd.tmp	f	0	2026-12-02T19:33:19.446Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+REMOVED	C:\Users\andu0\AppData\Local\Temp\69009f87-b383-4b42-a70c-2006430adade.tmp	f	0	2026-12-02T20:13:43.103Z	GUID-named temp files another app on this PC creates all day (seen 12:42-22:13 on 2026-12-02 with no Forge activity; one created before S0 kept growing). Not reproducible from rustup, child PowerShell or c-watch (tested) [other-app]
+
+(present-only matches, unchanged in both snapshots: 25)
+note: fingerprint format changed (HKCU\Environment rows compared by length only)
