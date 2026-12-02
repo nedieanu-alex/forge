@@ -26,6 +26,10 @@ use crate::{BusyCounter, DaemonConfig, DaemonError};
 
 const HUB_CAPACITY: usize = 1024;
 const OUTBOX: usize = 1024;
+/// Longest first frame accepted before the client has proved it knows the token.
+const HELLO_MAX_FRAME: usize = 4096;
+/// Most connections allowed to sit in the handshake at once; more are dropped unanswered.
+const MAX_PRE_HELLO: u32 = 32;
 
 struct Shared {
     hub: EventHub,
@@ -37,6 +41,8 @@ struct Shared {
     clients: AtomicU32,
     /// Open connections, authenticated or not (drained on shutdown).
     conns: AtomicU32,
+    /// Connections that have not finished the handshake yet.
+    pre_hello: AtomicU32,
     busy: BusyCounter,
     hello_timeout: Duration,
     max_frame: usize,
@@ -67,7 +73,18 @@ pub async fn serve(
     store: Arc<dyn Store>,
     shutdown: impl Future<Output = ()> + Send,
 ) -> Result<(), DaemonError> {
-    let _lock = InstanceLock::acquire(&config.data)?;
+    let lock = InstanceLock::acquire(&config.data)?;
+    serve_locked(&lock, config, store, shutdown).await
+}
+
+/// Like [`serve`], with the single-instance lock already held by the caller (who releases it
+/// after the runtime is gone). `lock` proves the caller holds it.
+pub async fn serve_locked(
+    _lock: &InstanceLock,
+    config: DaemonConfig,
+    store: Arc<dyn Store>,
+    shutdown: impl Future<Output = ()> + Send,
+) -> Result<(), DaemonError> {
     let token = Token::load_or_create(&config.data)?;
     let endpoint = config.data.ipc_endpoint()?;
     let mut listener = Listener::bind(&endpoint)?;
@@ -80,6 +97,7 @@ pub async fn serve(
         data_dir: config.data.root().to_path_buf(),
         clients: AtomicU32::new(0),
         conns: AtomicU32::new(0),
+        pre_hello: AtomicU32::new(0),
         busy: config.busy.clone(),
         hello_timeout: config.hello_timeout,
         max_frame: config.max_frame_bytes,
@@ -165,12 +183,17 @@ async fn handle_connection(io: BoxIo, shared: Arc<Shared>) {
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
 
-    // Handshake: the first frame must be a valid Hello, in time.
+    // Handshake: the first frame must be a valid Hello, in time and small.
+    let pre_hello = CountGuard::new(&shared.pre_hello);
+    if shared.pre_hello.load(Ordering::SeqCst) > MAX_PRE_HELLO {
+        return;
+    }
     let first = tokio::time::timeout(
         shared.hello_timeout,
-        read_frame(&mut reader, &mut buf, shared.max_frame),
+        read_frame(&mut reader, &mut buf, shared.max_frame.min(HELLO_MAX_FRAME)),
     )
     .await;
+    drop(pre_hello);
     let reject = match first {
         Err(_) => Some(ipc_error(IpcErrorCode::HelloRequired, "no hello in time")),
         Ok(Err(_) | Ok(FrameRead::Eof)) => return,

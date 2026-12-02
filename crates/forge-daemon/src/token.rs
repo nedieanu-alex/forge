@@ -50,7 +50,14 @@ impl Token {
         let tmp = path.with_extension("tmp");
         {
             let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
+            // A stale temp file (crash, or a planted file) is removed first; `create_new`
+            // then guarantees we write a file we made, with the mode we chose.
+            match std::fs::remove_file(&tmp) {
+                Ok(()) => {}
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
+            }
+            options.write(true).create_new(true);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
@@ -130,6 +137,42 @@ mod tests {
         assert!(matches!(Token::load(&data), Err(DaemonError::Token(_))));
         let token = Token::load_or_create(&data).unwrap();
         assert_eq!(token.expose().len(), 64);
+    }
+
+    #[test]
+    fn a_stale_temp_file_does_not_block_creation() {
+        let data = data("stale-tmp");
+        let dir = data.ipc_dir().unwrap();
+        std::fs::write(dir.join("token.tmp"), "stale").unwrap();
+        let token = Token::load_or_create(&data).unwrap();
+        assert_eq!(token.expose().len(), 64);
+        assert!(!dir.join("token.tmp").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn token_file_is_0600_and_ipc_dir_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = data("modes");
+        Token::load_or_create(&data).unwrap();
+        let mode =
+            |p: std::path::PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(data.token_path()), 0o600);
+        assert_eq!(mode(data.ipc_dir().unwrap()), 0o700);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ipc_dir_and_token_grant_only_the_current_user() {
+        let data = data("dacl");
+        let token = Token::load_or_create(&data).unwrap();
+        assert_eq!(token.expose().len(), 64);
+        let me = vec![forge_paths::os::current_user_sid().unwrap()];
+        assert_eq!(
+            forge_paths::os::dacl_sids(&data.ipc_dir().unwrap()).unwrap(),
+            me
+        );
+        assert_eq!(forge_paths::os::dacl_sids(&data.token_path()).unwrap(), me);
     }
 
     #[test]

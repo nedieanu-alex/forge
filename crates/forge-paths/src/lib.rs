@@ -154,8 +154,16 @@ impl DataDir {
     }
 
     /// `<root>/ipc`, created if missing.
+    ///
+    /// The folder is private to the current user (0700 / owner-only DACL); the restriction is
+    /// re-applied on every call so a folder made by an older build is fixed.
     pub fn ipc_dir(&self) -> Result<PathBuf, PathsError> {
-        self.sub_dir("ipc")
+        let dir = self.sub_dir("ipc")?;
+        os::restrict_to_owner(&dir).map_err(|source| PathsError::Io {
+            path: dir.clone(),
+            source,
+        })?;
+        Ok(dir)
     }
 
     /// `<root>/ipc/token`.

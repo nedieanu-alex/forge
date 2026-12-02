@@ -26,14 +26,11 @@ pub(crate) struct Listener {
 #[cfg(windows)]
 impl Listener {
     pub(crate) fn bind(endpoint: &IpcEndpoint) -> io::Result<Self> {
-        use tokio::net::windows::named_pipe::ServerOptions;
         let IpcEndpoint::Pipe(name) = endpoint else {
             return Err(io::Error::other("not a pipe endpoint"));
         };
-        let next = ServerOptions::new()
-            .first_pipe_instance(true)
-            .reject_remote_clients(true)
-            .create(name)?;
+        // Owner-only DACL, no remote clients, and the name must be free (no squatter).
+        let next = forge_paths::os::create_owner_only_pipe(name, true)?;
         Ok(Self {
             name: name.clone(),
             next,
@@ -41,17 +38,32 @@ impl Listener {
     }
 
     pub(crate) async fn accept(&mut self) -> io::Result<BoxIo> {
-        use tokio::net::windows::named_pipe::ServerOptions;
-        self.next.connect().await?;
-        let fresh = ServerOptions::new()
-            .reject_remote_clients(true)
-            .create(&self.name)?;
+        if let Err(err) = self.next.connect().await {
+            // A client that connected and vanished before `connect` leaves this instance
+            // unusable (ERROR_NO_DATA); retrying it would loop forever, so swap in a new one.
+            if let Ok(fresh) = forge_paths::os::create_owner_only_pipe(&self.name, false) {
+                self.next = fresh;
+            }
+            return Err(err);
+        }
+        let fresh = forge_paths::os::create_owner_only_pipe(&self.name, false)?;
         Ok(Box::new(std::mem::replace(&mut self.next, fresh)))
     }
 }
 
 #[cfg(windows)]
 pub(crate) async fn connect(endpoint: &IpcEndpoint) -> io::Result<BoxIo> {
+    connect_expecting(endpoint, None).await
+}
+
+/// Connect to the pipe and refuse unless its server runs as `expected_sid` (default: the
+/// current user). Nothing is written before the check, so a squatter never sees the token.
+#[cfg(windows)]
+pub(crate) async fn connect_expecting(
+    endpoint: &IpcEndpoint,
+    expected_sid: Option<&str>,
+) -> io::Result<BoxIo> {
+    use std::os::windows::io::AsRawHandle;
     use std::time::Duration;
     use tokio::net::windows::named_pipe::ClientOptions;
     const ERROR_PIPE_BUSY: i32 = 231;
@@ -60,7 +72,10 @@ pub(crate) async fn connect(endpoint: &IpcEndpoint) -> io::Result<BoxIo> {
     };
     for _ in 0..40 {
         match ClientOptions::new().open(name) {
-            Ok(client) => return Ok(Box::new(client)),
+            Ok(client) => {
+                forge_paths::os::check_pipe_server_owner(client.as_raw_handle(), expected_sid)?;
+                return Ok(Box::new(client));
+            }
             Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
@@ -116,4 +131,85 @@ pub(crate) async fn connect(endpoint: &IpcEndpoint) -> io::Result<BoxIo> {
         return Err(io::Error::other("not a socket endpoint"));
     };
     Ok(Box::new(tokio::net::UnixStream::connect(path).await?))
+}
+
+#[cfg(all(test, windows))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    use tokio::io::AsyncReadExt;
+    use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+
+    use super::*;
+
+    fn unique_endpoint() -> IpcEndpoint {
+        static N: AtomicU32 = AtomicU32::new(0);
+        IpcEndpoint::Pipe(format!(
+            r"\\.\pipe\forge-unit-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ))
+    }
+
+    #[tokio::test]
+    async fn listener_recovers_after_a_client_vanishes_before_connect() {
+        let endpoint = unique_endpoint();
+        let IpcEndpoint::Pipe(name) = &endpoint else {
+            unreachable!()
+        };
+        let mut listener = Listener::bind(&endpoint).unwrap();
+        // A client that connects and closes before the server reaches ConnectNamedPipe.
+        drop(ClientOptions::new().open(name).unwrap());
+        let _ = tokio::time::timeout(Duration::from_secs(1), listener.accept()).await;
+        let accept_loop = tokio::spawn(async move {
+            loop {
+                let _ = listener.accept().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        let connected = tokio::time::timeout(Duration::from_secs(2), connect(&endpoint)).await;
+        accept_loop.abort();
+        assert!(connected.expect("no listener within 2 s").is_ok());
+    }
+
+    #[tokio::test]
+    async fn client_refuses_a_server_of_another_user_before_sending_anything() {
+        let endpoint = unique_endpoint();
+        let IpcEndpoint::Pipe(name) = &endpoint else {
+            unreachable!()
+        };
+        // A non-daemon server squatting on the name (same user here, so the test names a
+        // different expected owner to stand in for another account).
+        let mut squatter = ServerOptions::new().create(name).unwrap();
+        let seen = tokio::spawn(async move {
+            squatter.connect().await.unwrap();
+            let mut buf = [0u8; 16];
+            tokio::time::timeout(Duration::from_secs(2), squatter.read(&mut buf)).await
+        });
+        let err = connect_expecting(&endpoint, Some("S-1-5-18"))
+            .await
+            .err()
+            .expect("must refuse");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        // The squatter got EOF: not one byte (no Hello, no token) was written.
+        assert_eq!(seen.await.unwrap().unwrap().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn client_accepts_the_daemons_own_pipe() {
+        let endpoint = unique_endpoint();
+        let mut listener = Listener::bind(&endpoint).unwrap();
+        let accepting = tokio::spawn(async move { listener.accept().await.map(|_| ()) });
+        assert!(connect(&endpoint).await.is_ok());
+        accepting.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_pipe_name_cannot_be_taken_twice() {
+        let endpoint = unique_endpoint();
+        let _first = Listener::bind(&endpoint).unwrap();
+        assert!(Listener::bind(&endpoint).is_err());
+    }
 }

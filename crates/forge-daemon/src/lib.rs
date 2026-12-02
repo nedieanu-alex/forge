@@ -20,7 +20,7 @@ mod token;
 mod transport;
 
 pub use lock::InstanceLock;
-pub use server::serve;
+pub use server::{serve, serve_locked};
 pub use token::Token;
 #[doc(hidden)]
 pub use transport::{Io, connect_raw};
@@ -110,11 +110,28 @@ impl DaemonConfig {
 }
 
 /// Run the daemon on its own tokio runtime until it is asked to stop or goes idle.
-pub fn run(config: DaemonConfig, store: Arc<dyn Store>) -> Result<(), DaemonError> {
+///
+/// The single-instance lock is taken first, so a daemon that will exit `AlreadyRunning` never
+/// calls `open_store` (and so never migrates the database). The lock is released only after the
+/// runtime, and every task on it, is gone.
+pub fn run(
+    config: DaemonConfig,
+    open_store: impl FnOnce() -> Result<Arc<dyn Store>, DaemonError>,
+) -> Result<(), DaemonError> {
+    let lock = InstanceLock::acquire(&config.data)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(serve(config, store, std::future::pending::<()>()))
+    let store = open_store()?;
+    let result = runtime.block_on(serve_locked(
+        &lock,
+        config,
+        store,
+        std::future::pending::<()>(),
+    ));
+    drop(runtime);
+    drop(lock);
+    result
 }
 
 #[cfg(test)]
