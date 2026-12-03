@@ -341,7 +341,7 @@ fn build_mode_args_per_engine() {
                 "{argv:?}"
             ),
             EngineKind::CursorAgent => {
-                assert!(argv.iter().any(|a| a == "--force"), "{argv:?}");
+                assert!(!argv.iter().any(|a| a == "--force"), "{argv:?}");
                 assert!(!argv.iter().any(|a| a == "--mode"), "{argv:?}");
             }
             EngineKind::Opencode => {
@@ -356,6 +356,14 @@ fn build_mode_args_per_engine() {
 }
 
 #[test]
+fn cursor_build_launch_has_no_force_flag() {
+    let argv = argv_for(EngineKind::CursorAgent, TurnMode::Build, false, None);
+    assert!(!argv.iter().any(|a| a == "--force"), "{argv:?}");
+    assert!(!argv.iter().any(|a| a == "--mode"), "{argv:?}");
+    insta::assert_json_snapshot!(argv);
+}
+
+#[test]
 fn no_engine_launch_uses_bypass_flags() {
     const BANNED: &[&str] = &[
         "--dangerously-skip-permissions",
@@ -365,6 +373,7 @@ fn no_engine_launch_uses_bypass_flags() {
         "approval_policy",
         "--yolo",
         "--auto",
+        "--force",
     ];
     for kind in ALL_KINDS {
         for mode in [TurnMode::ReadOnly, TurnMode::Build] {
@@ -498,7 +507,7 @@ fn resume_keeps_mode_and_effort() {
                 );
             }
             EngineKind::CursorAgent => {
-                assert!(argv.iter().any(|a| a == "--force"), "{argv:?}");
+                assert!(!argv.iter().any(|a| a == "--force"), "{argv:?}");
             }
             EngineKind::Opencode => {
                 assert!(
@@ -538,7 +547,7 @@ fn launch_modes_match_d61_per_engine() {
                     assert!(argv.windows(2).any(|w| w == ["--mode", "plan"]), "{argv:?}")
                 }
                 (EngineKind::CursorAgent, TurnMode::Build) => {
-                    assert!(argv.iter().any(|a| a == "--force"), "{argv:?}");
+                    assert!(!argv.iter().any(|a| a == "--force"), "{argv:?}");
                     assert!(!argv.iter().any(|a| a == "--mode"), "{argv:?}");
                 }
                 (EngineKind::Opencode, TurnMode::ReadOnly) => assert!(

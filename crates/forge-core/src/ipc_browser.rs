@@ -58,7 +58,7 @@ pub enum BrowserAdminReply {
         size: u64,
         /// Chosen destination.
         dest: PathBuf,
-        /// SHA-256 when pinned. Chrome for Testing currently ships with none.
+        /// SHA-256 when pinned.
         sha256: Option<String>,
     },
     /// Install completed.
