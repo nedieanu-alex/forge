@@ -36,7 +36,7 @@ Extra tokens defined in `theme.rs` (M0), beyond the table above. They are a list
 - `shadow` black at 50% alpha: popup drop shadow.
 
 ## Type
-- UI: **Inter**, 13 px base (12–12.5 for dense lists, 11–11.5 for meta, 14 for session titles, 18 for page titles), weights 400/500/600. M0 embeds 400 and 600 only; 500 comes when a screen uses it.
+- UI: **Inter**, 13 px base (12–12.5 for dense lists, 11–11.5 for meta, 14 for session titles, 18 for page titles), weights 400/500/600. All three are embedded (500 since M3, D69). JetBrains Mono is also the fallback for the ▸/▾ glyphs Inter lacks.
 - Code/terminal: **JetBrains Mono** 12.5–13 px, ligatures on.
 - Wordmark: **Geist 600**, letter-spacing −4.5%.
 - Ship fonts embedded (OFL), no network fetch.

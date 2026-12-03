@@ -1,0 +1,34 @@
+M3 evidence: tests (counts from the Lead's runs, 2026-12-03, Windows; macOS not compiled)
+
+Counts
+  S1 contracts / store v2 / mode policy: forge-core, forge-store, forge-engines  118+ pass
+  After review fixes: forge-git, forge-daemon, forge-store, forge-app           149 passed
+  forge-ui, forge-app                                                           114 passed
+UI review fixes (event replay dedup by seq, prompt kept on failed start, no SQLite on the UI thread,
+markdown parse once per frame): pending. TODO(Lead): add counts when merged.
+
+Key tests
+  Build/Plan/Ask enforcement
+    plan_and_ask_never_resolve_to_build
+    launch_modes_match_d61_per_engine
+    no_engine_launch_uses_bypass_flags
+    plan_turn_launches_read_only
+    ask_turn_launches_read_only
+    build_turn_launches_build
+  End to end
+    agentic_flow_with_fake_engine   (open project -> new session -> Plan -> Approve -> Build -> Rewind, real in-process daemon)
+  Transcript
+    transcript_10k_lays_out_only_visible_blocks
+    transcript_10k_frame_budget     (ignored; release; see transcript-frames.txt)
+  Checkpoints and daemon
+    rewind_keeps_tracked_ignored_files
+    open_turns_are_closed_on_daemon_start
+    interrupt_is_not_blocked_by_slow_start_on_same_connection
+    interrupt_right_after_turn_started_is_honoured
+    rewind_note_survives_failed_start
+  Theme
+    tokens_css_matches_theme
+    no_hardcoded_colours_outside_theme
+
+Written but not run
+  live_ask_cannot_write_claude, live_ask_cannot_write_codex, live_ask_cannot_write_opencode (ignored; they spend quota)

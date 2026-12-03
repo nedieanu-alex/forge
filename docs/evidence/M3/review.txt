@@ -1,0 +1,19 @@
+M3 evidence: independent review (one pass, 12 findings). Status as of 2026-12-03.
+
+Backend (fixed, each with a failing-first test; merged in 798a70a)
+ 1. Checkpoint snapshots dropped tracked files that match .gitignore, so Rewind would delete them -> FIXED (156106b; rewind_keeps_tracked_ignored_files)
+ 2. A killed daemon left turns open and sessions stuck busy -> FIXED (3d7e7f6; open_turns_are_closed_on_daemon_start)
+ 3. A slow turn start blocked an interrupt on the same connection -> FIXED (3ca0549; interrupt_is_not_blocked_by_slow_start_on_same_connection)
+ 4. Deleting a session could race a starting turn on the same work tree -> FIXED (cfc7b66; delete takes the same claim as a start)
+ 5. Rewind could run while another session in the project was running -> FIXED (cfc7b66; refused while any turn is active in the project, starts refused while rewinding, D71)
+ 6. An interrupt right after turn.started could be missed -> FIXED (cfc7b66; interrupt control installed before turn.started is published; interrupt_right_after_turn_started_is_honoured)
+ 7. The rewind note was cleared before the turn row existed, so a failed start lost it -> FIXED (cfc7b66; rewind_note_survives_failed_start)
+
+UI (in progress; TODO(Lead): update when merged)
+ 8. Event replay could show duplicates; fold events once by seq -> PENDING
+ 9. A failed turn start cleared the user's prompt; keep it -> PENDING
+10. SQLite was reached from the UI thread; move it off -> PENDING
+11. Markdown was parsed more than once per frame; parse once and cache -> PENDING
+
+Open (needs the user)
+12. Cursor Build mode launches with --force, which Cursor documents as "allow commands unless denied"; unverified, the CLI is not installed -> OPEN (D61)

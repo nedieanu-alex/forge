@@ -9,7 +9,7 @@ Status: ☐ not started · ◐ in progress · ☑ done
 | M0 | Bootstrap | 1 | ☑ |
 | M1 | Paths, storage, daemon | 2 | ☑ |
 | M2 | Engines | 2 | ☑ |
-| M3 | Agentic mode UI | 3 | ☐ |
+| M3 | Agentic mode UI | 3 | ◐ |
 | M4 | Hydra (heads, worktrees, merge) | 3 | ☐ |
 | M5 | IDE mode | 3 | ☐ |
 | M6 | Code index + benchmark harness | 2 | ☐ |
@@ -87,6 +87,17 @@ Dogfooding: from M4 on, use Forge to build Forge where it helps.
 - Sessions sidebar (current project only), transcript with grouped tool calls, plan cards, checkpoint + rewind, composer exactly as specified (status slot, chips, `+`, engine/pair chip, effort, agent, Build|Plan|Ask, context ring, Send/Stop), Ask mode (read-only, cheap model, cost footer).
 - Virtualized transcript; markdown rendering; code blocks with highlighting.
 **Accept:** visual match to the canvas reviewed by `ui-builder` + user screenshot sign-off; 10k-message transcript scrolls at 60 fps; Build/Plan/Ask enforced per engine (tests).
+
+**Evidence (built 2026-12-03 on Windows; plan `docs/plans/M3-agentic.md`, decisions D63–D74; ◐ until the user signs off the screens and the UI review fixes land; macOS never compiled):**
+- Slices on main: S1 contracts, store v2, mode policy (`6630c34`); S2 daemon turn service + git checkpoints (`b2e6dc8`); S4 transcript engine (`109b658`); S3 theme tokens, frameless merged title bar, 3-pane shell, `AgentPort` bridge (`e0fc33e`..`3fc9b7a`); S5 sessions, composer, popups, end-to-end wiring (`e3089de`); visual polish (`2e6a7e5`); review fixes for daemon, git and store (`798a70a`). UI review fixes: pending <!-- TODO(Lead): update when merged (event replay dedup by seq, prompt kept on failed start, no SQLite on the UI thread, markdown parsed once per frame). -->
+- Tests: forge-core/store/engines 118+ (S1); forge-git/daemon/store/app 149 pass after the review fixes; forge-ui/app 114 pass. Full list: `docs/evidence/M3/tests.txt`.
+- Interaction proof: `agentic_flow_with_fake_engine` runs open project → new session → Plan → Approve → Build → Rewind against a real in-process daemon with a fake engine.
+- ☐ **Visual match to the canvas:** screenshots `docs/screens/m3-agentic-sample.png` (sample session) and `docs/screens/m3-empty.png` (empty state), taken through the hidden `--screenshot` path (D74; no window shown). User sign-off pending: the user will try the `.exe`.
+- ☑ **10k messages at 60 fps:** `transcript_10k_lays_out_only_visible_blocks` (structural) and `transcript_10k_frame_budget` (release): p95 = 269.9 µs, p99 = 507.8 µs over 300 samples at 1440×900, against a 16.7 ms budget. This measures CPU layout and tessellation, not GPU raster. Command and numbers: `docs/evidence/M3/transcript-frames.txt`.
+- ☑ **Build/Plan/Ask enforced per engine:** `plan_and_ask_never_resolve_to_build`, `launch_modes_match_d61_per_engine` (all four engines), `no_engine_launch_uses_bypass_flags`, and the daemon passes the mode through: `plan_turn_launches_read_only`, `ask_turn_launches_read_only`, `build_turn_launches_build`. Live `live_ask_cannot_write_{claude,codex,opencode}` are written but not run (they spend quota).
+- Review: one independent pass, 12 findings (7 backend fixed with failing-first tests; 4 UI in progress; 1 open): `docs/evidence/M3/review.txt`.
+- Token and theme checks: `tokens_css_matches_theme`, `no_hardcoded_colours_outside_theme`.
+- Not proven / open: macOS never compiled or run (traffic lights, frameless chrome). The Windows 11 snap-layout flyout over maximise is out of scope (D66). Cursor Build mode uses `--force`, which Cursor documents as "allow commands unless denied"; unverified (CLI not installed) and needs the user's decision. The Heads' worktrees are created by the user's treeboss tool under `C:\Users\andu0\.treeboss\worktrees` (source copies only; build output stays in `G:\Forge\target`); flagged to the user.
 
 ### M4 — Hydra
 - Pairs + recipes, roles library, MCP `subagent_*` tools via `forge mcp-serve`, per-head worktrees, merge as uncommitted changes, Heads panel live windows (thinking + tools stream, Interrupt/Message/Diff/Open).

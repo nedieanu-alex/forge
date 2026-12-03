@@ -1,0 +1,14 @@
+M3 evidence: 10k-message transcript frame budget (measured by the Lead, 2026-12-03, Windows)
+
+Command:
+  cargo nextest run -p forge-ui --release transcript_10k_frame_budget --run-ignored only --no-capture
+
+Result (headless, 300 samples, 1440x900):
+  p95 = 269.9 us
+  p99 = 507.8 us
+  budget for 60 fps = 16.7 ms (p99 is about 3% of it)
+
+What this measures: egui::Context::run + tessellation on the CPU for a 10,000-block transcript
+(only visible blocks are laid out). It does NOT measure GPU rasterisation or presentation.
+
+Structural twin (debug build): transcript_10k_lays_out_only_visible_blocks.
