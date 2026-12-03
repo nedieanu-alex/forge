@@ -70,6 +70,13 @@ impl Editor {
         &mut self.document
     }
 
+    /// Number of cached matches for the open find query. The cache is keyed by the
+    /// document's monotonic change revision, query, and options.
+    pub fn find_match_count(&mut self) -> usize {
+        let document = &self.document;
+        self.find.cached_matches(document).len()
+    }
+
     /// Cursor char index.
     pub fn cursor(&self) -> usize {
         self.cursor

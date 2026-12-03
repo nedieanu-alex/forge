@@ -1,7 +1,7 @@
 //! Document storage, encoding detection, undo history and conflict-safe saving.
 
 use std::collections::hash_map::DefaultHasher;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::hash::Hasher;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -36,6 +36,9 @@ impl LineEnding {
 pub enum ReadOnlyReason {
     /// The bytes were not valid UTF-8. They are shown lossily and never written back.
     NotUtf8,
+    /// LF and CRLF are both present. The file is shown read-only so saving cannot
+    /// silently rewrite unrelated lines to one ending.
+    MixedLineEndings,
 }
 
 /// Document state as the shell presents it.
@@ -53,29 +56,25 @@ pub enum DocState {
     ReadOnly(ReadOnlyReason),
 }
 
-/// File identity at load or save time.
+/// File identity at load or save time. Only content participates in conflict
+/// detection; metadata-only touches are not edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stamp {
-    modified: Option<SystemTime>,
-    len: u64,
     hash: u64,
 }
 
 impl Stamp {
-    fn for_bytes(path: &Path, bytes: &[u8]) -> Self {
-        let modified = fs::metadata(path).and_then(|m| m.modified()).ok();
+    fn for_bytes(bytes: &[u8]) -> Self {
         let mut hasher = DefaultHasher::new();
         hasher.write(bytes);
         Self {
-            modified,
-            len: bytes.len() as u64,
             hash: hasher.finish(),
         }
     }
 
     fn read(path: &Path) -> Result<Option<Self>, std::io::Error> {
         match fs::read(path) {
-            Ok(bytes) => Ok(Some(Self::for_bytes(path, &bytes))),
+            Ok(bytes) => Ok(Some(Self::for_bytes(&bytes))),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err),
         }
@@ -153,6 +152,13 @@ pub enum SaveError {
         /// OS error.
         source: std::io::Error,
     },
+    /// The target's permissions reject writes. This is detected before a temporary
+    /// file is written so the failure is cheap and explicit.
+    #[error("save {}: target is read-only", path.display())]
+    ReadOnly {
+        /// Target path.
+        path: PathBuf,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +189,7 @@ pub struct Document {
     read_only: Option<ReadOnlyReason>,
     stamp: Option<Stamp>,
     revision: u64,
+    change_revision: u64,
     saved_revision: u64,
     undo: Vec<EditRecord>,
     redo: Vec<EditRecord>,
@@ -209,7 +216,7 @@ impl Document {
         if is_binary(&bytes) {
             return Err(OpenError::Binary { path });
         }
-        let stamp = Some(Stamp::for_bytes(&path, &bytes));
+        let stamp = Some(Stamp::for_bytes(&bytes));
         let (bom, bytes) = match bytes.strip_prefix(b"\xef\xbb\xbf") {
             Some(rest) => (true, rest.to_vec()),
             None => (false, bytes),
@@ -221,6 +228,8 @@ impl Document {
                 Some(ReadOnlyReason::NotUtf8),
             ),
         };
+        let read_only = read_only
+            .or(has_mixed_line_endings(&decoded).then_some(ReadOnlyReason::MixedLineEndings));
         let line_ending = detect_line_ending(&decoded);
         let normalized = normalize_newlines(&decoded);
         Ok(Self::parts(
@@ -235,12 +244,13 @@ impl Document {
 
     /// Make an in-memory document, used by tests and by a later new-file command.
     pub fn from_text(path: impl AsRef<Path>, text: &str) -> Self {
+        let read_only = has_mixed_line_endings(text).then_some(ReadOnlyReason::MixedLineEndings);
         Self::parts(
             path.as_ref().to_path_buf(),
             normalize_newlines(text),
             detect_line_ending(text),
             text.starts_with('\u{feff}'),
-            None,
+            read_only,
             None,
         )
     }
@@ -261,6 +271,7 @@ impl Document {
             read_only,
             stamp,
             revision: 0,
+            change_revision: 0,
             saved_revision: 0,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -298,13 +309,14 @@ impl Document {
         self.rope.len_bytes()
     }
 
-    /// A line without its line terminator.
+    /// A line without its LF line terminator. Lone carriage returns are content,
+    /// not terminators, and are preserved in the rope.
     pub fn line(&self, line: usize) -> String {
         if line >= self.rope.len_lines() {
             return String::new();
         }
         let mut text = self.rope.line(line).to_string();
-        while matches!(text.as_bytes().last(), Some(b'\n' | b'\r')) {
+        if text.ends_with('\n') {
             text.pop();
         }
         text
@@ -338,6 +350,12 @@ impl Document {
     /// Current document revision. Every edit, undo and redo changes it.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Monotonic mutation revision used by caches. Unlike the undo revision, this
+    /// never returns to an earlier value when undo/redo moves through history.
+    pub(crate) fn change_revision(&self) -> u64 {
+        self.change_revision
     }
 
     /// Whether the buffer differs from the saved or loaded revision.
@@ -400,6 +418,7 @@ impl Document {
             EditKind::Replace
         };
         self.revision += 1;
+        self.change_revision += 1;
         self.redo.clear();
         let now = Instant::now();
         if kind == EditKind::Insert
@@ -440,6 +459,7 @@ impl Document {
         let record = self.undo.pop()?;
         self.rope = record.before.clone();
         self.revision = record.before_revision;
+        self.change_revision += 1;
         let cursor = record.cursor_before;
         self.redo.push(record);
         Some(cursor)
@@ -450,13 +470,15 @@ impl Document {
         let record = self.redo.pop()?;
         self.rope = record.after.clone();
         self.revision = record.after_revision;
+        self.change_revision += 1;
         let cursor = record.cursor_after;
         self.undo.push(record);
         Some(cursor)
     }
 
-    /// Save with conflict protection. Writes are made to a sibling temporary file and
-    /// renamed over the target, with BOM and dominant line ending preserved.
+    /// Save with conflict protection. Writes are staged beside the real symlink
+    /// target, preserve permissions, and use an in-place write only when replacing
+    /// the directory entry would break hard links.
     pub fn save(&mut self, mode: SaveMode) -> Result<SaveOutcome, SaveError> {
         if self.read_only.is_some() {
             return Ok(SaveOutcome::ReadOnly);
@@ -471,24 +493,37 @@ impl Document {
         if mode == SaveMode::IfUnchangedOnDisk && disk != self.stamp {
             return Ok(SaveOutcome::Conflict);
         }
+        let target = real_save_target(&self.path);
+        let metadata = match fs::metadata(&target) {
+            Ok(metadata) => Some(metadata),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(source) => {
+                return Err(SaveError::Io {
+                    path: self.path.clone(),
+                    source,
+                });
+            }
+        };
+        if metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.permissions().readonly())
+        {
+            return Err(SaveError::ReadOnly {
+                path: self.path.clone(),
+            });
+        }
         let bytes = self.serialize();
-        let tmp = temp_save_path(&self.path);
-        let write_result = (|| -> std::io::Result<()> {
-            let mut file = File::create(&tmp)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp, &self.path)?;
-            Ok(())
-        })();
-        if let Err(source) = write_result {
-            let _ = fs::remove_file(&tmp);
+        let permissions = metadata.as_ref().map(fs::Metadata::permissions);
+        let hard_linked = metadata
+            .as_ref()
+            .is_some_and(|metadata| hard_link_count(&target, metadata) > 1);
+        if let Err(source) = write_preserving_links(&target, &bytes, permissions, hard_linked) {
             return Err(SaveError::Io {
                 path: self.path.clone(),
                 source,
             });
         }
-        self.stamp = Some(Stamp::for_bytes(&self.path, &bytes));
+        self.stamp = Some(Stamp::for_bytes(&bytes));
         self.saved_revision = self.revision;
         Ok(SaveOutcome::Saved)
     }
@@ -512,6 +547,7 @@ impl Document {
         self.read_only = fresh.read_only;
         self.stamp = fresh.stamp;
         self.revision += 1;
+        self.change_revision += 1;
         self.saved_revision = self.revision;
         self.undo.clear();
         self.redo.clear();
@@ -547,7 +583,90 @@ fn detect_line_ending(text: &str) -> LineEnding {
 }
 
 fn normalize_newlines(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
+    // CRLF is normalized because it is unambiguously a line terminator. A lone CR
+    // may be meaningful content (for example inside a string literal), so it is
+    // preserved byte-for-byte in the rope and on save.
+    text.replace("\r\n", "\n")
+}
+
+fn has_mixed_line_endings(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut crlf = 0usize;
+    let mut lf = 0usize;
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'\n' {
+            if index > 0 && bytes[index - 1] == b'\r' {
+                crlf += 1;
+            } else {
+                lf += 1;
+            }
+        }
+    }
+    crlf > 0 && lf > 0
+}
+
+fn real_save_target(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn write_preserving_links(
+    target: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+    hard_linked: bool,
+) -> std::io::Result<()> {
+    let tmp = temp_save_path(target);
+    let result = (|| -> std::io::Result<()> {
+        {
+            let mut file = File::create(&tmp)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        if let Some(permissions) = permissions {
+            fs::set_permissions(&tmp, permissions)?;
+        }
+        if hard_linked {
+            // Atomic replacement fundamentally cannot preserve hard links: every
+            // directory entry must keep the same inode. For that uncommon case,
+            // stage the bytes first and then rewrite the existing file in place.
+            let mut file = OpenOptions::new().write(true).truncate(true).open(target)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::remove_file(&tmp)?;
+        } else {
+            fs::rename(&tmp, target)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+#[cfg(unix)]
+fn hard_link_count(_path: &Path, metadata: &fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+
+    metadata.nlink()
+}
+
+#[cfg(windows)]
+fn hard_link_count(path: &Path, _metadata: &fs::Metadata) -> u64 {
+    let Ok(file) = File::open(path) else {
+        return 1;
+    };
+    winapi_util::file::information(&file)
+        .map(|info| info.number_of_links())
+        .unwrap_or(1)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn hard_link_count(_path: &Path, _metadata: &fs::Metadata) -> u64 {
+    // Stable std does not expose a link count on this platform. Keeping the atomic
+    // rename is the safer default where hard-link detection is unavailable.
+    1
 }
 
 fn temp_save_path(path: &Path) -> PathBuf {

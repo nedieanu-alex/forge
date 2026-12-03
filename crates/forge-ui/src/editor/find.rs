@@ -84,6 +84,13 @@ pub fn replace_all(
     Ok(count)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FindCacheKey {
+    revision: u64,
+    query: String,
+    options: FindOptions,
+}
+
 /// Editable find-bar state owned by one editor.
 #[derive(Debug, Default)]
 pub struct FindState {
@@ -99,4 +106,35 @@ pub struct FindState {
     pub options: FindOptions,
     /// Current match index, zero-based.
     pub current: usize,
+    cache_key: Option<FindCacheKey>,
+    matches: Vec<Range<usize>>,
+    recomputations: usize,
+}
+
+impl FindState {
+    /// Cached matches for the current query and document state. The whole document is
+    /// scanned only when its monotonic change revision, the query, or the options change.
+    pub(crate) fn cached_matches(&mut self, document: &Document) -> &[Range<usize>] {
+        let key = FindCacheKey {
+            revision: document.change_revision(),
+            query: self.query.clone(),
+            options: self.options,
+        };
+        if self.cache_key.as_ref() != Some(&key) {
+            self.matches = if self.query.is_empty() {
+                Vec::new()
+            } else {
+                find_matches(&document.text(), &self.query, self.options).unwrap_or_default()
+            };
+            self.cache_key = Some(key);
+            self.recomputations += 1;
+        }
+        &self.matches
+    }
+
+    /// Number of times the match set has been recomputed. Performance regression tests
+    /// use this to prove frames do not rescan unchanged documents.
+    pub fn recomputations(&self) -> usize {
+        self.recomputations
+    }
 }

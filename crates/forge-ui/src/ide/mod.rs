@@ -27,7 +27,7 @@ use terminal_view::TerminalView;
 
 use crate::agent::AgentPort;
 use crate::agent::state::AgentState;
-use crate::editor::{Editor, SaveMode, SaveOutcome, Tabs};
+use crate::editor::{Editor, ReadOnlyReason, SaveMode, SaveOutcome, Tabs};
 use crate::theme::Theme;
 
 /// The Code app's two layouts.
@@ -645,11 +645,35 @@ impl IdeLayout {
                 .layout(egui::Layout::top_down(egui::Align::LEFT)),
         );
         editor_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        self.show_read_only_bar(&mut editor_ui, theme);
         self.show_editor_error_bar(&mut editor_ui, theme);
         self.show_close_confirm_bar(&mut editor_ui, theme);
         self.show_save_conflict_bar(&mut editor_ui, theme);
         let output = self.tabs.show(&mut editor_ui, theme, project_root);
         self.handle_tabs_output(output);
+    }
+
+    fn show_read_only_bar(&self, ui: &mut Ui, theme: &Theme) {
+        let Some(reason) = self
+            .tabs
+            .active_editor_ref()
+            .and_then(|editor| editor.document().read_only())
+        else {
+            return;
+        };
+        let message = match reason {
+            ReadOnlyReason::NotUtf8 => "Not valid UTF-8 — read-only lossy view",
+            ReadOnlyReason::MixedLineEndings => {
+                "Mixed line endings — read-only so unrelated lines are not rewritten"
+            }
+        };
+        editor_bar(ui, theme, |ui| {
+            ui.label(
+                egui::RichText::new(message)
+                    .color(theme.colors.warn)
+                    .size(theme.text.small),
+            );
+        });
     }
 
     fn show_editor_error_bar(&mut self, ui: &mut Ui, theme: &Theme) {
