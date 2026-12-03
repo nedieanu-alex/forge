@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{ModelChoice, SessionPatch, SessionRow, StartTurn, TurnId};
+use crate::browser::{BrowserPush, TabId};
 use crate::engine::{Capabilities, EngineKind};
 use crate::hydra::{HeadCall, HeadReply, McpCap};
 use crate::index::IndexCall;
@@ -15,7 +16,7 @@ use crate::ipc_term::{TermBytes, TermId, TermReply, TermRequest};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -233,6 +234,16 @@ pub enum ServerMsg {
         sub: SubId,
         /// Terminal id.
         terminal: TermId,
+    },
+    /// An ephemeral browser push. Frames, console lines and network rows never enter the
+    /// durable hub; durable browser facts are ordinary hub events instead.
+    Browser {
+        /// Connection-local browser subscription.
+        sub: SubId,
+        /// Tab the push belongs to.
+        tab: TabId,
+        /// Ephemeral payload.
+        push: BrowserPush,
     },
     /// The daemon is closing this connection.
     Bye {

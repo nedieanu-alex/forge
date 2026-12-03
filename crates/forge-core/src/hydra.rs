@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{EffortLevel, ModelId, TurnRow};
+use crate::browser::BrowserAccess;
 use crate::engine::EngineKind;
 use crate::{NewEvent, SessionId, Topic, UnixMs};
 
@@ -985,23 +986,50 @@ pub fn derive_phase(
 
 /// Which tool groups one turn-scoped MCP capability may use. Every turn with an MCP
 /// attachment has the read-only index tool; pair-lead Build turns also have Hydra tools.
+/// Browser access is part of the scope so the MCP tool list, the service access check and
+/// every engine's allow-list always come from one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum McpScope {
-    /// Only the read-only code-index tool.
-    IndexOnly,
-    /// Both Hydra head tools and the read-only code-index tool.
-    HeadsAndIndex,
+pub struct McpScope {
+    heads: bool,
+    browser: BrowserAccess,
 }
 
 impl McpScope {
+    /// Only the read-only code-index tool.
+    pub const fn index_only() -> Self {
+        Self {
+            heads: false,
+            browser: BrowserAccess::None,
+        }
+    }
+
+    /// Both Hydra head tools and the read-only code-index tool.
+    pub const fn heads_and_index() -> Self {
+        Self {
+            heads: true,
+            browser: BrowserAccess::None,
+        }
+    }
+
+    /// Return this scope with browser access added or replaced.
+    pub const fn with_browser(mut self, browser: BrowserAccess) -> Self {
+        self.browser = browser;
+        self
+    }
+
     /// Whether the Hydra `subagent_*` group is allowed.
     pub fn allows_heads(self) -> bool {
-        matches!(self, McpScope::HeadsAndIndex)
+        self.heads
     }
 
     /// Whether the code-index group is allowed. Currently every scope has it.
     pub fn allows_index(self) -> bool {
         true
+    }
+
+    /// Browser access carried by this scope.
+    pub fn browser_access(self) -> BrowserAccess {
+        self.browser
     }
 
     /// Unprefixed tool names in this scope.
@@ -1021,6 +1049,7 @@ impl McpScope {
         if self.allows_index() {
             names.push("codegraph_explore");
         }
+        names.extend(self.browser.tool_names());
         names
     }
 
@@ -1034,9 +1063,32 @@ impl McpScope {
 
     /// The stable value passed to `forge mcp-serve --tool-groups`.
     pub fn as_tool_groups(self) -> &'static str {
-        match self {
-            McpScope::IndexOnly => "index",
-            McpScope::HeadsAndIndex => "heads,index",
+        match (self.heads, self.browser) {
+            (false, BrowserAccess::None) => "index",
+            (true, BrowserAccess::None) => "heads,index",
+            (false, BrowserAccess::ReadOnly) => "index,browser_readonly",
+            (true, BrowserAccess::ReadOnly) => "heads,index,browser_readonly",
+            (false, BrowserAccess::Full) => "index,browser_full",
+            (true, BrowserAccess::Full) => "heads,index,browser_full",
+        }
+    }
+
+    /// Parse the stable `--tool-groups` value.
+    pub fn from_tool_groups(raw: &str) -> Option<Self> {
+        match raw {
+            "index" => Some(Self::index_only()),
+            "heads,index" => Some(Self::heads_and_index()),
+            "index,browser_readonly" => {
+                Some(Self::index_only().with_browser(BrowserAccess::ReadOnly))
+            }
+            "heads,index,browser_readonly" => {
+                Some(Self::heads_and_index().with_browser(BrowserAccess::ReadOnly))
+            }
+            "index,browser_full" => Some(Self::index_only().with_browser(BrowserAccess::Full)),
+            "heads,index,browser_full" => {
+                Some(Self::heads_and_index().with_browser(BrowserAccess::Full))
+            }
+            _ => None,
         }
     }
 }

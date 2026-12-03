@@ -5,7 +5,7 @@ expression: msgs
 [
   {
     "t": "welcome",
-    "protocol": 7,
+    "protocol": 8,
     "daemon_pid": 42
   },
   {

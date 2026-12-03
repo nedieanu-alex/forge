@@ -200,6 +200,32 @@ impl BrowserAccess {
             ),
         }
     }
+
+    /// Unprefixed MCP tool names available at this access level. `browser_sign_in` is not
+    /// listed here because the only provider in this milestone is `NoSignIns`; a provider
+    /// with labels can add it without changing the access table.
+    pub fn tool_names(self) -> Vec<&'static str> {
+        let read_only = [
+            "browser_navigate",
+            "browser_back",
+            "browser_snapshot",
+            "browser_wait_for",
+            "browser_assert",
+            "browser_screenshot",
+            "browser_console",
+            "browser_network",
+            "browser_set_device",
+        ];
+        match self {
+            BrowserAccess::None => Vec::new(),
+            BrowserAccess::ReadOnly => read_only.to_vec(),
+            BrowserAccess::Full => {
+                let mut names = read_only.to_vec();
+                names.splice(3..3, ["browser_click", "browser_type", "browser_press_key"]);
+                names
+            }
+        }
+    }
 }
 
 /// A validated element reference. References are minted by one snapshot generation and are

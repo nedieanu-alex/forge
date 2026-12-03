@@ -70,6 +70,9 @@ pub struct BrowserServiceConfig {
     pub settle_quiet: Duration,
     /// How long an empty host stays alive.
     pub idle_timeout: Duration,
+    /// First tab id minus one. The daemon uses project-spaced bases so tab ids are unique
+    /// across per-project services; direct service tests keep the zero default.
+    pub tab_base: u64,
 }
 
 impl BrowserServiceConfig {
@@ -88,6 +91,7 @@ impl BrowserServiceConfig {
             pause_budget: PAUSED_BUDGET,
             settle_quiet: SETTLE_QUIET,
             idle_timeout: IDLE_TIMEOUT,
+            tab_base: 0,
         }
     }
 
@@ -120,6 +124,12 @@ impl BrowserServiceConfig {
         self.idle_timeout = timeout;
         self
     }
+
+    /// Set the tab id base. Production wiring uses this to keep ids globally unique.
+    pub fn with_tab_base(mut self, base: u64) -> Self {
+        self.tab_base = base;
+        self
+    }
 }
 
 struct ServiceState {
@@ -140,7 +150,11 @@ struct ServiceState {
 }
 
 impl ServiceState {
-    fn new(injected_cdp: Option<Arc<dyn CdpLink>>, injected_child: Option<ContainedChild>) -> Self {
+    fn new(
+        injected_cdp: Option<Arc<dyn CdpLink>>,
+        injected_child: Option<ContainedChild>,
+        tab_base: u64,
+    ) -> Self {
         ServiceState {
             host: None,
             injected_cdp,
@@ -149,7 +163,7 @@ impl ServiceState {
             restart_notice: None,
             restart_used: false,
             tabs: HashMap::new(),
-            next_tab: 1,
+            next_tab: tab_base.saturating_add(1),
             next_subscriber: 1,
             steps: StepLog::default(),
             pending_steer: HashMap::new(),
@@ -207,10 +221,15 @@ impl BrowserService {
         injected_cdp: Option<Arc<dyn CdpLink>>,
         injected_child: Option<ContainedChild>,
     ) -> Self {
+        let tab_base = config.tab_base;
         let inner = Arc::new(ServiceInner {
             config,
             signins,
-            state: Mutex::new(ServiceState::new(injected_cdp, injected_child)),
+            state: Mutex::new(ServiceState::new(
+                injected_cdp,
+                injected_child,
+                tab_base,
+            )),
             host_start_lock: tokio::sync::Mutex::new(()),
             tab_create_lock: tokio::sync::Mutex::new(()),
         });
@@ -266,6 +285,7 @@ impl BrowserService {
                 dest,
                 version,
                 c_confirmed,
+                session,
             } => {
                 if version != CFT_VERSION {
                     return Err(BrowserError::Refused(format!(
@@ -277,7 +297,13 @@ impl BrowserService {
                 })?;
                 let data = DataDir::from_flag(&data_dir)
                     .map_err(|err| BrowserError::Backend(format!("data folder: {err}")))?;
-                install_chrome(&data, dest, c_confirmed, InstalledBy::User).await
+                let installed_by = match session {
+                    Some(session) => InstalledBy::Agent {
+                        session: session.0.to_string(),
+                    },
+                    None => InstalledBy::User,
+                };
+                install_chrome(&data, dest, c_confirmed, installed_by).await
             }
             BrowserAdmin::SetEnabled { project, enabled } => {
                 self.inner.check_project(project)?;
