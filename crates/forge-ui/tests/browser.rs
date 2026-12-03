@@ -6,9 +6,118 @@ use forge_core::browser::{BrowserInput, Control, ControlCmd, DevicePreset, TabId
 use forge_core::ipc_browser::ViewportHint;
 use forge_ui::browser::install::{BrowserInstallState, phase_to_install_state};
 use forge_ui::browser::{
-    BrowserPane, BrowserPortEvent, MoveCoalescer, control_buttons, device_letterbox, map_to_page,
-    may_forward_input, steer_status, tab_segment_counts as count_segments,
+    BrowserPane, BrowserPortEvent, MoveCoalescer, RecordedBrowserCommand, control_buttons,
+    device_letterbox, map_to_page, may_forward_input, steer_status,
+    tab_segment_counts as count_segments,
 };
+
+#[derive(Default)]
+struct RecordingBrowserPort {
+    commands: std::sync::Arc<std::sync::Mutex<Vec<RecordedBrowserCommand>>>,
+    next: u64,
+}
+
+impl RecordingBrowserPort {
+    fn record(&mut self, command: RecordedBrowserCommand) {
+        self.commands
+            .lock()
+            .unwrap_or_else(|err| panic!("recording lock: {err}"))
+            .push(command);
+    }
+
+    fn id(&mut self) -> forge_ui::browser::BrowserCommandId {
+        self.next += 1;
+        forge_ui::browser::BrowserCommandId(self.next)
+    }
+}
+
+impl forge_ui::browser::BrowserPort for RecordingBrowserPort {
+    fn view(&mut self, project: forge_core::ProjectId) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::View { project });
+        self.id()
+    }
+
+    fn control(&mut self, tab: TabId, cmd: ControlCmd) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::Control { tab, cmd });
+        self.id()
+    }
+
+    fn input(&mut self, tab: TabId, input: BrowserInput) {
+        self.record(RecordedBrowserCommand::Input { tab, input });
+    }
+
+    fn steer(
+        &mut self,
+        session: forge_core::SessionId,
+        text: String,
+    ) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::Steer { session, text });
+        self.id()
+    }
+
+    fn open_user_tab(
+        &mut self,
+        project: forge_core::ProjectId,
+        url: Option<forge_core::browser::HttpUrl>,
+    ) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::OpenUserTab { project, url });
+        self.id()
+    }
+
+    fn close_tab(&mut self, tab: TabId) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::CloseTab { tab });
+        self.id()
+    }
+
+    fn navigate(
+        &mut self,
+        tab: TabId,
+        url: forge_core::browser::HttpUrl,
+    ) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::Navigate { tab, url });
+        self.id()
+    }
+
+    fn set_device(
+        &mut self,
+        tab: TabId,
+        preset: DevicePreset,
+    ) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::SetDevice { tab, preset });
+        self.id()
+    }
+
+    fn install_plan(&mut self, dest: std::path::PathBuf) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::InstallPlan { dest });
+        self.id()
+    }
+
+    fn install(
+        &mut self,
+        dest: std::path::PathBuf,
+        version: String,
+        c_confirmed: bool,
+    ) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::Install {
+            dest,
+            version,
+            c_confirmed,
+        });
+        self.id()
+    }
+
+    fn subscribe(&mut self, tab: TabId, hint: ViewportHint) {
+        self.record(RecordedBrowserCommand::Subscribe { tab, hint });
+    }
+
+    fn unsubscribe(&mut self, tab: TabId) {
+        self.record(RecordedBrowserCommand::Unsubscribe { tab });
+    }
+
+    fn drain_events(&mut self, _budget: std::time::Duration) -> Vec<BrowserPortEvent> {
+        Vec::new()
+    }
+}
 
 fn image() -> ColorImage {
     ColorImage::filled([8, 8], Color32::TRANSPARENT)
@@ -265,5 +374,80 @@ fn sample_browser_renders_canvas_copy_headlessly() {
             texts.iter().any(|text| text == expected),
             "missing {expected}"
         );
+    }
+}
+
+#[test]
+fn page_input_reaches_the_port_after_takeover() {
+    use egui::{Context, Event, Pos2, RawInput, Rect, vec2};
+    use forge_ui::Shell;
+
+    let ctx = Context::default();
+    let mut shell = Shell::new_sample(&ctx);
+    shell.open_sample_browser();
+    let tab = TabId(1);
+    if let Some(pane) = shell.browser_pane_mut() {
+        pane.view.tabs[0].control = Control::User;
+        pane.selected = Some(tab);
+    }
+    let commands = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    shell.set_browser_port(Box::new(RecordingBrowserPort {
+        commands: commands.clone(),
+        next: 0,
+    }));
+
+    let pos = pos2(500.0, 450.0);
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let key = |pressed| Event::Key {
+        key: egui::Key::A,
+        physical_key: Some(egui::Key::A),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let frames = [
+        vec![Event::PointerMoved(pos)],
+        Vec::new(),
+        vec![button(true)],
+        vec![button(false)],
+        vec![key(true)],
+        vec![key(false)],
+    ];
+    for (index, events) in frames.into_iter().enumerate() {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+            time: Some(0.05 + index as f64 * 0.05),
+            events,
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(input, |ui| {
+            shell.show(ui);
+        });
+        full.textures_delta.clear();
+    }
+
+    let recorded = commands
+        .lock()
+        .unwrap_or_else(|err| panic!("recording lock: {err}"));
+    for expected in ["move", "mouse down", "mouse up", "key down"] {
+        let found = recorded.iter().any(|command| match command {
+            RecordedBrowserCommand::Input {
+                tab: recorded_tab,
+                input,
+            } if *recorded_tab == tab => matches!(
+                (expected, input),
+                ("move", BrowserInput::Move { .. })
+                    | ("mouse down", BrowserInput::Down { .. })
+                    | ("mouse up", BrowserInput::Up { .. })
+                    | ("key down", BrowserInput::Key { down: true, .. })
+            ),
+            _ => false,
+        });
+        assert!(found, "missing {expected}, got {:?}", *recorded);
     }
 }

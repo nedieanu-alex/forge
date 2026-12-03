@@ -252,19 +252,18 @@ pub fn show_page(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
         height: spec.height,
     };
     let events = ui.input(|input| input.events.clone());
-    let latest_move = events.iter().rev().find_map(|event| match event {
-        egui::Event::PointerMoved(pos) => Some(*pos),
-        _ => None,
-    });
+    let latest_move = ui.input(|input| input.pointer.hover_pos());
+    let mut move_input = None;
     if let Some(pos) = latest_move
         && let Some((x, y)) = map_to_page(frame_rect, page_viewport, pos)
         && response.hovered()
     {
-        pane.coalescer.push(x, y, now_ms);
+        move_input = pane.coalescer.push(x, y, now_ms);
     }
-    if response.hovered()
-        && let Some(input) = pane.coalescer.tick(now_ms)
-    {
+    if move_input.is_none() && response.hovered() {
+        move_input = pane.coalescer.tick(now_ms);
+    }
+    if let Some(input) = move_input {
         out.actions
             .push(BrowserAction::Input { tab: tab.id, input });
     }
