@@ -69,6 +69,14 @@ enum LinkCommand {
     SaveLastProject {
         root: PathBuf,
     },
+    LoadProjectLayout {
+        id: PortCommandId,
+        root: PathBuf,
+    },
+    SaveProjectLayout {
+        root: PathBuf,
+        json: String,
+    },
 }
 
 impl LinkCommand {
@@ -87,6 +95,8 @@ impl LinkCommand {
             LinkCommand::LoadTranscript { .. } => PortOperation::LoadTranscript,
             LinkCommand::LoadLastProject { .. } => PortOperation::LoadLastProject,
             LinkCommand::SaveLastProject { .. } => PortOperation::LoadLastProject,
+            LinkCommand::LoadProjectLayout { .. } => PortOperation::LoadProjectLayout,
+            LinkCommand::SaveProjectLayout { .. } => PortOperation::SaveProjectLayout,
         }
     }
 
@@ -103,8 +113,11 @@ impl LinkCommand {
             | LinkCommand::DeleteSession { id, .. }
             | LinkCommand::LoadTranscript { id, .. }
             | LinkCommand::LoadLastProject { id }
+            | LinkCommand::LoadProjectLayout { id, .. }
             | LinkCommand::Engines { id } => id,
-            LinkCommand::SaveLastProject { .. } => PortCommandId(0),
+            LinkCommand::SaveLastProject { .. } | LinkCommand::SaveProjectLayout { .. } => {
+                PortCommandId(0)
+            }
         }
     }
 }
@@ -195,6 +208,31 @@ fn read_transcript(data: &DataDir, session: SessionId) -> Result<Vec<Event>, Str
     Ok(events)
 }
 
+fn layout_key(root: &std::path::Path) -> String {
+    format!("ui.project_layout.{}", root.to_string_lossy())
+}
+
+fn read_project_layout(data: &DataDir, root: &std::path::Path) -> Option<String> {
+    use forge_store::Store as _;
+    let store = forge_store::SqliteStore::open(&data.db_path())
+        .map_err(|err| tracing::warn!("cannot open the store for ui layout kv: {err}"))
+        .ok()?;
+    store
+        .kv_get(&layout_key(root))
+        .ok()
+        .flatten()
+        .filter(|value| !value.is_empty())
+}
+
+fn write_project_layout(data: &DataDir, root: &std::path::Path, json: &str) {
+    use forge_store::Store as _;
+    if let Ok(store) = forge_store::SqliteStore::open(&data.db_path())
+        && let Err(err) = store.kv_set(&layout_key(root), json)
+    {
+        tracing::warn!("cannot save the project layout: {err}");
+    }
+}
+
 /// Store-kv commands the worker answers locally. These never reach the daemon, and they
 /// run on the link thread so SQLite never blocks or races the UI thread.
 fn kv_command(data: &DataDir, command: &LinkCommand) -> Option<(PortCommandId, PortOutcome)> {
@@ -207,6 +245,17 @@ fn kv_command(data: &DataDir, command: &LinkCommand) -> Option<(PortCommandId, P
         )),
         LinkCommand::SaveLastProject { root } => {
             write_last_project(data, root);
+            None
+        }
+        LinkCommand::LoadProjectLayout { id, root } => Some((
+            *id,
+            PortOutcome::ProjectLayoutLoaded {
+                root: root.clone(),
+                json: read_project_layout(data, root),
+            },
+        )),
+        LinkCommand::SaveProjectLayout { root, json } => {
+            write_project_layout(data, root, json);
             None
         }
         _ => None,
@@ -356,6 +405,14 @@ impl AgentPort for AgentLink {
         let _ = self.tx.send(LinkCommand::SaveLastProject { root });
     }
 
+    fn load_project_layout(&mut self, root: PathBuf) -> PortCommandId {
+        self.issue(|id| LinkCommand::LoadProjectLayout { id, root })
+    }
+
+    fn save_project_layout(&mut self, root: PathBuf, json: String) {
+        let _ = self.tx.send(LinkCommand::SaveProjectLayout { root, json });
+    }
+
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent> {
         let deadline = Instant::now() + budget;
         let mut out = Vec::new();
@@ -443,8 +500,9 @@ async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, que
                         continue;
                     }
                     if let Some((id, port_outcome)) = kv_command(&data, &command) {
-                        outcome(&queue, id, PortOperation::LoadLastProject, Ok(port_outcome));
-                    } else if !matches!(command, LinkCommand::SaveLastProject { .. }) {
+                        let operation = command.operation();
+                        outcome(&queue, id, operation, Ok(port_outcome));
+                    } else if !matches!(command, LinkCommand::SaveLastProject { .. } | LinkCommand::SaveProjectLayout { .. }) {
                         spawn_command(Arc::clone(&commands), command, Arc::clone(&queue));
                     }
                 }
@@ -527,8 +585,10 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
                 .map_err(|e| e.to_string()),
             LinkCommand::LoadTranscript { .. }
             | LinkCommand::LoadLastProject { .. }
-            | LinkCommand::SaveLastProject { .. } => {
-                unreachable!("store-read commands are answered by the worker")
+            | LinkCommand::SaveLastProject { .. }
+            | LinkCommand::LoadProjectLayout { .. }
+            | LinkCommand::SaveProjectLayout { .. } => {
+                unreachable!("store-backed commands are answered by the worker")
             }
         };
         outcome(&queue, id, operation, result);

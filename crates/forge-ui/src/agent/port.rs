@@ -34,6 +34,10 @@ pub enum PortOperation {
     LoadTranscript,
     /// Read the last opened project root from the store kv (on the link thread).
     LoadLastProject,
+    /// Read one project's layout from the store kv.
+    LoadProjectLayout,
+    /// Write one project's layout to the store kv.
+    SaveProjectLayout,
 }
 
 /// A successful command outcome.
@@ -74,6 +78,11 @@ pub enum PortOutcome {
     /// The last opened project root, if the store kv holds one.
     LastProjectLoaded {
         root: Option<PathBuf>,
+    },
+    /// One project's serialized layout, if the store kv holds one.
+    ProjectLayoutLoaded {
+        root: PathBuf,
+        json: Option<String>,
     },
     SessionDeleted {
         session: SessionId,
@@ -118,6 +127,10 @@ pub trait AgentPort: Send {
     fn load_last_project(&mut self) -> PortCommandId;
     /// Persist the opened project root. Fire-and-forget: no outcome comes back.
     fn save_last_project(&mut self, root: PathBuf);
+    /// Read one project's serialized layout. The reply is `ProjectLayoutLoaded`.
+    fn load_project_layout(&mut self, root: PathBuf) -> PortCommandId;
+    /// Persist one project's serialized layout. Fire-and-forget.
+    fn save_project_layout(&mut self, root: PathBuf, json: String);
 
     /// Drain at most one small frame's worth of results and streamed events.
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent>;
@@ -146,6 +159,7 @@ pub struct FakePort {
     branch: Option<String>,
     sessions: Vec<SessionRow>,
     engines: Vec<EngineInfo>,
+    layouts: std::collections::HashMap<PathBuf, String>,
 }
 
 impl Default for FakePort {
@@ -165,6 +179,7 @@ impl FakePort {
             branch: None,
             sessions: Vec::new(),
             engines: Vec::new(),
+            layouts: std::collections::HashMap::new(),
         }
     }
 
@@ -276,6 +291,18 @@ impl AgentPort for FakePort {
     }
 
     fn save_last_project(&mut self, _root: PathBuf) {}
+
+    fn load_project_layout(&mut self, root: PathBuf) -> PortCommandId {
+        let json = self.layouts.get(&root).cloned();
+        self.issue(
+            PortOperation::LoadProjectLayout,
+            PortOutcome::ProjectLayoutLoaded { root, json },
+        )
+    }
+
+    fn save_project_layout(&mut self, root: PathBuf, json: String) {
+        self.layouts.insert(root, json);
+    }
 
     fn interrupt_turn(&mut self, turn: TurnId) -> PortCommandId {
         self.issue(

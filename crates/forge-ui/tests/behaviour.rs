@@ -3,6 +3,8 @@
 
 use egui::epaint::Shape;
 use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+use forge_ui::agent::FakePort;
+use forge_ui::ide::LayoutMode;
 use forge_ui::{AppKind, Shell, ShellOutput, copy};
 
 struct Harness {
@@ -90,6 +92,36 @@ impl Harness {
     fn has_text(&self, needle: &str) -> bool {
         self.texts.iter().any(|t| t == needle)
     }
+}
+
+#[test]
+fn ide_switch_persists_per_project() {
+    let ctx = Context::default();
+    let mut shell = Shell::new(&ctx);
+    shell.set_port(Box::new(FakePort::new()));
+    let root_a = std::path::PathBuf::from("project-a");
+    let root_b = std::path::PathBuf::from("project-b");
+    let frame = |shell: &mut Shell| {
+        let mut full = ctx.run_ui(RawInput::default(), |ui| {
+            shell.show(ui);
+        });
+        full.textures_delta.clear();
+    };
+
+    shell.open_project(root_a.clone());
+    frame(&mut shell);
+    frame(&mut shell);
+    shell.set_layout_mode(LayoutMode::Ide);
+
+    shell.open_project(root_b.clone());
+    frame(&mut shell);
+    frame(&mut shell);
+    assert_eq!(shell.layout_mode(), LayoutMode::Agentic);
+
+    shell.open_project(root_a);
+    frame(&mut shell);
+    frame(&mut shell);
+    assert_eq!(shell.layout_mode(), LayoutMode::Ide);
 }
 
 #[test]
@@ -232,6 +264,27 @@ fn narrow_window_collapses_heads_and_keeps_the_workspace_wide_enough() {
     let mut wide = Harness::new(1.0);
     let out = wide.frame(vec![]);
     assert!(out.right.is_some(), "wide windows keep the Heads pane");
+}
+
+#[test]
+fn narrow_window_collapses_ide_right_panel() {
+    let mut narrow = Harness::new_sized(1.0, vec2(960.0, 630.0));
+    narrow.shell.set_layout_mode(LayoutMode::Ide);
+    narrow.frame(vec![]);
+    assert!(!narrow.has_text("Agent"), "the IDE Agent tab collapses");
+    assert!(!narrow.has_text("Heads"), "the IDE Heads tab collapses");
+
+    let mut wide = Harness::new(1.0);
+    wide.shell.set_layout_mode(LayoutMode::Ide);
+    wide.frame(vec![]);
+    assert!(
+        wide.has_text("Agent"),
+        "wide IDE windows keep the Agent tab"
+    );
+    assert!(
+        wide.has_text("Heads"),
+        "wide IDE windows keep the Heads tab"
+    );
 }
 
 #[test]
