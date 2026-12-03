@@ -313,7 +313,8 @@ expression: msgs
       "loading": false,
       "can_back": true,
       "control": "agent",
-      "device": "desktop"
+      "device": "desktop",
+      "steer_read_at": null
     }
   },
   {

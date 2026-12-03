@@ -768,6 +768,8 @@ pub enum BrowserPush {
         control: Control,
         /// Device preset.
         device: DevicePreset,
+        /// When the tab session's newest steer text was read, if it was read.
+        steer_read_at: Option<UnixMs>,
     },
     /// Newest JPEG screencast frame.
     Frame {

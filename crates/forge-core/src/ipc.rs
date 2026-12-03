@@ -744,6 +744,7 @@ mod tests {
                     can_back: true,
                     control: crate::browser::Control::Agent,
                     device: crate::browser::DevicePreset::Desktop,
+                    steer_read_at: None,
                 },
             },
             ServerMsg::Bye {

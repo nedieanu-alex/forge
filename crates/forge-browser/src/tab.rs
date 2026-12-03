@@ -60,6 +60,7 @@ pub(crate) struct TabState {
     pub(crate) viewport: ViewportHint,
     pub(crate) screencast_active: bool,
     pub(crate) steer: VecDeque<String>,
+    pub(crate) steer_read_at: Option<forge_core::UnixMs>,
     pub(crate) user_drove: bool,
     pub(crate) recording: Option<Recorder>,
 }
@@ -88,6 +89,7 @@ impl TabState {
             },
             screencast_active: false,
             steer: VecDeque::new(),
+            steer_read_at: None,
             user_drove: false,
             recording: None,
         }
@@ -158,6 +160,7 @@ impl TabState {
             can_back: self.can_back,
             control: self.control,
             device: self.device,
+            steer_read_at: self.steer_read_at,
         }
     }
 }

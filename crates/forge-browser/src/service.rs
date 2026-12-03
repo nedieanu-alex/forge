@@ -431,8 +431,12 @@ impl BrowserService {
             .values()
             .find(|tab| matches!(tab.owner, TabOwner::Agent { session: owner } if owner == session))
             .cloned();
-        if let Some(tab) = tab {
-            lock(&tab.state).steer.push_back(text.clone());
+        let steer_tab = if let Some(tab) = tab {
+            {
+                let mut tab_state = lock(&tab.state);
+                tab_state.steer.push_back(text.clone());
+                tab_state.steer_read_at = None;
+            }
             state.steps.record(
                 session,
                 tab.id,
@@ -440,6 +444,7 @@ impl BrowserService {
                 "Steer the agent",
                 StepOutcome::User,
             );
+            Some(tab)
         } else {
             state.pending_steer.entry(session).or_default().push(text);
             state.steps.record(
@@ -449,6 +454,11 @@ impl BrowserService {
                 "Steer the agent",
                 StepOutcome::User,
             );
+            None
+        };
+        drop(state);
+        if let Some(tab) = steer_tab {
+            ServiceInner::broadcast(&tab, BrowserPush::Steer { read_at: None });
         }
     }
 
@@ -1163,7 +1173,26 @@ impl ServiceInner {
     fn finish_reply(&self, tab: &Arc<TabHandle>, reply: BrowserReply) -> BrowserReply {
         match reply {
             BrowserReply::Text { mut text, note } => {
-                let steer = lock(&tab.state).steer.pop_front();
+                let (steer, steer_read_at) = {
+                    let mut state = lock(&tab.state);
+                    let steer = state.steer.pop_front();
+                    let read_at = if steer.is_some() && state.steer.is_empty() {
+                        let read_at = now_ms();
+                        state.steer_read_at = Some(read_at);
+                        Some(read_at)
+                    } else {
+                        None
+                    };
+                    (steer, read_at)
+                };
+                if let Some(read_at) = steer_read_at {
+                    ServiceInner::broadcast(
+                        tab,
+                        BrowserPush::Steer {
+                            read_at: Some(read_at),
+                        },
+                    );
+                }
                 let restart = lock(&self.state).restart_notice.take();
                 let user_drove = {
                     let mut state = lock(&tab.state);
