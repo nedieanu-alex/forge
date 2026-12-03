@@ -331,7 +331,7 @@ pub fn show_page(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
             egui::Event::Text(text) if response.has_focus() => {
                 out.actions.push(BrowserAction::Input {
                     tab: tab.id,
-                    input: BrowserInput::Text(text),
+                    input: BrowserInput::Text { text },
                 });
             }
             egui::Event::Key {
