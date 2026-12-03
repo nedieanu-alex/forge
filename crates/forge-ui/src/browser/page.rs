@@ -242,10 +242,20 @@ pub fn show_page(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
         width: spec.width,
         height: spec.height,
     };
-    if let Some(pos) = ui.input(|input| input.pointer.interact_pos())
+    let latest_move = ui.input(|input| {
+        input.events.iter().rev().find_map(|event| match event {
+            egui::Event::PointerMoved(pos) => Some(*pos),
+            _ => None,
+        })
+    });
+    if let Some(pos) = latest_move
         && let Some((x, y)) = map_to_page(frame_rect, page_viewport, pos)
         && response.hovered()
-        && let Some(input) = pane.coalescer.push(x, y, now_ms)
+    {
+        pane.coalescer.push(x, y, now_ms);
+    }
+    if response.hovered()
+        && let Some(input) = pane.coalescer.tick(now_ms)
     {
         out.actions
             .push(BrowserAction::Input { tab: tab.id, input });

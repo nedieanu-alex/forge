@@ -168,7 +168,8 @@ pub fn show_toolbar(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mu
     }
 
     let editable = pane.segment == BrowserTabSegment::User || tab.control == Control::User;
-    let address_width = (ui.available_width() - theme.sizes.right_panel).max(theme.sizes.sidebar);
+    let address_width = (ui.available_width() - theme.sizes.right_panel - theme.sizes.sidebar)
+        .max(theme.sizes.explorer);
     let address_rect = egui::Rect::from_min_size(
         ui.cursor().min,
         vec2(address_width, theme.sizes.browser_address),

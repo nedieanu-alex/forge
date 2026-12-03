@@ -509,6 +509,14 @@ impl MoveCoalescer {
         self.last_emit_ms = Some(now_ms);
         Some(forge_core::browser::BrowserInput::Move { x, y })
     }
+
+    /// Flush a pending move when its 16 ms window has elapsed, even if no new move arrived.
+    pub fn tick(&mut self, now_ms: u64) -> Option<forge_core::browser::BrowserInput> {
+        let due = self
+            .last_emit_ms
+            .is_none_or(|last| now_ms.saturating_sub(last) >= 16);
+        if due { self.flush(now_ms) } else { None }
+    }
 }
 
 /// Local UI state of the main-area browser view. The daemon/browser service stays the truth;
