@@ -1,0 +1,9 @@
+---
+source: crates/forge-ui/tests/transcript.rs
+expression: md_shape(&doc)
+---
+heading1: Title
+paragraph: [Text with strong=false emphasis=false code=false link=None] [emphasisstrong=false emphasis=true code=false link=None] [, strong=false emphasis=false code=false link=None] [strongstrong=true emphasis=false code=false link=None] [ and strong=false emphasis=false code=false link=None] [inlinestrong=false emphasis=false code=true link=None] [ code.strong=false emphasis=false code=false link=None]
+list: start=None items=2
+code: lang=Some("rust") lines=1 plain=false
+table: columns=2 rows=1

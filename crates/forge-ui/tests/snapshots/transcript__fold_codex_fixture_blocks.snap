@@ -1,0 +1,9 @@
+---
+source: crates/forge-ui/tests/transcript.rs
+expression: "fold_fixture_snapshot(EngineKind::Codex, \"codex/read-tool.ndjson\")"
+---
+user: prompt 1
+tools: Ran 1 command · 1 command · 0.0 s
+  tool command_execution [command] error=false
+assistant: The first word is **hello**.
+checkpoint: n=1 tracked=true

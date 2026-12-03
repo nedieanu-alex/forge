@@ -1,0 +1,6 @@
+---
+source: crates/forge-ui/tests/transcript.rs
+expression: md_shape(&doc)
+---
+quote: blocks=1
+paragraph: [See strong=false emphasis=false code=false link=None] [Forgestrong=false emphasis=false code=false link=Some("https://example.com")] [ and strong=false emphasis=false code=false link=None] [filestrong=false emphasis=false code=false link=Some("file:///tmp/x")] [.strong=false emphasis=false code=false link=None]

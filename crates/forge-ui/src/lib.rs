@@ -9,6 +9,7 @@ pub mod sample;
 pub mod shell;
 pub mod theme;
 pub mod title_bar;
+pub mod transcript;
 
 pub use shell::{AppKind, Shell, ShellOutput};
 pub use theme::{Colors, Radii, Sizes, Spacing, SyntaxColors, TextSizes, Theme};
