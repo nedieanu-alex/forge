@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use egui::{RichText, Ui, vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
 use forge_core::ProjectId;
 use forge_core::ipc_repo::{
     BranchList, DiffSide, FileDiff, Hunk, HunkRef, RepoError, RepoOutcome, RepoRequest, RepoStatus,
@@ -11,6 +11,7 @@ use forge_core::ipc_repo::{
 };
 
 use crate::agent::{AgentPort, PortCommandId, PortEvent, PortOperation, PortOutcome};
+use crate::ide::paint;
 use crate::ide::scm::branch_popup::{BranchAction, BranchPopupState, show_branch_popup};
 use crate::ide::scm::diff_view::{DiffAction, show_diff};
 use crate::ide::scm::{group_entries, is_staged};
@@ -300,7 +301,16 @@ impl ScmPanel {
         if let Some(port) = port.as_deref_mut() {
             self.poll(port);
         }
+        egui::Frame::new()
+            .fill(Color32::TRANSPARENT)
+            .inner_margin(egui::Margin::symmetric(
+                theme.space.s8 as i8,
+                theme.space.s8 as i8,
+            ))
+            .show(ui, |ui| self.show_inner(ui, theme, port));
+    }
 
+    fn show_inner(&mut self, ui: &mut Ui, theme: &Theme, mut port: Option<&mut dyn AgentPort>) {
         ui.spacing_mut().item_spacing = vec2(theme.space.s8, theme.space.s6);
         ui.horizontal(|ui| {
             ui.label(
@@ -309,7 +319,7 @@ impl ScmPanel {
                     .color(theme.colors.text),
             );
             if let Some(branch) = self.branch_label()
-                && ui.button(format!("⑂ {branch}")).clicked()
+                && branch_button(ui, theme, &branch).clicked()
             {
                 self.branch_popup.open = !self.branch_popup.open;
             }
@@ -335,9 +345,24 @@ impl ScmPanel {
                 .desired_rows(3),
         );
         let can_commit = self.commit_enabled();
-        let commit_clicked = ui
-            .add_enabled(can_commit, egui::Button::new("Commit"))
-            .clicked();
+        let commit_button = egui::Button::new(
+            RichText::new("Commit")
+                .font(font_medium(theme.text.small))
+                .color(if can_commit {
+                    theme.colors.text
+                } else {
+                    theme.colors.text_disabled
+                }),
+        )
+        .fill(if can_commit {
+            theme.colors.surface_2
+        } else {
+            theme.colors.surface
+        })
+        .stroke(Stroke::new(1.0, theme.colors.border_strong))
+        .corner_radius(CornerRadius::same(theme.radii.r7))
+        .min_size(vec2(0.0, theme.sizes.small_btn));
+        let commit_clicked = ui.add_enabled(can_commit, commit_button).clicked();
         if commit_clicked && let Some(port) = port.as_deref_mut() {
             self.commit(port);
         }
@@ -628,7 +653,11 @@ impl ScmPanel {
                 .color(theme.colors.text_muted),
         );
         for entry in entries {
-            show_file_row(ui, theme, entry, side, actions);
+            let selected = self
+                .selected
+                .as_ref()
+                .is_some_and(|(path, selected_side)| *selected_side == side && path == &entry.path);
+            show_file_row(ui, theme, entry, side, selected, actions);
         }
         ui.add_space(theme.space.s4);
     }
@@ -712,11 +741,103 @@ fn state_mark(entry: &StatusEntry, staged_side: bool) -> (&'static str, StatusSt
     (letter, state)
 }
 
+fn row_button(ui: &mut Ui, theme: &Theme, rect: Rect, id: &str) -> egui::Response {
+    let response = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(theme.radii.r6),
+            theme.colors.hover_strong,
+        );
+    }
+    response
+}
+
+fn row_text_button(ui: &mut Ui, theme: &Theme, rect: Rect, id: &str, text: &str) -> egui::Response {
+    let response = row_button(ui, theme, rect, id);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        font_medium(theme.text.small),
+        if response.hovered() {
+            theme.colors.text
+        } else {
+            theme.colors.text_muted
+        },
+    );
+    response
+}
+
+fn row_discard_button(ui: &mut Ui, theme: &Theme, rect: Rect, id: &str) -> egui::Response {
+    let response = row_button(ui, theme, rect, id);
+    paint::circular_arrow(
+        ui,
+        Rect::from_center_size(
+            rect.center(),
+            vec2(theme.sizes.icon_small, theme.sizes.icon_small),
+        ),
+        if response.hovered() {
+            theme.colors.text
+        } else {
+            theme.colors.text_muted
+        },
+        false,
+    );
+    response
+}
+
+fn branch_button(ui: &mut Ui, theme: &Theme, branch: &str) -> egui::Response {
+    let font = font_medium(theme.text.small);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(branch.to_owned(), font.clone(), theme.colors.text_2);
+    let width =
+        theme.space.s8 + theme.sizes.icon_small + theme.space.s4 + galley.size().x + theme.space.s8;
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, theme.sizes.small_btn), Sense::click());
+    let fill = if response.hovered() {
+        theme.colors.hover
+    } else {
+        theme.colors.surface
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(theme.radii.r6),
+        fill,
+        Stroke::new(1.0, theme.colors.border),
+        StrokeKind::Inside,
+    );
+    paint::branch(
+        ui,
+        Rect::from_center_size(
+            Pos2::new(
+                rect.left() + theme.space.s8 + theme.sizes.icon_small / 2.0,
+                rect.center().y,
+            ),
+            vec2(theme.sizes.icon_small, theme.sizes.icon_small),
+        ),
+        theme.colors.text_muted,
+    );
+    ui.painter().text(
+        Pos2::new(
+            rect.left() + theme.space.s8 + theme.sizes.icon_small + theme.space.s4,
+            rect.center().y,
+        ),
+        egui::Align2::LEFT_CENTER,
+        branch,
+        font,
+        theme.colors.text_2,
+    );
+    response
+}
+
 fn show_file_row(
     ui: &mut Ui,
     theme: &Theme,
     entry: &StatusEntry,
     side: DiffSide,
+    selected: bool,
     actions: &mut Vec<RowAction>,
 ) {
     let staged_side = side == DiffSide::Staged;
@@ -727,34 +848,81 @@ fn show_file_row(
         StatusState::Deleted | StatusState::Conflicted => theme.colors.error,
         StatusState::Unmodified => theme.colors.text_muted,
     };
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = vec2(theme.space.s4, 0.0);
-        ui.label(RichText::new(letter).color(color).size(theme.text.small));
-        let selected = ui.selectable_label(
-            false,
-            RichText::new(&entry.path)
-                .color(theme.colors.text_2)
-                .size(theme.text.small),
+    let row_height = (theme.text.small * theme.text.line + theme.space.s6).round();
+    let width = ui.available_width().max(1.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, row_height), Sense::click());
+    if selected {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(theme.radii.r6),
+            theme.colors.selected,
         );
-        if selected.clicked() {
-            actions.push(RowAction::Select {
-                path: entry.path.clone(),
-                side,
-            });
-        }
-        if staged_side {
-            if ui.small_button("−").on_hover_text("Unstage file").clicked() {
-                actions.push(RowAction::UnstageFile(entry.path.clone()));
-            }
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme.radii.r6), theme.colors.hover);
+    }
+
+    let button_size = theme.sizes.sidebar_action;
+    let button_count: usize = if staged_side { 1 } else { 2 };
+    let actions_width = button_count as f32 * button_size
+        + (button_count.saturating_sub(1)) as f32 * theme.space.s2
+        + theme.space.s4;
+    let text_right = rect.right() - actions_width - theme.space.s4;
+    let row_clip = Rect::from_min_max(rect.min, Pos2::new(text_right, rect.bottom()));
+    let x = rect.left() + theme.space.s8;
+    ui.painter().text(
+        Pos2::new(x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        letter,
+        font_medium(theme.text.small),
+        color,
+    );
+    ui.painter().with_clip_rect(row_clip).text(
+        Pos2::new(x + theme.space.s14, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        &entry.path,
+        crate::theme::font_regular(theme.text.small),
+        if selected {
+            theme.colors.text_strong
         } else {
-            if ui.small_button("+").on_hover_text("Stage file").clicked() {
-                actions.push(RowAction::StageFile(entry.path.clone()));
-            }
-            if ui.small_button("↶").on_hover_text("Discard file").clicked() {
-                actions.push(RowAction::DiscardFile(entry.path.clone()));
-            }
+            theme.colors.text_2
+        },
+    );
+
+    let mut button_x = rect.right() - theme.space.s4 - button_size;
+    if staged_side {
+        let unstage = Rect::from_min_size(
+            Pos2::new(button_x, rect.center().y - button_size / 2.0),
+            vec2(button_size, button_size),
+        );
+        if row_text_button(ui, theme, unstage, &format!("unstage-{}", entry.path), "−").clicked()
+        {
+            actions.push(RowAction::UnstageFile(entry.path.clone()));
         }
-    });
+    } else {
+        let discard = Rect::from_min_size(
+            Pos2::new(button_x, rect.center().y - button_size / 2.0),
+            vec2(button_size, button_size),
+        );
+        if row_discard_button(ui, theme, discard, &format!("discard-{}", entry.path)).clicked() {
+            actions.push(RowAction::DiscardFile(entry.path.clone()));
+        }
+        button_x -= button_size + theme.space.s2;
+        let stage = Rect::from_min_size(
+            Pos2::new(button_x, rect.center().y - button_size / 2.0),
+            vec2(button_size, button_size),
+        );
+        if row_text_button(ui, theme, stage, &format!("stage-{}", entry.path), "+").clicked() {
+            actions.push(RowAction::StageFile(entry.path.clone()));
+        }
+    }
+
+    if response.clicked() {
+        actions.push(RowAction::Select {
+            path: entry.path.clone(),
+            side,
+        });
+    }
 }
 
 fn repo_error_message(request: &RepoRequest, error: &RepoError) -> String {

@@ -90,6 +90,9 @@
   --size-status-bar: 24px;          /* Sizes.status_bar */
   --size-button: 28px;              /* Sizes.button */
   --size-icon-button: 30px;         /* Sizes.icon_button */
+  --size-icon-small: 12px;          /* NEW Sizes.icon_small: painted sidebar glyph */
+  --size-sidebar-action: 18px;      /* NEW Sizes.sidebar_action: row action hit target */
+  --size-tree-expander: 7px;        /* NEW Sizes.tree_expander: Explorer expansion triangle */
   --size-sidebar: 250px;            /* NEW Sizes.sidebar: sessions panel */
   --size-right-panel: 430px;        /* NEW Sizes.right_panel: Heads panel */
   --size-composer-max-width: 700px; /* NEW Sizes.composer_max_width */

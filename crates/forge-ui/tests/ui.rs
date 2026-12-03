@@ -147,6 +147,9 @@ fn tokens_css_matches_theme() {
     number!("size-status-bar", theme.sizes.status_bar, "px");
     number!("size-button", theme.sizes.button, "px");
     number!("size-icon-button", theme.sizes.icon_button, "px");
+    number!("size-icon-small", theme.sizes.icon_small, "px");
+    number!("size-sidebar-action", theme.sizes.sidebar_action, "px");
+    number!("size-tree-expander", theme.sizes.tree_expander, "px");
     number!("size-sidebar", theme.sizes.sidebar, "px");
     number!("size-right-panel", theme.sizes.right_panel, "px");
     number!(
@@ -194,7 +197,7 @@ fn tokens_css_matches_theme() {
     let css = css_tokens();
     assert_eq!(
         css.len(),
-        92,
+        95,
         "token count changed; update the Rust comparison"
     );
     assert_eq!(css, expected);
@@ -606,6 +609,59 @@ fn ui_copy_has_no_glyphs_missing_from_inter() {
 }
 
 #[test]
+fn ide_editor_icon_glyphs_are_covered_or_shaped() {
+    // Scan the IDE/editor/composer sources so a newly introduced icon glyph cannot silently
+    // become tofu. Icons outside Inter and JetBrains Mono must be painted as egui shapes.
+    fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).expect("source directory") {
+            let path = entry.expect("source entry").path();
+            if path.is_dir() {
+                source_files(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    for dir in ["ide", "editor", "composer"] {
+        source_files(&root.join(dir), &mut files);
+    }
+    let mut glyphs = std::collections::BTreeSet::new();
+    for file in files {
+        for glyph in fs::read_to_string(file).expect("source file").chars() {
+            if !glyph.is_ascii() {
+                glyphs.insert(glyph);
+            }
+        }
+    }
+
+    let h = Harness::new();
+    h.ctx.fonts_mut(|fonts| {
+        let mut missing = Vec::new();
+        for glyph in glyphs {
+            let text = glyph.to_string();
+            let covered = [
+                font_regular(12.0),
+                font_semibold(12.0),
+                egui::FontId::monospace(12.0),
+            ]
+            .iter()
+            .any(|font| fonts.has_glyphs(font, &text));
+            if !covered {
+                missing.push(format!("U+{:04X}", glyph as u32));
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "uncovered glyphs: {}",
+            missing.join(", ")
+        );
+    });
+}
+
+#[test]
 fn agent_count_label_uses_singular_for_one() {
     use forge_ui::title_bar::agent_count_label;
     assert_eq!(agent_count_label(1), "1 agent running");
@@ -960,6 +1016,19 @@ fn send_becomes_stop_while_running() {
     assert!(send_button_is_stop(&ui_state));
     ui_state.running_turn = None;
     assert!(!send_button_is_stop(&ui_state));
+}
+
+#[test]
+fn composer_footer_collapses_before_ide_width_overlap() {
+    use forge_ui::composer::composer_footer_layout;
+
+    let narrow = composer_footer_layout(380.0);
+    assert!(narrow.compact);
+    assert!(!narrow.show_agent);
+
+    let wide = composer_footer_layout(620.0);
+    assert!(!wide.compact);
+    assert!(wide.show_agent);
 }
 
 #[test]

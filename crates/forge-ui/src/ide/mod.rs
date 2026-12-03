@@ -4,6 +4,7 @@ pub mod activity;
 pub mod bottom;
 pub mod dev;
 pub mod explorer;
+pub mod paint;
 pub mod right;
 pub mod scm;
 pub mod terminal_view;

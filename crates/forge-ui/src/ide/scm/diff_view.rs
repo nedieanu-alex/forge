@@ -1,8 +1,9 @@
 //! Per-file unified diff display with hunk-level actions.
 
-use egui::{RichText, Ui, vec2};
+use egui::{Rect, RichText, Sense, Ui, vec2};
 use forge_core::ipc_repo::{DiffSide, FileDiff, HunkRef};
 
+use crate::ide::paint;
 use crate::theme::{Theme, font_medium};
 
 /// A hunk mutation requested by one diff button.
@@ -22,6 +23,34 @@ fn hunk_ref(diff: &FileDiff, hash: &str) -> HunkRef {
         side: diff.side,
         hash: hash.to_owned(),
     }
+}
+
+fn discard_button(ui: &mut Ui, theme: &Theme) -> bool {
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(theme.sizes.sidebar_action, theme.sizes.sidebar_action),
+        Sense::click(),
+    );
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(theme.radii.r6),
+            theme.colors.hover_strong,
+        );
+    }
+    paint::circular_arrow(
+        ui,
+        Rect::from_center_size(
+            rect.center(),
+            vec2(theme.sizes.icon_small, theme.sizes.icon_small),
+        ),
+        if response.hovered() {
+            theme.colors.text
+        } else {
+            theme.colors.text_muted
+        },
+        false,
+    );
+    response.clicked()
 }
 
 /// Render one file diff. The caller owns the mutation confirmation flow and IPC.
@@ -50,24 +79,41 @@ pub fn show_diff(ui: &mut Ui, theme: &Theme, diff: &FileDiff) -> Vec<DiffAction>
     }
     for hunk in &diff.hunks {
         ui.add_space(theme.space.s6);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(&hunk.header)
-                    .family(egui::FontFamily::Monospace)
-                    .color(theme.colors.text_muted)
-                    .size(theme.text.meta),
-            );
-            if diff.side == DiffSide::Unstaged {
-                if ui.small_button("Stage hunk").clicked() {
-                    actions.push(DiffAction::Stage(hunk_ref(diff, &hunk.hash)));
-                }
-                if ui.small_button("Discard").clicked() {
-                    actions.push(DiffAction::Discard(hunk_ref(diff, &hunk.hash)));
-                }
-            } else if ui.small_button("Unstage hunk").clicked() {
-                actions.push(DiffAction::Unstage(hunk_ref(diff, &hunk.hash)));
-            }
-        });
+        egui::Frame::new()
+            .fill(theme.colors.surface)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border))
+            .corner_radius(theme.radii.r6)
+            .inner_margin(egui::Margin::symmetric(6, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&hunk.header)
+                            .family(egui::FontFamily::Monospace)
+                            .color(theme.colors.text_muted)
+                            .size(theme.text.meta),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if diff.side == DiffSide::Unstaged {
+                            if discard_button(ui, theme) {
+                                actions.push(DiffAction::Discard(hunk_ref(diff, &hunk.hash)));
+                            }
+                            if ui
+                                .small_button("Stage")
+                                .on_hover_text("Stage hunk")
+                                .clicked()
+                            {
+                                actions.push(DiffAction::Stage(hunk_ref(diff, &hunk.hash)));
+                            }
+                        } else if ui
+                            .small_button("Unstage")
+                            .on_hover_text("Unstage hunk")
+                            .clicked()
+                        {
+                            actions.push(DiffAction::Unstage(hunk_ref(diff, &hunk.hash)));
+                        }
+                    });
+                });
+            });
         egui::Frame::new()
             .fill(theme.colors.bg)
             .stroke(egui::Stroke::new(1.0, theme.colors.border))

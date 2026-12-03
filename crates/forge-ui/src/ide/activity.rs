@@ -139,17 +139,7 @@ fn paint_item_icon(ui: &Ui, item: ActivityItem, rect: Rect, color: Color32) {
                 polyline(ui, r, &[(0.2, 0.1), (0.2, 0.85)], color);
             }
         }
-        ActivityItem::SourceControl => {
-            for (x, y) in [(0.25, 0.18), (0.25, 0.82), (0.75, 0.28)] {
-                ui.painter().circle_stroke(
-                    point(r, x, y),
-                    r.width() * 0.13,
-                    Stroke::new(1.2, color),
-                );
-            }
-            polyline(ui, r, &[(0.25, 0.31), (0.25, 0.69)], color);
-            polyline(ui, r, &[(0.34, 0.73), (0.65, 0.36)], color);
-        }
+        ActivityItem::SourceControl => crate::ide::paint::branch(ui, r, color),
         ActivityItem::Specs | ActivityItem::Docs => {
             stroke_rect(
                 ui,
