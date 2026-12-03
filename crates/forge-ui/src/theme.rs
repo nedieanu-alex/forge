@@ -228,6 +228,76 @@ pub fn font_semibold(size: f32) -> FontId {
 }
 
 impl Theme {
+    /// Resolve a terminal cell colour. Indexed and true-colour escape sequences are dynamic
+    /// terminal data, so their numeric conversion belongs with the theme's colour constructors.
+    pub fn terminal_color(
+        &self,
+        color: Option<forge_term::TermColor>,
+        foreground: bool,
+        dim: bool,
+    ) -> Color32 {
+        let color = match color.unwrap_or(if foreground {
+            forge_term::TermColor::DefaultForeground
+        } else {
+            forge_term::TermColor::DefaultBackground
+        }) {
+            forge_term::TermColor::DefaultForeground => self.colors.text_2,
+            forge_term::TermColor::DefaultBackground => self.colors.bg,
+            forge_term::TermColor::Ansi(index) => self.terminal_ansi(index),
+            forge_term::TermColor::Indexed(index) => self.terminal_indexed(index),
+            forge_term::TermColor::Rgb([r, g, b]) => Color32::from_rgb(r, g, b),
+        };
+        if dim {
+            Color32::from_rgb(
+                (f32::from(color.r()) * 0.65) as u8,
+                (f32::from(color.g()) * 0.65) as u8,
+                (f32::from(color.b()) * 0.65) as u8,
+            )
+        } else {
+            color
+        }
+    }
+
+    /// One fixed ANSI palette entry.
+    pub fn terminal_ansi(&self, index: u8) -> Color32 {
+        let ansi = self.ansi;
+        match index {
+            0 => ansi.black,
+            1 => ansi.red,
+            2 => ansi.green,
+            3 => ansi.yellow,
+            4 => ansi.blue,
+            5 => ansi.magenta,
+            6 => ansi.cyan,
+            7 => ansi.white,
+            8 => ansi.bright_black,
+            9 => ansi.bright_red,
+            10 => ansi.bright_green,
+            11 => ansi.bright_yellow,
+            12 => ansi.bright_blue,
+            13 => ansi.bright_magenta,
+            14 => ansi.bright_cyan,
+            _ => ansi.bright_white,
+        }
+    }
+
+    /// The xterm 256-colour cube and greyscale ramp. Entries below sixteen use the theme palette.
+    pub fn terminal_indexed(&self, index: u8) -> Color32 {
+        if index < 16 {
+            return self.terminal_ansi(index);
+        }
+        if index >= 232 {
+            let level = 8u8.saturating_add((index - 232).saturating_mul(10));
+            return Color32::from_rgb(level, level, level);
+        }
+        let index = index - 16;
+        let levels = [0, 95, 135, 175, 215, 255];
+        let r = levels[(index / 36) as usize % 6];
+        let g = levels[((index / 6) % 6) as usize];
+        let b = levels[(index % 6) as usize];
+        Color32::from_rgb(r, g, b)
+    }
+
     /// The default theme, Forge Dark.
     pub fn forge_dark() -> Self {
         Self {

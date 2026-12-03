@@ -2,6 +2,8 @@
 
 use egui::{Align2, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
 
+use crate::agent::AgentPort;
+use crate::ide::terminal_view::TerminalView;
 use crate::theme::{Theme, font_medium, font_regular};
 
 /// Bottom-panel tabs in canvas order.
@@ -94,15 +96,49 @@ fn terminal_sample(ui: &mut Ui, theme: &Theme) {
     });
 }
 
+fn empty_line(ui: &mut Ui, theme: &Theme, text: &str) {
+    ui.add_space(theme.space.s18);
+    ui.label(
+        RichText::new(text)
+            .font(font_regular(theme.text.small))
+            .color(theme.colors.text_muted),
+    );
+}
+
+fn output_lines(ui: &mut Ui, theme: &Theme, terminal: &TerminalView) {
+    let lines = terminal.dev_output_lines();
+    if lines.is_empty() {
+        empty_line(
+            ui,
+            theme,
+            "No output yet · start the dev server or run a command",
+        );
+        return;
+    }
+    ui.add_space(theme.space.s8);
+    let mono = egui::FontId::monospace(theme.text.terminal);
+    for line in lines.iter().rev().take(200).rev() {
+        ui.label(
+            RichText::new(line)
+                .font(mono.clone())
+                .color(theme.colors.text_2),
+        );
+    }
+}
+
 /// Draw the bottom panel contents into `rect`. Returns the selected tab after this frame.
+#[allow(clippy::too_many_arguments)]
 pub fn show_bottom_panel(
     ui: &mut Ui,
     theme: &Theme,
     rect: Rect,
     active_tab: &mut BottomTab,
+    terminal: &mut TerminalView,
     project_name: Option<&str>,
     sample_mode: bool,
+    port: Option<&mut dyn AgentPort>,
 ) {
+    let mut port = port;
     let c = theme.colors;
     ui.painter().rect_filled(rect, CornerRadius::ZERO, c.panel);
     ui.painter()
@@ -130,12 +166,22 @@ pub fn show_bottom_panel(
     }
     tabs_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.add_space(theme.space.s12);
-        let shell = project_name.unwrap_or("project");
-        ui.label(
-            RichText::new(format!("bash · {shell} +"))
-                .font(font_regular(theme.text.meta))
-                .color(c.text_muted),
-        );
+        if sample_mode {
+            let shell = project_name.unwrap_or("project");
+            ui.label(
+                RichText::new(format!("bash · {shell} +"))
+                    .font(font_regular(theme.text.meta))
+                    .color(c.text_muted),
+            );
+        } else if let Some(port) = port.as_deref_mut() {
+            terminal.show_tab_strip(ui, theme, project_name, port);
+        } else {
+            ui.label(
+                RichText::new("shell · project")
+                    .font(font_regular(theme.text.meta))
+                    .color(c.text_muted),
+            );
+        }
     });
     ui.painter().hline(
         rect.x_range(),
@@ -149,43 +195,28 @@ pub fn show_bottom_panel(
             .max_rect(body)
             .layout(egui::Layout::top_down(egui::Align::LEFT)),
     );
+    if *active_tab == BottomTab::Terminal && !sample_mode {
+        if let Some(port) = port {
+            terminal.show(&mut body_ui, theme, body, port);
+        } else {
+            empty_line(&mut body_ui, theme, "Terminal needs a daemon connection");
+        }
+        return;
+    }
     body_ui.add_space(theme.space.s4);
     body_ui.horizontal(|ui| {
         ui.add_space(theme.space.s12);
         ui.vertical(|ui| match *active_tab {
-            BottomTab::Terminal if sample_mode => terminal_sample(ui, theme),
-            BottomTab::Terminal => {
-                ui.add_space(theme.space.s18);
-                ui.label(
-                    RichText::new("Terminal arrives with the PTY slice.")
-                        .font(font_regular(theme.text.small))
-                        .color(c.text_muted),
-                );
-            }
-            BottomTab::Problems => {
-                ui.add_space(theme.space.s18);
-                ui.label(
-                    RichText::new("No language server yet")
-                        .font(font_regular(theme.text.small))
-                        .color(c.text_muted),
-                );
-            }
+            BottomTab::Terminal => terminal_sample(ui, theme),
+            BottomTab::Problems => empty_line(
+                ui,
+                theme,
+                "No problems · language-server diagnostics are not wired yet",
+            ),
             BottomTab::Tests => {
-                ui.add_space(theme.space.s18);
-                ui.label(
-                    RichText::new("No test run yet · Run tests")
-                        .font(font_regular(theme.text.small))
-                        .color(c.text_muted),
-                );
+                empty_line(ui, theme, "No test run yet · test running is not wired yet")
             }
-            BottomTab::Output => {
-                ui.add_space(theme.space.s18);
-                ui.label(
-                    RichText::new("Dev server")
-                        .font(font_regular(theme.text.small))
-                        .color(c.text_muted),
-                );
-            }
+            BottomTab::Output => output_lines(ui, theme, terminal),
         });
     });
 }

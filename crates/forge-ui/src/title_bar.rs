@@ -10,6 +10,7 @@ use egui::{
 use crate::copy;
 use crate::icons::{self, Icon};
 use crate::ide::LayoutMode;
+use crate::ide::dev::DevButtonState;
 use crate::project_menu;
 use crate::shell::AppKind;
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
@@ -41,6 +42,7 @@ pub struct TitleBarInput<'a> {
     pub bottom_visible: &'a mut bool,
     pub right_visible: &'a mut bool,
     pub mode: &'a mut LayoutMode,
+    pub dev_state: DevButtonState,
 }
 
 /// Where the title bar's interactive parts ended up this frame.
@@ -64,12 +66,16 @@ pub struct TitleBarOutput {
     pub browser: Rect,
     /// Left, bottom and right layout buttons.
     pub layout_rects: [Rect; 3],
+    /// Run/Stop dev server button in IDE mode.
+    pub dev_button: Rect,
+    /// Whether Run/Stop dev was clicked this frame.
+    pub dev_clicked: bool,
     /// Settings button.
     pub settings: Rect,
     /// Minimise, maximise and close in that order.
     pub window_buttons: [Rect; 3],
     /// Rects of enabled controls. Hit-test code treats every other part of the bar as drag space.
-    pub control_rects: [Rect; 13],
+    pub control_rects: [Rect; 14],
 }
 
 fn app_icon(kind: AppKind) -> Icon {
@@ -453,9 +459,11 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
         agents_chip: Rect::NOTHING,
         browser: Rect::NOTHING,
         layout_rects: [Rect::NOTHING; 3],
+        dev_button: Rect::NOTHING,
+        dev_clicked: false,
         settings: Rect::NOTHING,
         window_buttons: [Rect::NOTHING; 3],
-        control_rects: [Rect::NOTHING; 13],
+        control_rects: [Rect::NOTHING; 14],
     };
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
     Panel::top("forge_title_bar")
@@ -583,6 +591,58 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                     }
                 }
             }
+            if *input.mode == LayoutMode::Ide && *input.app == AppKind::Code {
+                let label = input.dev_state.label();
+                let font = font_regular(theme.text.meta);
+                let galley = text(ui, label, font.clone(), c.text_2);
+                let width = galley.size().x + theme.space.s18;
+                right -= width;
+                let rect = Rect::from_min_size(
+                    pos2(right, center_y - theme.sizes.small_btn / 2.0),
+                    vec2(width, theme.sizes.small_btn),
+                );
+                out.dev_button = rect;
+                let response = ui.interact(
+                    rect,
+                    ui.scope_id().with("dev-server-button"),
+                    Sense::click(),
+                );
+                let fill = if response.hovered() {
+                    c.hover_strong
+                } else {
+                    c.surface
+                };
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(theme.radii.r6),
+                    fill,
+                    Stroke::new(1.0, c.border_strong),
+                    StrokeKind::Inside,
+                );
+                let colour = match input.dev_state {
+                    DevButtonState::Running => c.error,
+                    DevButtonState::Starting => c.warn,
+                    DevButtonState::Exited | DevButtonState::Failed => c.warn,
+                    DevButtonState::Idle => c.ok,
+                };
+                ui.painter().circle_filled(
+                    pos2(rect.left() + theme.space.s8, rect.center().y),
+                    3.0,
+                    colour,
+                );
+                galley_at(
+                    ui,
+                    rect,
+                    rect.left() + theme.space.s12 + 2.0,
+                    galley,
+                    c.text_2,
+                );
+                if response.clicked() {
+                    out.dev_clicked = true;
+                }
+                right -= theme.space.s8;
+            }
+
             right -= button.x + theme.space.s4;
             out.browser = Rect::from_min_size(pos2(right, center_y - button.y / 2.0), button);
             enabled_icon_button(
@@ -681,6 +741,7 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                 out.mode_rects[0],
                 out.mode_rects[1],
                 out.search,
+                out.dev_button,
                 out.browser,
                 out.layout_rects[0],
                 out.layout_rects[1],

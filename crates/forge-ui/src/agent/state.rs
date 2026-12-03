@@ -233,6 +233,7 @@ impl AgentState {
                 result,
             } => self.apply_command(*id, *operation, result),
             PortEvent::Daemon(event) => self.apply_daemon(event),
+            PortEvent::TerminalData { .. } | PortEvent::TerminalDropped { .. } => {}
         }
     }
 

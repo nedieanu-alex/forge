@@ -9,8 +9,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use forge_core::agent::{SessionPatch, StartTurn, TurnId};
+use forge_core::ipc_term::{TermId, TermSize, TermSpec};
 use forge_core::{Event, ProjectId, SessionId, Topic};
-use forge_daemon::client::Client;
+use forge_daemon::client::{Client, TermStream};
 use forge_paths::DataDir;
 use forge_ui::agent::{
     AgentPort, DRAIN_MAX_EVENTS, PortCommandId, PortConnection, PortEvent, PortOperation,
@@ -77,6 +78,37 @@ enum LinkCommand {
         root: PathBuf,
         json: String,
     },
+    // Terminal operations (M5 S5); keep this group additive because another worker adds head calls below.
+    TermOpen {
+        id: PortCommandId,
+        spec: TermSpec,
+    },
+    TermClose {
+        id: PortCommandId,
+        terminal: TermId,
+    },
+    TermList {
+        id: PortCommandId,
+        project: ProjectId,
+    },
+    TermInput {
+        id: PortCommandId,
+        terminal: TermId,
+        data: Vec<u8>,
+    },
+    TermResize {
+        id: PortCommandId,
+        terminal: TermId,
+        size: TermSize,
+    },
+    TermSubscribe {
+        id: PortCommandId,
+        terminal: TermId,
+    },
+    TermSnapshot {
+        id: PortCommandId,
+        terminal: TermId,
+    },
 }
 
 impl LinkCommand {
@@ -97,6 +129,13 @@ impl LinkCommand {
             LinkCommand::SaveLastProject { .. } => PortOperation::LoadLastProject,
             LinkCommand::LoadProjectLayout { .. } => PortOperation::LoadProjectLayout,
             LinkCommand::SaveProjectLayout { .. } => PortOperation::SaveProjectLayout,
+            LinkCommand::TermOpen { .. } => PortOperation::TermOpen,
+            LinkCommand::TermClose { .. } => PortOperation::TermClose,
+            LinkCommand::TermList { .. } => PortOperation::TermList,
+            LinkCommand::TermInput { .. } => PortOperation::TermInput,
+            LinkCommand::TermResize { .. } => PortOperation::TermResize,
+            LinkCommand::TermSubscribe { .. } => PortOperation::TermSubscribe,
+            LinkCommand::TermSnapshot { .. } => PortOperation::TermSnapshot,
         }
     }
 
@@ -114,6 +153,13 @@ impl LinkCommand {
             | LinkCommand::LoadTranscript { id, .. }
             | LinkCommand::LoadLastProject { id }
             | LinkCommand::LoadProjectLayout { id, .. }
+            | LinkCommand::TermOpen { id, .. }
+            | LinkCommand::TermClose { id, .. }
+            | LinkCommand::TermList { id, .. }
+            | LinkCommand::TermInput { id, .. }
+            | LinkCommand::TermResize { id, .. }
+            | LinkCommand::TermSubscribe { id, .. }
+            | LinkCommand::TermSnapshot { id, .. }
             | LinkCommand::Engines { id } => id,
             LinkCommand::SaveLastProject { .. } | LinkCommand::SaveProjectLayout { .. } => {
                 PortCommandId(0)
@@ -413,6 +459,34 @@ impl AgentPort for AgentLink {
         let _ = self.tx.send(LinkCommand::SaveProjectLayout { root, json });
     }
 
+    fn term_open(&mut self, spec: TermSpec) -> PortCommandId {
+        self.issue(|id| LinkCommand::TermOpen { id, spec })
+    }
+
+    fn term_close(&mut self, terminal: TermId) -> PortCommandId {
+        self.issue(|id| LinkCommand::TermClose { id, terminal })
+    }
+
+    fn term_list(&mut self, project: ProjectId) -> PortCommandId {
+        self.issue(|id| LinkCommand::TermList { id, project })
+    }
+
+    fn term_input(&mut self, terminal: TermId, data: Vec<u8>) -> PortCommandId {
+        self.issue(|id| LinkCommand::TermInput { id, terminal, data })
+    }
+
+    fn term_resize(&mut self, terminal: TermId, size: TermSize) -> PortCommandId {
+        self.issue(|id| LinkCommand::TermResize { id, terminal, size })
+    }
+
+    fn term_subscribe(&mut self, terminal: TermId) -> PortCommandId {
+        self.issue(|id| LinkCommand::TermSubscribe { id, terminal })
+    }
+
+    fn term_snapshot(&mut self, terminal: TermId) -> PortCommandId {
+        self.issue(|id| LinkCommand::TermSnapshot { id, terminal })
+    }
+
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent> {
         let deadline = Instant::now() + budget;
         let mut out = Vec::new();
@@ -499,6 +573,10 @@ async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, que
                         outcome(&queue, *id, PortOperation::LoadTranscript, result);
                         continue;
                     }
+                    if let LinkCommand::TermSubscribe { id, terminal } = command {
+                        spawn_term_subscribe(data.clone(), id, terminal, Arc::clone(&queue));
+                        continue;
+                    }
                     if let Some((id, port_outcome)) = kv_command(&data, &command) {
                         let operation = command.operation();
                         outcome(&queue, id, operation, Ok(port_outcome));
@@ -523,6 +601,69 @@ async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, que
             }
         }
     }
+}
+
+/// One terminal subscription owns one daemon connection, so streamed output never shares a
+/// request/response channel with ordinary commands.
+fn spawn_term_subscribe(data: DataDir, id: PortCommandId, terminal: TermId, queue: EventQueue) {
+    tokio::spawn(async move {
+        let attached = async {
+            let client = Client::connect(&data, "forge-ui-terminal")
+                .await
+                .map_err(|err| err.to_string())?;
+            let (_sub, next_seq, data) = client
+                .term_subscribe(terminal)
+                .await
+                .map_err(|err| err.to_string())?;
+            Ok::<_, String>((client, next_seq, data))
+        };
+        let (mut client, next_seq, data) = match attached.await {
+            Ok(attached) => attached,
+            Err(err) => {
+                outcome(&queue, id, PortOperation::TermSubscribe, Err(err));
+                return;
+            }
+        };
+        outcome(
+            &queue,
+            id,
+            PortOperation::TermSubscribe,
+            Ok(PortOutcome::TerminalSubscribed {
+                terminal,
+                next_seq,
+                data,
+            }),
+        );
+        loop {
+            match client.next_term_event().await {
+                Ok((
+                    _,
+                    TermStream::Data {
+                        terminal,
+                        seq,
+                        data,
+                    },
+                )) => {
+                    push(
+                        &queue,
+                        PortEvent::TerminalData {
+                            terminal,
+                            seq,
+                            data,
+                        },
+                    );
+                }
+                Ok((_, TermStream::Dropped { terminal })) => {
+                    push(&queue, PortEvent::TerminalDropped { terminal });
+                    break;
+                }
+                Err(_) => {
+                    push(&queue, PortEvent::TerminalDropped { terminal });
+                    break;
+                }
+            }
+        }
+    });
 }
 
 fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
@@ -583,11 +724,46 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
                 .await
                 .map(|()| PortOutcome::SessionDeleted { session })
                 .map_err(|e| e.to_string()),
+            LinkCommand::TermOpen { spec, .. } => client
+                .term_open(spec)
+                .await
+                .map(|terminal| PortOutcome::TerminalOpened { terminal })
+                .map_err(|e| e.to_string()),
+            LinkCommand::TermClose { terminal, .. } => client
+                .term_close(terminal)
+                .await
+                .map(|()| PortOutcome::TerminalClosed { terminal })
+                .map_err(|e| e.to_string()),
+            LinkCommand::TermList { project, .. } => client
+                .term_list(project)
+                .await
+                .map(|terminals| PortOutcome::TerminalsListed { project, terminals })
+                .map_err(|e| e.to_string()),
+            LinkCommand::TermInput { terminal, data, .. } => client
+                .term_input(terminal, data)
+                .await
+                .map(|()| PortOutcome::TerminalWritten { terminal })
+                .map_err(|e| e.to_string()),
+            LinkCommand::TermResize { terminal, size, .. } => client
+                .term_resize(terminal, size)
+                .await
+                .map(|()| PortOutcome::TerminalResized { terminal })
+                .map_err(|e| e.to_string()),
+            LinkCommand::TermSnapshot { terminal, .. } => client
+                .term_snapshot(terminal)
+                .await
+                .map(|(next_seq, data)| PortOutcome::TerminalSnapshot {
+                    terminal,
+                    next_seq,
+                    data,
+                })
+                .map_err(|e| e.to_string()),
             LinkCommand::LoadTranscript { .. }
             | LinkCommand::LoadLastProject { .. }
             | LinkCommand::SaveLastProject { .. }
             | LinkCommand::LoadProjectLayout { .. }
-            | LinkCommand::SaveProjectLayout { .. } => {
+            | LinkCommand::SaveProjectLayout { .. }
+            | LinkCommand::TermSubscribe { .. } => {
                 unreachable!("store-backed commands are answered by the worker")
             }
         };
@@ -639,6 +815,7 @@ mod tests {
     use forge_core::agent::AgentMode;
     use forge_core::engine::{Capabilities, EngineEvent, EngineKind, TurnEnd};
     use forge_core::ipc::EngineInfo;
+    use forge_core::ipc_term::TermKind;
     use forge_daemon::turns::{DrivenTurn, TurnDriverError, TurnInterrupt};
     use forge_daemon::{DaemonConfig, TurnDriver};
     use forge_engines::backend::TurnRequest;
@@ -828,6 +1005,86 @@ mod tests {
         });
         let started = wait_for_outcome(&mut port, PortOperation::StartTurn);
         assert!(matches!(started, PortOutcome::TurnStarted { turn } if turn.0 > 0));
+    }
+
+    #[test]
+    fn agent_link_terminal_echo_reaches_model() {
+        let data = scratch("agent_link_terminal_echo");
+        let _daemon = InProcessDaemon::start(&data);
+        let project_root = data.root().join("terminal-project");
+        std::fs::create_dir_all(&project_root).expect("project dir");
+        let mut port = AgentLink::connect(&data);
+
+        port.open_project(project_root.clone());
+        let opened = wait_for_outcome(&mut port, PortOperation::OpenProject);
+        let PortOutcome::ProjectOpened { project, .. } = opened else {
+            panic!("wrong open outcome");
+        };
+        port.term_open(TermSpec {
+            project: project.id,
+            cwd: project_root,
+            kind: TermKind::Shell,
+            size: TermSize { cols: 80, rows: 24 },
+            command: None,
+        });
+        let opened = wait_for_outcome(&mut port, PortOperation::TermOpen);
+        let PortOutcome::TerminalOpened { terminal } = opened else {
+            panic!("wrong terminal-open outcome");
+        };
+        let terminal = terminal.id;
+        port.term_subscribe(terminal);
+
+        let mut model = forge_term::TermModel::new(forge_term::TermSize::new(80, 24), 200);
+        let mut sent_command = false;
+        let command: &[u8] = if cfg!(windows) {
+            b"[Console]::WriteLine([string][char]104 + [string][char]105)\r"
+        } else {
+            b"printf '\\150\\151\\n'\r"
+        };
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut saw_hi = false;
+        while Instant::now() < deadline && !saw_hi {
+            for event in port.drain_events(Duration::from_millis(2)) {
+                match event {
+                    PortEvent::Command {
+                        operation: PortOperation::TermSubscribe,
+                        result: Ok(PortOutcome::TerminalSubscribed { data, .. }),
+                        ..
+                    } => {
+                        model.feed(&data);
+                        for reply in model.take_pty_writes() {
+                            port.term_input(terminal, reply);
+                        }
+                        if !sent_command {
+                            port.term_input(terminal, command.to_vec());
+                            sent_command = true;
+                        }
+                    }
+                    PortEvent::TerminalData { data, .. } => {
+                        model.feed(&data);
+                        for reply in model.take_pty_writes() {
+                            port.term_input(terminal, reply);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let text = model
+                .visible_rows()
+                .iter()
+                .flat_map(|row| row.runs.iter())
+                .map(|run| run.text.as_str())
+                .collect::<String>();
+            saw_hi = text.contains("hi");
+            if !saw_hi {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(sent_command, "the terminal subscription never attached");
+        assert!(saw_hi, "the shell output never reached the terminal model");
+        port.term_close(terminal);
+        let closed = wait_for_outcome(&mut port, PortOperation::TermClose);
+        assert!(matches!(closed, PortOutcome::TerminalClosed { .. }));
     }
 
     fn git(repo: &Path, args: &[&str]) {

@@ -9,6 +9,7 @@ use forge_core::agent::{
     SessionPatch, SessionRow, SessionSettings, SessionStatus, StartTurn, TurnId,
 };
 use forge_core::ipc::EngineInfo;
+use forge_core::ipc_term::{TermId, TermInfo, TermSize, TermSpec};
 use forge_core::{Event, Project, ProjectId, Session, SessionId, now_ms};
 
 /// Most port events one frame may drain. The cap keeps a replay or a noisy turn from
@@ -38,6 +39,20 @@ pub enum PortOperation {
     LoadProjectLayout,
     /// Write one project's layout to the store kv.
     SaveProjectLayout,
+    /// Open a terminal.
+    TermOpen,
+    /// Close a terminal.
+    TermClose,
+    /// List a project's terminals.
+    TermList,
+    /// Write terminal input.
+    TermInput,
+    /// Resize a terminal.
+    TermResize,
+    /// Subscribe to terminal output.
+    TermSubscribe,
+    /// Read a terminal replay snapshot.
+    TermSnapshot,
 }
 
 /// A successful command outcome.
@@ -87,6 +102,39 @@ pub enum PortOutcome {
     SessionDeleted {
         session: SessionId,
     },
+    /// A terminal opened.
+    TerminalOpened {
+        terminal: TermInfo,
+    },
+    /// A terminal closed.
+    TerminalClosed {
+        terminal: TermId,
+    },
+    /// One project's terminals.
+    TerminalsListed {
+        project: ProjectId,
+        terminals: Vec<TermInfo>,
+    },
+    /// Terminal input was accepted.
+    TerminalWritten {
+        terminal: TermId,
+    },
+    /// A terminal resize was accepted.
+    TerminalResized {
+        terminal: TermId,
+    },
+    /// An atomic terminal replay snapshot.
+    TerminalSnapshot {
+        terminal: TermId,
+        next_seq: u64,
+        data: Vec<u8>,
+    },
+    /// A terminal subscription opened with its atomic replay snapshot.
+    TerminalSubscribed {
+        terminal: TermId,
+        next_seq: u64,
+        data: Vec<u8>,
+    },
 }
 
 /// Connection state of the port's daemon client.
@@ -108,10 +156,20 @@ pub enum PortEvent {
     },
     /// A live daemon event from the subscribed stream.
     Daemon(Event),
+    /// Live terminal output; `seq` is the absolute sequence of the first byte.
+    TerminalData {
+        terminal: TermId,
+        seq: u64,
+        data: Vec<u8>,
+    },
+    /// The terminal output stream dropped or ended; subscribe again for a fresh snapshot.
+    TerminalDropped {
+        terminal: TermId,
+    },
 }
 
 /// What the agentic UI needs from the daemon. Every method is fire-and-forget.
-pub trait AgentPort: Send {
+pub trait AgentPort: Send + 'static {
     fn open_project(&mut self, root: PathBuf) -> PortCommandId;
     fn list_sessions(&mut self, project: ProjectId) -> PortCommandId;
     fn create_session(&mut self, project: ProjectId) -> PortCommandId;
@@ -131,6 +189,21 @@ pub trait AgentPort: Send {
     fn load_project_layout(&mut self, root: PathBuf) -> PortCommandId;
     /// Persist one project's serialized layout. Fire-and-forget.
     fn save_project_layout(&mut self, root: PathBuf, json: String);
+
+    /// Open a terminal. The reply is `TerminalOpened`.
+    fn term_open(&mut self, spec: TermSpec) -> PortCommandId;
+    /// Close a terminal and kill its process tree. The reply is `TerminalClosed`.
+    fn term_close(&mut self, terminal: TermId) -> PortCommandId;
+    /// List one project's terminals. The reply is `TerminalsListed`.
+    fn term_list(&mut self, project: ProjectId) -> PortCommandId;
+    /// Write input bytes. The reply is `TerminalWritten`.
+    fn term_input(&mut self, terminal: TermId, data: Vec<u8>) -> PortCommandId;
+    /// Resize the PTY. The reply is `TerminalResized`.
+    fn term_resize(&mut self, terminal: TermId, size: TermSize) -> PortCommandId;
+    /// Subscribe to output. The reply is `TerminalSubscribed`; live frames are `TerminalData`.
+    fn term_subscribe(&mut self, terminal: TermId) -> PortCommandId;
+    /// Read an atomic replay snapshot. The reply is `TerminalSnapshot`.
+    fn term_snapshot(&mut self, terminal: TermId) -> PortCommandId;
 
     /// Drain at most one small frame's worth of results and streamed events.
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent>;
@@ -160,6 +233,12 @@ pub struct FakePort {
     sessions: Vec<SessionRow>,
     engines: Vec<EngineInfo>,
     layouts: std::collections::HashMap<PathBuf, String>,
+    next_terminal: u64,
+    term_opens: Vec<TermSpec>,
+    term_inputs: Vec<(TermId, Vec<u8>)>,
+    term_resizes: Vec<(TermId, TermSize)>,
+    term_closes: Vec<TermId>,
+    term_subscriptions: Vec<TermId>,
 }
 
 impl Default for FakePort {
@@ -180,6 +259,12 @@ impl FakePort {
             sessions: Vec::new(),
             engines: Vec::new(),
             layouts: std::collections::HashMap::new(),
+            next_terminal: 0,
+            term_opens: Vec::new(),
+            term_inputs: Vec::new(),
+            term_resizes: Vec::new(),
+            term_closes: Vec::new(),
+            term_subscriptions: Vec::new(),
         }
     }
 
@@ -206,6 +291,31 @@ impl FakePort {
     /// Events still waiting after a budgeted drain.
     pub fn pending_events(&self) -> usize {
         self.queued.len()
+    }
+
+    /// Terminal specs the UI asked to open.
+    pub fn term_opens(&self) -> &[TermSpec] {
+        &self.term_opens
+    }
+
+    /// Terminal input writes in order.
+    pub fn term_inputs(&self) -> &[(TermId, Vec<u8>)] {
+        &self.term_inputs
+    }
+
+    /// Terminal resize requests in order.
+    pub fn term_resizes(&self) -> &[(TermId, TermSize)] {
+        &self.term_resizes
+    }
+
+    /// Terminal close requests in order.
+    pub fn term_closes(&self) -> &[TermId] {
+        &self.term_closes
+    }
+
+    /// Terminal subscription requests in order.
+    pub fn term_subscriptions(&self) -> &[TermId] {
+        &self.term_subscriptions
     }
 
     fn issue(&mut self, operation: PortOperation, outcome: PortOutcome) -> PortCommandId {
@@ -380,6 +490,86 @@ impl AgentPort for FakePort {
             PortOutcome::TranscriptLoaded {
                 session,
                 events: Vec::new(),
+            },
+        )
+    }
+
+    fn term_open(&mut self, spec: TermSpec) -> PortCommandId {
+        self.next_terminal += 1;
+        let terminal = TermInfo {
+            id: TermId(self.next_terminal),
+            project: spec.project,
+            kind: spec.kind,
+            cwd: spec.cwd.clone(),
+            shell: PathBuf::from(if cfg!(windows) {
+                "powershell.exe"
+            } else {
+                "bash"
+            }),
+            size: spec.size,
+            running: false,
+            exit: None,
+        };
+        self.term_opens.push(spec);
+        self.issue(
+            PortOperation::TermOpen,
+            PortOutcome::TerminalOpened { terminal },
+        )
+    }
+
+    fn term_close(&mut self, terminal: TermId) -> PortCommandId {
+        self.term_closes.push(terminal);
+        self.issue(
+            PortOperation::TermClose,
+            PortOutcome::TerminalClosed { terminal },
+        )
+    }
+
+    fn term_list(&mut self, project: ProjectId) -> PortCommandId {
+        self.issue(
+            PortOperation::TermList,
+            PortOutcome::TerminalsListed {
+                project,
+                terminals: Vec::new(),
+            },
+        )
+    }
+
+    fn term_input(&mut self, terminal: TermId, data: Vec<u8>) -> PortCommandId {
+        self.term_inputs.push((terminal, data));
+        self.issue(
+            PortOperation::TermInput,
+            PortOutcome::TerminalWritten { terminal },
+        )
+    }
+
+    fn term_resize(&mut self, terminal: TermId, size: TermSize) -> PortCommandId {
+        self.term_resizes.push((terminal, size));
+        self.issue(
+            PortOperation::TermResize,
+            PortOutcome::TerminalResized { terminal },
+        )
+    }
+
+    fn term_subscribe(&mut self, terminal: TermId) -> PortCommandId {
+        self.term_subscriptions.push(terminal);
+        self.issue(
+            PortOperation::TermSubscribe,
+            PortOutcome::TerminalSubscribed {
+                terminal,
+                next_seq: 0,
+                data: Vec::new(),
+            },
+        )
+    }
+
+    fn term_snapshot(&mut self, terminal: TermId) -> PortCommandId {
+        self.issue(
+            PortOperation::TermSnapshot,
+            PortOutcome::TerminalSnapshot {
+                terminal,
+                next_seq: 0,
+                data: Vec::new(),
             },
         )
     }

@@ -289,8 +289,16 @@ impl Shell {
             bottom_visible: &mut self.bottom_visible,
             right_visible: &mut self.right_visible,
             mode: &mut self.mode,
+            dev_state: self.ide.dev_button_state(),
         };
         let title = title_bar(ui, &self.theme, &mut input);
+        if title.dev_clicked
+            && self.mode == LayoutMode::Ide
+            && !self.sample_mode
+            && let Some(port) = &mut self.port
+        {
+            self.ide.toggle_dev_server(port.as_mut());
+        }
         if layout_before
             != (
                 self.mode,
@@ -393,6 +401,16 @@ impl Shell {
 
         self.dialogs(ui);
         self.apply_sessions_output(sessions_output);
+        if self.mode == LayoutMode::Ide
+            && !self.sample_mode
+            && let Some(action) = self
+                .ide
+                .show_dev_prompt(ui.ctx(), &self.theme, title.dev_button)
+            && let Ok(command) = action
+            && let Some(port) = &mut self.port
+        {
+            self.ide.start_dev_command(command, port.as_mut());
+        }
 
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
         crate::chrome::handle_resize(ui, ui.ctx().input(|i| i.viewport_rect()), maximized);
@@ -425,6 +443,9 @@ impl Shell {
                 self.apply_project_layout_json(json.as_deref());
             }
             self.state.apply(&event);
+            if let Some(port) = &mut self.port {
+                self.ide.apply_terminal_event(&event, port.as_mut());
+            }
         }
     }
 
@@ -653,6 +674,7 @@ impl Shell {
                     bottom: self.bottom_visible,
                     right: right_visible,
                 },
+                self.port.as_deref_mut(),
             );
             self.apply_ide_output(output);
             return;

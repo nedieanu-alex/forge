@@ -41,6 +41,7 @@ forge-store = { path = "crates/forge-store" }
 forge-daemon = { path = "crates/forge-daemon" }
 forge-paths = { path = "crates/forge-paths" }
 forge-ui = { path = "crates/forge-ui" }
+forge-term = { path = "crates/forge-term" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

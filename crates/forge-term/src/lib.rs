@@ -1,13 +1,34 @@
 //! Terminal grid model and input encoding. The daemon owns PTY bytes; this crate owns only
 //! parsing and presentation state, so it has no I/O and no egui dependency.
 
-use alacritty_terminal::event::VoidListener;
-use alacritty_terminal::grid::Dimensions;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::test::TermSize as AlacrittySize;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Color, NamedColor};
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[derive(Clone, Default)]
+struct PtyWriteListener {
+    writes: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl EventListener for PtyWriteListener {
+    fn send_event(&self, event: Event) {
+        if let Event::PtyWrite(text) = event {
+            lock(&self.writes).push(text.into_bytes());
+        }
+    }
+}
 
 /// Terminal size in character cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,8 +152,9 @@ pub struct ModelSnapshot {
 
 /// VT parser and grid. Feed raw PTY bytes; read styled rows.
 pub struct TermModel {
-    term: Term<VoidListener>,
+    term: Term<PtyWriteListener>,
     parser: ansi::Processor,
+    writes: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl TermModel {
@@ -143,9 +165,12 @@ impl TermModel {
             ..Config::default()
         };
         let dimensions = AlacrittySize::new(size.cols.max(1), size.rows.max(1));
+        let listener = PtyWriteListener::default();
+        let writes = Arc::clone(&listener.writes);
         Self {
-            term: Term::new(config, &dimensions, VoidListener),
+            term: Term::new(config, &dimensions, listener),
             parser: ansi::Processor::new(),
+            writes,
         }
     }
 
@@ -154,9 +179,30 @@ impl TermModel {
         self.parser.advance(&mut self.term, bytes);
     }
 
+    /// Responses the terminal emulator generated for device queries. The UI must write
+    /// these back to the PTY as input; shells that use readline wait for them.
+    pub fn take_pty_writes(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut *lock(&self.writes))
+    }
+
     /// Resize and reflow the grid.
     pub fn resize(&mut self, size: TermSize) {
         self.term.resize(size);
+    }
+
+    /// Scroll the viewport by whole lines. Positive values move into scrollback.
+    pub fn scroll_display_lines(&mut self, delta: i32) {
+        self.term.scroll_display(Scroll::Delta(delta));
+    }
+
+    /// Return the viewport to the newest output.
+    pub fn scroll_to_bottom(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    /// Lines of scrollback above the viewport.
+    pub fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
     }
 
     /// Current input modes.
@@ -496,6 +542,14 @@ mod tests {
 
     fn text_of(row: &Row) -> String {
         row.runs.iter().map(|run| run.text.as_str()).collect()
+    }
+
+    #[test]
+    fn terminal_answers_cursor_position_query() {
+        let mut model = TermModel::new(TermSize::new(80, 24), 100);
+        model.feed(b"\x1b[6n");
+        assert_eq!(model.take_pty_writes(), vec![b"\x1b[1;1R".to_vec()]);
+        assert!(model.take_pty_writes().is_empty());
     }
 
     #[test]

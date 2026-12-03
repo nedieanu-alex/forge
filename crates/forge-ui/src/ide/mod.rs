@@ -2,8 +2,10 @@
 
 pub mod activity;
 pub mod bottom;
+pub mod dev;
 pub mod explorer;
 pub mod right;
+pub mod terminal_view;
 
 use std::path::{Path, PathBuf};
 
@@ -14,7 +16,9 @@ use activity::{ActivityAction, ActivityItem, show_activity_bar};
 use bottom::{BottomTab, show_bottom_panel};
 use explorer::{Explorer, ExplorerAction};
 use right::{RightPanelOutput, RightTab, show_right_panel};
+use terminal_view::TerminalView;
 
+use crate::agent::AgentPort;
 use crate::agent::state::AgentState;
 use crate::editor::{Editor, SaveMode, SaveOutcome, Tabs};
 use crate::theme::Theme;
@@ -96,6 +100,7 @@ pub struct IdeLayout {
     pub explorer: Explorer,
     pub right_tab: RightTab,
     pub bottom_tab: BottomTab,
+    pub terminal: TerminalView,
     pub explorer_width: f32,
     pub right_width: f32,
     pub bottom_height: f32,
@@ -113,6 +118,7 @@ impl IdeLayout {
             explorer: Explorer::default(),
             right_tab: RightTab::Agent,
             bottom_tab: BottomTab::Terminal,
+            terminal: TerminalView::new(),
             explorer_width: theme.sizes.explorer,
             right_width: theme.sizes.ide_right_panel,
             bottom_height: theme.sizes.bottom_panel,
@@ -203,6 +209,7 @@ impl IdeLayout {
         state: &mut AgentState,
         project: IdeProject<'_>,
         visibility: PanelVisibility,
+        port: Option<&mut dyn AgentPort>,
     ) -> IdeOutput {
         let project_root = project.root;
         let project_name = project.name;
@@ -211,6 +218,16 @@ impl IdeLayout {
         let bottom_visible = visibility.bottom;
         let right_visible = visibility.right;
         self.sync_project(project_root, sample_mode, ui.ctx());
+        let mut port = port;
+        if !sample_mode {
+            let terminal_project = state
+                .project
+                .as_ref()
+                .map(|project| (project.id, project.root.clone()));
+            if let Some(port) = port.as_deref_mut() {
+                self.terminal.sync_project(terminal_project, port);
+            }
+        }
         let mut output = IdeOutput::default();
         let c = theme.colors;
         let full = ui.available_rect_before_wrap();
@@ -355,8 +372,10 @@ impl IdeLayout {
                 theme,
                 bottom_rect,
                 &mut self.bottom_tab,
+                &mut self.terminal,
                 project_name,
                 sample_mode,
+                port,
             );
             output.layout_dirty |= horizontal_splitter(
                 ui,
@@ -372,6 +391,40 @@ impl IdeLayout {
         }
         output.layout_resizing = ui.input(|input| input.pointer.any_down());
         output
+    }
+
+    /// Forward one drained terminal port event.
+    pub fn apply_terminal_event(
+        &mut self,
+        event: &crate::agent::PortEvent,
+        port: &mut dyn AgentPort,
+    ) {
+        self.terminal.apply_port_event(event, port);
+    }
+
+    /// Start or stop the project's dev server.
+    pub fn toggle_dev_server(&mut self, port: &mut dyn AgentPort) {
+        self.terminal.toggle_dev(port);
+    }
+
+    /// Start an explicitly entered dev command.
+    pub fn start_dev_command(&mut self, command: String, port: &mut dyn AgentPort) {
+        self.terminal.start_dev_command(command, port);
+    }
+
+    /// The dev button state for the title bar.
+    pub fn dev_button_state(&self) -> dev::DevButtonState {
+        self.terminal.dev_button_state()
+    }
+
+    /// Draw the dev-command prompt when detection found no command.
+    pub fn show_dev_prompt(
+        &mut self,
+        ctx: &egui::Context,
+        theme: &Theme,
+        anchor: Rect,
+    ) -> Option<Result<String, ()>> {
+        self.terminal.show_dev_prompt(ctx, theme, anchor)
     }
 
     fn show_editor_slot(
