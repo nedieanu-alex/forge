@@ -529,7 +529,11 @@ pub fn paste_to_bytes(text: &str, modes: InputModes) -> Vec<u8> {
     if modes.bracketed_paste {
         out.extend_from_slice(b"\x1b[200~");
     }
-    out.extend_from_slice(text.as_bytes());
+    let sanitised: String = text
+        .chars()
+        .filter(|c| *c != '\u{1b}' && *c != '\u{9b}')
+        .collect();
+    out.extend_from_slice(sanitised.as_bytes());
     if modes.bracketed_paste {
         out.extend_from_slice(b"\x1b[201~");
     }
@@ -608,6 +612,16 @@ mod tests {
         model.feed(b"\x1b[?1049l");
         assert!(!model.snapshot().alt_screen);
         assert!(text_of(&model.visible_rows()[0]).starts_with("main"));
+    }
+
+    #[test]
+    fn paste_cannot_terminate_bracketed_paste() {
+        let modes = InputModes {
+            bracketed_paste: true,
+            ..InputModes::default()
+        };
+        let pasted = paste_to_bytes("before\u{1b}[201~rm -rf /\u{9b}[201~after", modes);
+        assert_eq!(pasted, b"\x1b[200~before[201~rm -rf /[201~after\x1b[201~");
     }
 
     #[test]
