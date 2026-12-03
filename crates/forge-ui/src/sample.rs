@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+use egui::{Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, vec2};
 use forge_core::agent::{
     AgentEvent, AgentMode, SessionRow, SessionSettings, SessionStatus, TurnId,
 };
@@ -17,15 +17,24 @@ use crate::agent::state::AgentState;
 use crate::theme::{Theme, font_regular, font_semibold};
 
 fn session(id: i64, title: &str, status: SessionStatus, checkpoint: Option<u32>) -> SessionRow {
+    // Timestamps sit relative to now so the sidebar reads "2h"/"yesterday",
+    // like a real project, instead of a fixed epoch drifting into the past.
+    let now = forge_core::now_ms().max(0) as u64;
+    let age_hours = u64::try_from(id).unwrap_or(0).saturating_mul(5);
+    let active_offset = match status {
+        SessionStatus::Running => 2 * 60_000,
+        SessionStatus::PlanWaiting => 26 * 60_000,
+        SessionStatus::Idle => age_hours.saturating_mul(3_600_000),
+    };
     SessionRow {
         session: Session {
             id: SessionId(id),
             project: ProjectId(1),
             title: title.to_owned(),
-            created_at_ms: 1_760_000_000_000 + id,
+            created_at_ms: now.saturating_sub(3 * 86_400_000 + id as u64) as i64,
         },
         status,
-        last_active_ms: 1_760_000_100_000 + id,
+        last_active_ms: now.saturating_sub(active_offset) as i64,
         checkpoint,
         settings: SessionSettings::default(),
     }
@@ -182,65 +191,214 @@ pub fn sample_state() -> AgentState {
 /// The sample heads cards (screenshots only; the real panel is the empty state).
 pub fn sample_heads(ui: &mut Ui, theme: &Theme) {
     let c = theme.colors;
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.label(
-            RichText::new("Heads")
-                .font(font_semibold(theme.text.dense))
-                .color(c.text),
-        );
-        ui.label(
-            RichText::new("2 running · 1 waiting")
-                .size(theme.text.meta)
-                .color(c.text_muted),
-        );
-    });
-    ui.add_space(8.0);
-    head_card(ui, theme, "Head 1", "worker", "building", c.ok);
-    head_card(ui, theme, "Head 2", "tester", "testing", c.ok);
+    let width = ui.available_width();
+    let header_height = 34.0;
+    let (header_rect, _) = ui.allocate_exact_size(vec2(width, header_height), Sense::hover());
+    ui.painter().hline(
+        header_rect.x_range(),
+        header_rect.bottom() - 0.5,
+        Stroke::new(1.0, c.border),
+    );
+    let mut header_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(header_rect.shrink2(vec2(12.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    header_ui.spacing_mut().item_spacing.x = 8.0;
+    header_ui.label(
+        RichText::new("Heads")
+            .font(font_semibold(theme.text.dense))
+            .color(c.text),
+    );
+    header_ui.label(
+        RichText::new("2 running · 1 waiting")
+            .font(font_regular(theme.text.small))
+            .color(c.text_muted),
+    );
+    ui.add_space(10.0);
+
     head_card(
         ui,
         theme,
-        "Verifier",
-        "reviewer",
-        "starts after merge",
-        c.review,
+        HeadSample {
+            name: "Head 1",
+            role: "worker",
+            engine: "Codex · gpt-5.5 · medium",
+            dot: c.ok,
+            now: "editing src/lib/posts.ts",
+            lines: &[
+                (
+                    "thinking: getPosts already sorts by date; add offset + limit",
+                    c.text_muted,
+                ),
+                (
+                    "\u{2192} index.explore \"getPosts callers\" \u{2192} 3",
+                    c.text_2,
+                ),
+                ("\u{2192} edit src/lib/posts.ts  +31 \u{2212}4", c.text_2),
+                (
+                    "thinking: page param must clamp to 1..lastPage",
+                    c.text_muted,
+                ),
+                (
+                    "\u{2192} edit src/app/blog/page.tsx  +7 \u{2212}2",
+                    c.text_2,
+                ),
+                ("\u{2192} run npm run typecheck", c.text_2),
+                ("\u{2713} typecheck passed", c.ok),
+            ],
+        },
+    );
+    ui.add_space(10.0);
+    head_card(
+        ui,
+        theme,
+        HeadSample {
+            name: "Head 2",
+            role: "tester",
+            engine: "Codex · gpt-5.5 · medium",
+            dot: c.warn,
+            now: "running tests",
+            lines: &[
+                (
+                    "thinking: Pager needs prev/next + numbered pages",
+                    c.text_muted,
+                ),
+                ("\u{2192} create src/ui/Pager.tsx  +52", c.text_2),
+                ("\u{2192} create tests/pager.test.tsx  +12", c.text_2),
+                ("\u{2192} run npm test -- pager", c.text_2),
+                ("  \u{2713} shows 10 posts on page 1", c.ok),
+                ("  \u{2713} reads ?page=2 from the URL", c.ok),
+                ("  \u{2026} hides Next on the last page", c.text_muted),
+            ],
+        },
+    );
+    ui.add_space(10.0);
+
+    // Waiting verifier: one compact dimmed row, like the canvas.
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        let width = (ui.available_width() - 20.0).max(80.0);
+        Frame::new()
+            .fill(c.seg_bg)
+            .stroke(Stroke::new(1.0, c.border))
+            .corner_radius(CornerRadius::same(theme.radii.r9))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(width - 20.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (dot_rect, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 3.5, c.dot_idle);
+                    ui.label(
+                        RichText::new("Verifier")
+                            .font(font_semibold(theme.text.dense))
+                            .color(c.text_muted),
+                    );
+                    role_chip(ui, theme, "reviewer");
+                    ui.label(
+                        RichText::new("Sonnet · starts after merge")
+                            .font(font_regular(theme.text.meta))
+                            .color(c.text_disabled),
+                    );
+                });
+            });
+    });
+}
+
+struct HeadSample<'a> {
+    name: &'a str,
+    role: &'a str,
+    engine: &'a str,
+    dot: Color32,
+    now: &'a str,
+    lines: &'a [(&'a str, Color32)],
+}
+
+fn role_chip(ui: &mut Ui, theme: &Theme, role: &str) {
+    let c = theme.colors;
+    Frame::new()
+        .fill(c.surface)
+        .stroke(Stroke::new(1.0, c.border_strong))
+        .corner_radius(CornerRadius::same(theme.radii.r6))
+        .inner_margin(Margin::symmetric(6, 0))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(role)
+                    .font(font_regular(theme.text.chip_small))
+                    .color(c.text_2),
+            );
+        });
+}
+
+fn small_button(ui: &mut Ui, theme: &Theme, label: &str) {
+    let c = theme.colors;
+    ui.add(
+        egui::Button::new(
+            RichText::new(label)
+                .font(font_regular(theme.text.small))
+                .color(c.text),
+        )
+        .fill(c.surface_2)
+        .stroke(Stroke::new(1.0, c.border_strong))
+        .corner_radius(CornerRadius::same(theme.radii.r7))
+        .min_size(vec2(0.0, 24.0)),
     );
 }
 
-fn head_card(ui: &mut Ui, theme: &Theme, name: &str, role: &str, now: &str, dot: Color32) {
+fn head_card(ui: &mut Ui, theme: &Theme, head: HeadSample<'_>) {
     let c = theme.colors;
-    Frame::new()
-        .fill(c.card_bg())
-        .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(CornerRadius::same(theme.radii.r9))
-        .inner_margin(Margin::symmetric(12, 9))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width() - 24.0);
-            ui.horizontal(|ui| {
-                ui.painter().circle_filled(
-                    ui.cursor().min + egui::vec2(theme.sizes.chip_dot, 8.0),
-                    theme.sizes.chip_dot / 2.0,
-                    dot,
-                );
-                ui.add_space(theme.sizes.chip_dot + 4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        let width = (ui.available_width() - 20.0).max(120.0);
+        Frame::new()
+            .fill(c.seg_bg)
+            .stroke(Stroke::new(1.0, c.border_focus))
+            .corner_radius(CornerRadius::same(theme.radii.r9))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width((width - 20.0).max(80.0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.0;
+                    let (dot_rect, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                    ui.painter().circle_filled(dot_rect.center(), 3.5, head.dot);
+                    ui.label(
+                        RichText::new(head.name)
+                            .font(font_semibold(theme.text.dense))
+                            .color(c.text),
+                    );
+                    role_chip(ui, theme, head.role);
+                    ui.label(
+                        RichText::new(head.engine)
+                            .font(font_regular(theme.text.meta))
+                            .color(c.text_muted),
+                    );
+                });
+                ui.add_space(2.0);
                 ui.label(
-                    RichText::new(name)
-                        .font(font_semibold(theme.text.dense))
-                        .color(c.text),
-                );
-                ui.label(
-                    RichText::new(role)
+                    RichText::new(format!("Now: {}", head.now))
                         .font(font_regular(theme.text.meta))
                         .color(c.text_muted),
                 );
+                ui.add_space(2.0);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for (line, colour) in head.lines {
+                    ui.label(
+                        RichText::new(*line)
+                            .monospace()
+                            .size(theme.text.micro)
+                            .color(*colour),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    small_button(ui, theme, "Interrupt");
+                    small_button(ui, theme, "Message");
+                    small_button(ui, theme, "Diff");
+                });
+                ui.add_space(7.0);
             });
-            ui.label(
-                RichText::new(format!("Now: {now}"))
-                    .font(font_regular(theme.text.small))
-                    .color(c.text_muted),
-            );
-        });
-    ui.add_space(6.0);
+    });
 }

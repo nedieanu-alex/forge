@@ -34,10 +34,14 @@ pub fn show_status_bar(ui: &mut Ui, theme: &Theme, state: Option<&AgentState>, s
                         .color(c.text_muted),
                 );
             }
-            let (label, colour) = match &state.connection {
-                PortConnection::Connecting => ("Connecting", c.text_muted),
-                PortConnection::Connected { .. } => ("Connected", c.ok),
-                PortConnection::Failed { .. } => ("Daemon failed", c.error),
+            let (label, colour) = if sample {
+                ("Index synced", c.ok)
+            } else {
+                match &state.connection {
+                    PortConnection::Connecting => ("Connecting", c.text_muted),
+                    PortConnection::Connected { .. } => ("Connected", c.ok),
+                    PortConnection::Failed { .. } => ("Daemon failed", c.error),
+                }
             };
             ui.label(
                 RichText::new(label)

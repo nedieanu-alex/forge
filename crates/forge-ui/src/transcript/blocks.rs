@@ -361,7 +361,12 @@ fn plan_card_block(
                     theme.colors.text_muted
                 };
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(mark).color(mark_colour));
+                    ui.spacing_mut().item_spacing.x = theme.space.s6;
+                    ui.label(
+                        RichText::new(mark)
+                            .size(theme.text.dense)
+                            .color(mark_colour),
+                    );
                     ui.label(
                         RichText::new(&step.text)
                             .size(theme.text.dense)
@@ -422,18 +427,19 @@ pub fn show_block(
         } => plan_card_block(ui, *turn_n, steps, *approved, *rewound, theme, actions),
         Block::CheckpointRow { n, tracked } => {
             ui.horizontal(|ui| {
-                let text = if *tracked {
-                    format!("Checkpoint {n}")
-                } else {
-                    format!("Checkpoint {n} · files not tracked")
-                };
-                ui.label(muted(&text, theme, theme.text.meta));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = theme.space.s4;
+                if *tracked {
+                    ui.label(muted(&format!("Checkpoint {n} ·"), theme, theme.text.meta));
                     if ui.link(muted("Rewind", theme, theme.text.meta)).clicked() {
                         actions.push(TranscriptAction::Rewind { checkpoint: *n });
                     }
-                    ui.label(muted("·", theme, theme.text.meta));
-                });
+                } else {
+                    ui.label(muted(
+                        &format!("Checkpoint {n} · files not tracked"),
+                        theme,
+                        theme.text.meta,
+                    ));
+                }
             });
         }
         Block::AskFooter {

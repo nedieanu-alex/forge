@@ -301,20 +301,29 @@ impl Theme {
                 std::sync::Arc::new(FontData::from_static(bytes)),
             );
         }
-        fonts
-            .families
-            .insert(FontFamily::Proportional, vec!["Inter".to_owned()]);
+        fonts.families.insert(
+            FontFamily::Proportional,
+            vec!["Inter".to_owned(), "JetBrainsMono".to_owned()],
+        );
         fonts.families.insert(
             FontFamily::Monospace,
             vec!["JetBrainsMono".to_owned(), "Inter".to_owned()],
         );
         fonts.families.insert(
             FontFamily::Name(FONT_MEDIUM.into()),
-            vec![FONT_MEDIUM.to_owned(), "Inter".to_owned()],
+            vec![
+                FONT_MEDIUM.to_owned(),
+                "Inter".to_owned(),
+                "JetBrainsMono".to_owned(),
+            ],
         );
         fonts.families.insert(
             FontFamily::Name(FONT_SEMIBOLD.into()),
-            vec![FONT_SEMIBOLD.to_owned(), "Inter".to_owned()],
+            vec![
+                FONT_SEMIBOLD.to_owned(),
+                "Inter".to_owned(),
+                "JetBrainsMono".to_owned(),
+            ],
         );
         ctx.set_fonts(fonts);
     }

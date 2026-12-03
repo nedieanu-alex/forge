@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use egui::{CentralPanel, Color32, Frame, Margin, Panel, RichText, Stroke, Ui};
+use egui::{CentralPanel, Color32, CornerRadius, Frame, Margin, Panel, RichText, Stroke, Ui};
 use forge_core::agent::{AgentMode, SessionPatch, SessionStatus};
 use forge_core::{SessionId, now_ms};
 
@@ -364,31 +364,36 @@ impl Shell {
                 );
             }
         }
-        let patch_settings = |shell: &mut Self, id, change: &dyn Fn(&mut forge_core::agent::SessionSettings)| {
-            if let Some(row) = shell
-                .state
-                .sessions
-                .iter()
-                .find(|row| row.session.id == id)
-                .cloned()
-                && let Some(port) = &mut shell.port
-            {
-                let mut settings = row.settings.clone();
-                change(&mut settings);
-                port.update_session(
-                    id,
-                    SessionPatch {
-                        title: None,
-                        settings: Some(settings),
-                    },
-                );
-            }
-        };
+        let patch_settings =
+            |shell: &mut Self, id, change: &dyn Fn(&mut forge_core::agent::SessionSettings)| {
+                if let Some(row) = shell
+                    .state
+                    .sessions
+                    .iter()
+                    .find(|row| row.session.id == id)
+                    .cloned()
+                    && let Some(port) = &mut shell.port
+                {
+                    let mut settings = row.settings.clone();
+                    change(&mut settings);
+                    port.update_session(
+                        id,
+                        SessionPatch {
+                            title: None,
+                            settings: Some(settings),
+                        },
+                    );
+                }
+            };
         if let Some((id, seconds)) = menu.idle_timeout {
-            patch_settings(self, id, &move |settings| settings.idle_timeout_s = Some(seconds));
+            patch_settings(self, id, &move |settings| {
+                settings.idle_timeout_s = Some(seconds)
+            });
         }
         if let Some((id, model)) = menu.ask_model {
-            patch_settings(self, id, &move |settings| settings.ask_model = model.clone());
+            patch_settings(self, id, &move |settings| {
+                settings.ask_model = model.clone()
+            });
         }
         if output.new_session
             && let Some(port) = &mut self.port
@@ -492,11 +497,18 @@ impl Shell {
                         .color(c.text),
                 );
                 let chip = crate::composer::engine_chip_label(&row.settings);
-                ui.label(
-                    RichText::new(chip)
-                        .font(font_regular(self.theme.text.chip))
-                        .color(c.text_muted),
-                );
+                Frame::new()
+                    .fill(c.surface)
+                    .stroke(Stroke::new(1.0, c.border_strong))
+                    .corner_radius(CornerRadius::same(self.theme.radii.r6))
+                    .inner_margin(Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(chip)
+                                .font(font_regular(self.theme.text.chip))
+                                .color(c.text_2),
+                        );
+                    });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(18.0);
                     if let Some(checkpoint) = row.checkpoint {
@@ -628,6 +640,12 @@ impl Shell {
     }
 
     fn apply_composer_output(&mut self, session_id: SessionId, output: ComposerOutput) {
+        if output.menu != crate::sessions::SessionMenuOutput::default() {
+            self.apply_sessions_output(SessionsOutput {
+                menu: output.menu.clone(),
+                ..SessionsOutput::default()
+            });
+        }
         if let Some(path) = output.remove_attachment
             && let Some(ui_state) = self.state.selected_ui()
         {

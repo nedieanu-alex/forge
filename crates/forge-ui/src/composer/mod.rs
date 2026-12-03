@@ -14,6 +14,7 @@ use forge_core::ipc::EngineInfo;
 use crate::agent::state::{
     SessionUi, StatusSlot, context_window_tokens, effort_levels, status_slot,
 };
+use crate::sessions::{SessionMenuOutput, session_menu_contents};
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
 /// What the composer asks the shell to do after a frame.
@@ -31,6 +32,8 @@ pub struct ComposerOutput {
     pub attach_file: bool,
     /// Remove this attachment.
     pub remove_attachment: Option<PathBuf>,
+    /// Session-menu actions from the composer overflow button.
+    pub menu: SessionMenuOutput,
 }
 
 /// What Enter does inside the composer's text area.
@@ -143,7 +146,8 @@ fn mode_segment(
     ];
     Frame::new()
         .fill(c.seg_bg)
-        .corner_radius(CornerRadius::same(theme.radii.r7))
+        .stroke(Stroke::new(1.0, c.border_strong))
+        .corner_radius(CornerRadius::same(theme.radii.r8))
         .inner_margin(Margin::same(2))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -155,10 +159,10 @@ fn mode_segment(
                     } else {
                         font_regular(theme.text.chip)
                     })
-                    .color(if active { c.text } else { c.text_muted });
+                    .color(if active { c.text_strong } else { c.text_muted });
                 let button = egui::Button::new(text)
                     .fill(if active {
-                        c.surface_2
+                        c.border_strong
                     } else {
                         Color32::TRANSPARENT
                     })
@@ -589,7 +593,14 @@ pub fn show_composer(
                                 .fill(Color32::TRANSPARENT)
                                 .stroke(Stroke::NONE),
                         );
-                        let _ = dots;
+                        egui::Popup::menu(&dots)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .gap(4.0)
+                            .frame(crate::sessions::popup_frame(theme))
+                            .width(190.0)
+                            .show(|ui| {
+                                session_menu_contents(ui, theme, row, engines, &mut output.menu);
+                            });
                         context_ring(ui, theme, session_ui, &settings);
                     });
                 });

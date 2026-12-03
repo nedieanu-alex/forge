@@ -399,7 +399,7 @@ fn session_row(
         .show(|ui| session_menu_contents(ui, theme, row, engines, &mut output.menu));
 }
 
-fn popup_frame(theme: &Theme) -> Frame {
+pub(crate) fn popup_frame(theme: &Theme) -> Frame {
     Frame::new()
         .fill(theme.colors.surface_2)
         .stroke(Stroke::new(1.0, theme.colors.border_strong))
