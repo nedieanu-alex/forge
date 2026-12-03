@@ -289,7 +289,7 @@ fn resolve_data_dir(flag: Option<&Path>) -> Result<Option<DataDir>, BenchError> 
     }
     let exe_dir =
         forge_paths::resolve::exe_dir().map_err(|err| BenchError::Paths(err.to_string()))?;
-    let resolved = forge_paths::resolve::resolve_no_prompt(None, &exe_dir)
+    let resolved = forge_paths::resolve::resolve_explicit(None, &exe_dir)
         .map_err(|err| BenchError::Paths(err.to_string()))?;
     match resolved {
         Some(resolved) if !resolved.needs_c_confirmation => Ok(Some(resolved.dir)),

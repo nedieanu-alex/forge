@@ -116,7 +116,7 @@ impl ProcessFence {
         parent_env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, PathsError> {
         project.ensure()?;
-        Self::build(&project.forge_dir(), project.root(), parent_env)
+        Self::build(&project.forge_dir(), project.root(), parent_env, false)
     }
 
     /// Fence for one editing head. Its cwd is the head worktree and every fenced folder,
@@ -140,10 +140,12 @@ impl ProcessFence {
             &project.head_scratch(slug),
             &project.head_worktree(slug),
             parent_env,
+            false,
         )
     }
 
-    /// Fence for tools that are not tied to a project; folders live in the data folder.
+    /// Fence for tools that are not tied to a project; folders live in the data folder's
+    /// bounded `tmp`, which the daemon clears when it starts.
     pub fn for_data(data: &DataDir) -> Result<Self, PathsError> {
         Self::for_data_with(data, &real_env)
     }
@@ -153,13 +155,15 @@ impl ProcessFence {
         data: &DataDir,
         parent_env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, PathsError> {
-        Self::build(data.root(), data.root(), parent_env)
+        let tmp = data.tmp_dir()?;
+        Self::build(&tmp, data.root(), parent_env, true)
     }
 
     fn build(
         base: &Path,
         cwd: &Path,
         parent_env: &dyn Fn(&str) -> Option<OsString>,
+        tmp_at_base: bool,
     ) -> Result<Self, PathsError> {
         let mut vars = Vec::with_capacity(FENCE_TABLE.len());
         let get = |n: &str| parent_env(n).filter(|v| !v.is_empty());
@@ -192,7 +196,11 @@ impl ProcessFence {
                     continue;
                 }
             }
-            let dir = sub.split('/').fold(base.to_path_buf(), |p, s| p.join(s));
+            let dir = if tmp_at_base && *sub == "tmp" {
+                base.to_path_buf()
+            } else {
+                sub.split('/').fold(base.to_path_buf(), |p, s| p.join(s))
+            };
             if dir.exists() && !dir.is_dir() {
                 return Err(PathsError::NotADirectory(dir));
             }

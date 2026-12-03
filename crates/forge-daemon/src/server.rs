@@ -117,6 +117,21 @@ pub async fn serve(
     serve_locked(&lock, config, store, shutdown).await
 }
 
+/// Empty the bounded non-project temp folder. It is disposable by design: every non-project
+/// fence variable points inside it, and the daemon owns its lifecycle.
+fn reset_data_tmp(data: &forge_paths::DataDir) -> Result<(), DaemonError> {
+    let tmp = data.root().join("tmp");
+    if tmp.exists() {
+        if tmp.is_dir() {
+            std::fs::remove_dir_all(&tmp)?;
+        } else {
+            std::fs::remove_file(&tmp)?;
+        }
+    }
+    std::fs::create_dir_all(&tmp)?;
+    Ok(())
+}
+
 /// Like [`serve`], with the single-instance lock already held by the caller (who releases it
 /// after the runtime is gone). `lock` proves the caller holds it.
 pub async fn serve_locked(
@@ -125,6 +140,7 @@ pub async fn serve_locked(
     store: Arc<dyn Store>,
     shutdown: impl Future<Output = ()> + Send,
 ) -> Result<(), DaemonError> {
+    reset_data_tmp(&config.data)?;
     let token = Token::load_or_create(&config.data)?;
     let endpoint = config.data.ipc_endpoint()?;
     let mut listener = Listener::bind(&endpoint)?;
@@ -910,5 +926,33 @@ async fn forward_events(
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_data_tmp_removes_old_contents() {
+        let exe = std::env::current_exe().expect("test exe");
+        let root = exe
+            .parent()
+            .expect("deps dir")
+            .join("forge-daemon-reset-tmp");
+        let _ = std::fs::remove_dir_all(&root);
+        let data = forge_paths::DataDir::from_flag(&root).expect("data");
+        let nested = data.tmp_dir().expect("tmp").join("nested");
+        std::fs::create_dir_all(&nested).expect("nested");
+        std::fs::write(nested.join("old.txt"), b"old").expect("write");
+
+        reset_data_tmp(&data).expect("reset");
+
+        let entries = std::fs::read_dir(data.tmp_dir().expect("tmp"))
+            .expect("read tmp")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("entries");
+        assert!(entries.is_empty(), "entries: {entries:?}");
     }
 }

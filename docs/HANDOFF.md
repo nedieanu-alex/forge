@@ -28,13 +28,13 @@ The user is away and wants you to **continue autonomously through the roadmap (M
 - Open items for the user (don't block on them): screenshot sign-off M3–M6; Ask through the claude CLI costs ≈ $0.18/question (claude's own figure) → consider an API-key/other-engine default for Ask; treeboss worktrees live on C: (user's tool); macOS never compiled; CodeGraph never installed (real index unverified); sidebar "Ask model" menu keys off the session engine for pair sessions.
 
 ## Read first, in this order
-`CLAUDE.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/LOCAL-FIRST.md`, `docs/AGENT-TEAM.md`, `docs/DECISIONS.md` (D1–D112; M7's D113–D125 are only proposed in its plan), then `docs/plans/M2-engines.md` for how the engine layer was built and `docs/plans/M4-hydra.md`, `M5-ide.md`, `M6-index.md`, `M7-browser.md` for the milestones after it. The approved UI lives in `design/canvases/` (see `design/README.md`).
+`CLAUDE.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/LOCAL-FIRST.md`, `docs/AGENT-TEAM.md`, `docs/DECISIONS.md` (D1–D113; M7's D114–D126 are only proposed in its plan), then `docs/plans/M2-engines.md` for how the engine layer was built and `docs/plans/M4-hydra.md`, `M5-ide.md`, `M6-index.md`, `M7-browser.md` for the milestones after it. The approved UI lives in `design/canvases/` (see `design/README.md`).
 
 ## The goal
 Forge is a local-first Rust (egui/eframe) desktop app for Windows and macOS. It runs the AI coding CLIs already signed in on the PC (Claude Code, Codex, Cursor, opencode) as a team. It also has an IDE, an agent browser, live artifacts, an SEO app and automations. It has no cloud of its own and puts nothing on C:. The UI must look like the canvases, be fully functional, and be light and very fast.
 
 ## Where things stand (main at `0312f2b` or later, 2026-12-03)
-- **Whole workspace after the checkpoint fixes:** `cargo nextest run --workspace` 616 passed, 16 skipped (600 at `e1e3710`); `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` clean. IPC `PROTOCOL_VERSION` is 6 (D110). Decisions run to D112 (Windows PTY shells are created inside the kill-on-close job).
+- **Whole workspace after the checkpoint fixes:** `cargo nextest run --workspace` 616 passed, 16 skipped (600 at `e1e3710`); `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` clean. IPC `PROTOCOL_VERSION` is 6 (D110). Decisions run to D113 (Forge opens directly with a small per-user data folder).
 - **M3–M6 are built and checkpoint-passed on Windows on the real exe; none is signed off by the user, none has run on macOS.** They stay ◐ in the ROADMAP until the user signs off the screenshots, and M6 also until a real CodeGraph install. Two independent passes found defects, all fixed with tests that failed before: the code review of M4–M6 (14 defects, `docs/evidence/M6/review.txt`) and the real-exe checkpoint (run 1 FAIL with 5 defects: Ctrl+S, external-change conflict, gutter marks, cargo colours in the terminal, Hydra heads not created because the pair lead ran on the wrong engine and codex needed MCP approval; fixed in `848f644`, `66fff1e`, `dc5a0d6`, `43e2363`). Run 2 on the real exe passed, including a real Claude-led pair spawning two codex heads, merged by the lead. Summary: `docs/evidence/M6/checkpoint.txt`; reports `docs/evidence/M6/exe-test/REPORT.md` and `run2/REPORT.md`. One partial: the head Diff button showed nothing after the heads had closed (fix in progress).
 - **M0 Bootstrap: ☑ on Windows.**
   - 18-crate workspace; Rust 1.100.1 in `G:\Forge\.toolchain`.
@@ -43,7 +43,7 @@ Forge is a local-first Rust (egui/eframe) desktop app for Windows and macOS. It 
   - `scripts/c-watch` for before/after C: snapshots.
 - **M1 Paths, storage, daemon: ☑ on Windows.**
   - `forge-paths`:
-    - Data folder resolution: flag > pointer file next to the exe > native picker. A folder on C: is confirmed once.
+    - Data folder resolution: flag > pointer file next to the exe > the platform default. There is no first-run picker; an explicit pointer on C: is confirmed once.
     - `ProcessFence`: every child gets CREATE_NO_WINDOW, and the env is fenced while the user's existing Rust/Android installs are kept.
     - Also `InstallMap`, `cwatch`, and `os.rs`, the only unsafe module.
   - `forge-store`: SQLite with WAL, migrations, and temp_store=MEMORY.
@@ -91,7 +91,7 @@ Forge is a local-first Rust (egui/eframe) desktop app for Windows and macOS. It 
 - **Not proven:**
   - macOS code was never compiled or run (M3 adds the frameless chrome and traffic-lights path; M4–M6 add worktrees, PTYs, an installer). CI is manual-only (D26); run `gh workflow run CI --repo nedieanu-alex/forge` only if the user asks.
   - A real run of the code index: CodeGraph was never installed, so a real index and plan flags V1–V6 are unverified. Hydra with opencode as lead or head and opencode's MCP attach; Cursor CLI (not installed). Hydra with claude as lead and codex heads is proven on the real exe.
-  - The real folder picker and the C: message box were never shown on screen.
+  - The explicit-pointer C: confirmation box was never shown on screen.
 - **Open, noted for later:**
   - macOS: the fence redirects `XDG_DATA_HOME`/`XDG_CONFIG_HOME`, where opencode keeps its sign-in; check before macOS work. `ProcessFence::command()` (std path, used for version probes) still passes `PWD` through; only `spawn_in_process_tree` drops it (D62).
   - The runner's internal event queue is unbounded between the supervisor and the public channel; fine for M2, revisit if a consumer can stall for long.
@@ -121,7 +121,7 @@ Work through the ROADMAP in order, **one milestone at a time**: plan (`docs/plan
 2. **M4 — Hydra: built and checkpoint-passed** (fake-engine acceptance tests plus a real Claude-led pair with two codex heads on the real exe; see ROADMAP). Still to do: the user's screenshot sign-off, the head Diff button after heads close (fix in progress), opencode's MCP attach check. Lessons kept: a head survives the lead's interrupt, heads commit early, merge works after a head merged main (all have tests).
 3. **M5 — IDE mode: built and checkpoint-passed** (see ROADMAP). Cargo colours, Ctrl+S, conflict bar and gutter marks proven on the real exe. Still to do: the user's sign-off, terminal frame and idle-CPU measurements.
 4. **M6 — Code index + benchmark: built** (see ROADMAP). Still to do: the user installs CodeGraph (asking where), then verify V1–V6, run a real-engine benchmark for real numbers.
-5. **M7 — Agent browser: next** (`Browser.dc.html`, 2). Plan exists: `docs/plans/M7-browser.md` (its decisions D113–D125 stay proposed there until built). The build proceeds with the installer locked until the pins exist. Chrome for Testing only on request, to a folder the user picks; CDP via `chromey` (first spike: does it expose screencast, `Input.*`, `Emulation.*`). The sha256 pins for Chrome for Testing are not published (the JSON endpoints carry no checksums), so we must download the archives once to compute them: **ask the user's OK to download once into `G:\Forge\.tools` before doing it.**
+5. **M7 — Agent browser: next** (`Browser.dc.html`, 2). Plan exists: `docs/plans/M7-browser.md` (its decisions D114–D126 stay proposed there until built). The build proceeds with the installer locked until the pins exist. Chrome for Testing only on request, to a folder the user picks; CDP via `chromey` (first spike: does it expose screencast, `Input.*`, `Emulation.*`). The sha256 pins for Chrome for Testing are not published (the JSON endpoints carry no checksums), so we must download the archives once to compute them: **ask the user's OK to download once into `G:\Forge\.tools` before doing it.**
 6. **M8 — Settings, themes, MCP manager, Planner** (`SettingsAppearance.dc.html`, `Planner.dc.html`, 2). Settings pages for anything without a canvas need a canvas first.
 7. **M9 — Artifacts** (`Artifacts.dc.html`, 3). `wry` host, canvas MCP tools, token cost per edit. Write our own code (CLAUDE.md rule 5: no code from Anthropic's artifact canvas).
 8. **M10 — Evidence + REA** (`Evidence.dc.html`, 2). REA installed only on request, user-chosen folder.

@@ -32,7 +32,7 @@ pub struct DoctorReport {
 pub struct PathsSection {
     /// The data folder.
     pub data_dir: String,
-    /// `flag` or `pointer`.
+    /// `flag`, `pointer` or `default`.
     pub source: String,
     /// The folder holding `forge.exe`.
     pub exe_dir: String,
@@ -155,13 +155,21 @@ pub fn run_doctor(flag: Option<&Path>, json: bool) -> anyhow::Result<ExitCode> {
 /// Gather the report. Fails only when there is no data folder to look at.
 pub fn build_report(flag: Option<&Path>) -> anyhow::Result<DoctorReport> {
     let exe = resolve::exe_dir().context("cannot find the folder of forge.exe")?;
-    let found = resolve::resolve_no_prompt(flag, &exe)
-        .context("cannot resolve the data folder")?
-        .context("no data folder: pass --data-dir, or start Forge once to choose one")?;
+    let default = resolve::default_data_dir().context("cannot find the default data folder")?;
+    build_report_with(flag, &exe, &default)
+}
+
+fn build_report_with(
+    flag: Option<&Path>,
+    exe: &Path,
+    default: &Path,
+) -> anyhow::Result<DoctorReport> {
+    let found = resolve::resolve_or_default(flag, exe, default)
+        .context("cannot resolve the data folder")?;
     let source = match found.source {
         DataDirSource::Flag => "flag",
         DataDirSource::Pointer => "pointer",
-        DataDirSource::Picked => "picked",
+        DataDirSource::Default => "default",
     };
     let data = found.dir;
     let paths = PathsSection {
@@ -272,6 +280,23 @@ mod tests {
                 error: None,
             },
         }
+    }
+
+    #[test]
+    fn doctor_without_a_flag_or_pointer_uses_the_default() {
+        let test_exe = std::env::current_exe().expect("test exe");
+        let root = test_exe
+            .parent()
+            .expect("deps dir")
+            .join("forge-doctor-default");
+        let _ = std::fs::remove_dir_all(&root);
+        let exe = root.join("exe");
+        std::fs::create_dir_all(&exe).expect("exe");
+        let default = root.join("default");
+        let report = build_report_with(None, &exe, &default).expect("report");
+        assert_eq!(report.paths.source, "default");
+        assert_eq!(report.paths.data_dir, default.display().to_string());
+        assert!(!exe.join(resolve::POINTER_FILE_NAME).exists());
     }
 
     #[test]

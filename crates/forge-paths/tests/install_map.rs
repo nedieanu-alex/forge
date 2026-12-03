@@ -20,7 +20,7 @@ fn install(name: &str, path: &Path) -> NewInstall {
         path: path.to_path_buf(),
         installed_by: InstalledBy::Forge,
         project_root: None,
-        user_chosen_location: false,
+        user_chosen_location: true,
     }
 }
 
@@ -33,7 +33,7 @@ fn make_tool(dir: &Path, bytes: usize) {
 fn install_map_record_list_and_size() {
     let base = scratch("record");
     let data = DataDir::from_flag(&base.join("data")).expect("data");
-    let tool = data.tools_dir().expect("tools").join("ripgrep");
+    let tool = base.join("chosen-tools").join("ripgrep");
     make_tool(&tool, 1000);
     let mut map = InstallMap::open(&data).expect("open");
     assert!(map.list().is_empty());
@@ -48,7 +48,7 @@ fn install_map_record_list_and_size() {
 fn install_map_upserts_by_name_and_path() {
     let base = scratch("upsert");
     let data = DataDir::from_flag(&base.join("data")).expect("data");
-    let tool = data.tools_dir().expect("tools").join("t");
+    let tool = base.join("chosen-tools").join("t");
     make_tool(&tool, 10);
     let mut map = InstallMap::open(&data).expect("open");
     map.record(install("t", &tool)).expect("first");
@@ -58,7 +58,7 @@ fn install_map_upserts_by_name_and_path() {
     assert_eq!(map.list().len(), 1);
     assert_eq!(map.list()[0].version.as_deref(), Some("2.0"));
     // Same name, other path: a second entry.
-    let other = data.tools_dir().expect("tools").join("t2");
+    let other = base.join("chosen-tools").join("t2");
     make_tool(&other, 10);
     map.record(install("t", &other)).expect("other path");
     assert_eq!(map.list().len(), 2);
@@ -68,7 +68,7 @@ fn install_map_upserts_by_name_and_path() {
 fn install_map_persists_and_reloads() {
     let base = scratch("persist");
     let data = DataDir::from_flag(&base.join("data")).expect("data");
-    let tool = data.tools_dir().expect("tools").join("t");
+    let tool = base.join("chosen-tools").join("t");
     make_tool(&tool, 5);
     {
         let mut map = InstallMap::open(&data).expect("open");
@@ -95,8 +95,8 @@ fn install_map_persists_and_reloads() {
 fn install_map_forget_keeps_files_remove_deletes_them() {
     let base = scratch("forget");
     let data = DataDir::from_flag(&base.join("data")).expect("data");
-    let a = data.tools_dir().expect("tools").join("a");
-    let b = data.tools_dir().expect("tools").join("b");
+    let a = base.join("chosen-tools").join("a");
+    let b = base.join("chosen-tools").join("b");
     make_tool(&a, 1);
     make_tool(&b, 1);
     let mut map = InstallMap::open(&data).expect("open");
@@ -116,7 +116,7 @@ fn install_map_forget_keeps_files_remove_deletes_them() {
 fn install_map_remove_tolerates_already_deleted_files() {
     let base = scratch("gone");
     let data = DataDir::from_flag(&base.join("data")).expect("data");
-    let a = data.tools_dir().expect("tools").join("a");
+    let a = base.join("chosen-tools").join("a");
     make_tool(&a, 1);
     let mut map = InstallMap::open(&data).expect("open");
     map.record(install("a", &a)).expect("a");
@@ -129,7 +129,7 @@ fn install_map_remove_tolerates_already_deleted_files() {
 fn install_map_refresh_sizes_sees_growth() {
     let base = scratch("refresh");
     let data = DataDir::from_flag(&base.join("data")).expect("data");
-    let a = data.tools_dir().expect("tools").join("a");
+    let a = base.join("chosen-tools").join("a");
     make_tool(&a, 10);
     let mut map = InstallMap::open(&data).expect("open");
     map.record(install("a", &a)).expect("a");
@@ -159,26 +159,41 @@ fn install_map_rejects_paths_outside_roots_unless_user_chosen() {
     make_tool(&elsewhere, 1);
     let mut map = InstallMap::open(&data).expect("open");
 
+    let mut unchosen = install("x", &elsewhere);
+    unchosen.user_chosen_location = false;
     assert!(matches!(
-        map.record(install("x", &elsewhere)),
+        map.record(unchosen),
         Err(PathsError::OutsideAllowedRoots(_))
     ));
     // `..` cannot climb out of an allowed root.
     let sneaky = data.root().join("..").join("elsewhere").join("tool");
+    let mut sneaky_unchosen = install("x", &sneaky);
+    sneaky_unchosen.user_chosen_location = false;
     assert!(matches!(
-        map.record(install("x", &sneaky)),
+        map.record(sneaky_unchosen),
         Err(PathsError::OutsideAllowedRoots(_))
     ));
     // A relative path is refused.
+    let mut relative_unchosen = install("x", Path::new("relative/tool"));
+    relative_unchosen.user_chosen_location = false;
     assert!(matches!(
-        map.record(install("x", Path::new("relative/tool"))),
+        map.record(relative_unchosen),
         Err(PathsError::NotAbsolute(_))
+    ));
+    // Inside the data folder is not an implicit install location anymore: it is small state.
+    let in_data = data.root().join("tools").join("t");
+    let mut data_unchosen = install("d", &in_data);
+    data_unchosen.user_chosen_location = false;
+    assert!(matches!(
+        map.record(data_unchosen),
+        Err(PathsError::OutsideAllowedRoots(_))
     ));
     // Inside the project folder is fine when the project is named.
     let in_project = project.join(".forge").join("tools").join("t");
     make_tool(&in_project, 1);
     let mut with_project = install("p", &in_project);
     with_project.project_root = Some(project.clone());
+    with_project.user_chosen_location = false;
     map.record(with_project).expect("project path");
     // The user chose it.
     let mut chosen = install("x", &elsewhere);
@@ -194,12 +209,15 @@ fn record_rejects_data_root_and_project_root_themselves() {
     let project = base.join("proj");
     std::fs::create_dir_all(&project).expect("project");
     let mut map = InstallMap::open(&data).expect("open");
+    let mut data_root = install("d", data.root());
+    data_root.user_chosen_location = false;
     assert!(matches!(
-        map.record(install("d", data.root())),
+        map.record(data_root),
         Err(PathsError::OutsideAllowedRoots(_))
     ));
     let mut p = install("p", &project);
     p.project_root = Some(project.clone());
+    p.user_chosen_location = false;
     assert!(matches!(
         map.record(p),
         Err(PathsError::OutsideAllowedRoots(_))
