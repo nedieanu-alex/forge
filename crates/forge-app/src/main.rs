@@ -321,10 +321,7 @@ fn run() -> anyhow::Result<ExitCode> {
             .transpose()
             .context("invalid --data-dir")?
     } else {
-        match data_folder::resolve_for_ui(cli.data_dir.as_deref())? {
-            Some(data) => Some(data),
-            None => return Ok(ExitCode::SUCCESS), // cancelled the picker: nothing written
-        }
+        Some(data_folder::resolve_for_ui(cli.data_dir.as_deref())?)
     };
     let _log = logging::init(data.as_ref(), level, "forge")?;
     // Connect to (or start) the daemon in the background; the first frame never waits for it.
@@ -383,12 +380,6 @@ fn run() -> anyhow::Result<ExitCode> {
             } else {
                 Shell::new(&cc.egui_ctx)
             };
-            if !screenshot_run
-                && let Some(data) = &data
-                && let Ok(tools) = data.tools_dir()
-            {
-                shell.set_index_default_dest(tools);
-            }
             if screenshot_run && std::env::var_os("FORGE_SHOT_IDE").is_some() {
                 shell.set_layout_mode(forge_ui::ide::LayoutMode::Ide);
             }
@@ -431,13 +422,12 @@ fn run() -> anyhow::Result<ExitCode> {
     Ok(exit_code(status.as_ref()))
 }
 
-/// The data folder for a headless command: `--data-dir` or the saved pointer, never a question.
+/// The data folder for a headless command: `--data-dir`, the saved pointer, or the default.
 fn headless_data(cli: &Cli) -> anyhow::Result<DataDir> {
     let exe = forge_paths::resolve::exe_dir().context("cannot find the folder of forge.exe")?;
-    forge_paths::resolve::resolve_no_prompt(cli.data_dir.as_deref(), &exe)
-        .context("cannot resolve the data folder")?
+    forge_paths::resolve::resolve(cli.data_dir.as_deref(), &exe)
+        .context("cannot resolve the data folder")
         .map(|found| found.dir)
-        .context("no data folder: pass --data-dir, or start Forge once to choose one")
 }
 
 /// `forge daemon|doctor|ping`: no window, no questions. Everything except the daemon itself

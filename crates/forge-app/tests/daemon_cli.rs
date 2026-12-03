@@ -231,21 +231,3 @@ fn doctor_json_reports_paths_ipc_store() {
     let report: Value = serde_json::from_slice(&after.stdout).expect("doctor json");
     assert_eq!(report["ipc"]["state"], "not running");
 }
-
-/// No flag and no pointer file: headless commands fail with a message, they never ask.
-#[test]
-fn doctor_without_a_data_folder_fails_and_never_prompts() {
-    let exe_dir = Path::new(forge()).parent().expect("exe dir");
-    if exe_dir.join("forge-data-dir.txt").exists() {
-        return; // a developer's pointer file is there; this case cannot be tested here
-    }
-    let mut cmd = Command::new(forge());
-    cmd.arg("doctor");
-    forge_paths::os::hide_child_console(&mut cmd);
-    let out = cmd.output().expect("run doctor");
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("no data folder"),
-        "{out:?}"
-    );
-}

@@ -115,6 +115,28 @@ pub struct Shell {
     sample_index_popup: bool,
 }
 
+/// A tool-install suggestion on the same drive as the project. Windows has drives; macOS does
+/// not, so there the dialog asks instead of inventing a folder under the per-user data folder.
+#[cfg(windows)]
+fn project_drive_tools(root: &std::path::Path) -> Option<PathBuf> {
+    use std::path::{Component, Prefix};
+
+    let Some(Component::Prefix(prefix)) = root.components().next() else {
+        return None;
+    };
+    let letter = match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
+        _ => return None,
+    };
+    let drive = PathBuf::from(format!("{}\\", letter as char));
+    Some(drive.join("ForgeTools"))
+}
+
+#[cfg(not(windows))]
+fn project_drive_tools(_root: &std::path::Path) -> Option<PathBuf> {
+    None
+}
+
 impl Shell {
     /// Install fonts, image loaders and the Forge Dark theme on `ctx`.
     pub fn new(ctx: &egui::Context) -> Self {
@@ -183,6 +205,9 @@ impl Shell {
     /// choice in the store kv).
     pub fn open_project(&mut self, root: PathBuf) {
         self.save_project_layout();
+        if let Some(dest) = project_drive_tools(&root) {
+            self.index_default_dest = Some(dest);
+        }
         if let Some(port) = &mut self.port {
             port.save_last_project(root.clone());
             port.open_project(root);
@@ -321,8 +346,8 @@ impl Shell {
         std::mem::take(&mut self.index_dest_clicked)
     }
 
-    /// The app sets the suggested install parent once (`<data>/tools`); the dialog pre-fills
-    /// it and the native picker starts there.
+    /// The app sets the suggested install parent when it has a safe project-drive suggestion;
+    /// otherwise the dialog starts with no folder and asks the user to choose one.
     pub fn set_index_default_dest(&mut self, dest: PathBuf) {
         self.index_default_dest = Some(dest);
     }
@@ -354,8 +379,14 @@ impl Shell {
     fn apply_index_action(&mut self, action: IndexAction) {
         match action {
             IndexAction::OpenInstall => {
+                let suggested = self.index_default_dest.clone().or_else(|| {
+                    self.state
+                        .project
+                        .as_ref()
+                        .and_then(|project| project_drive_tools(&project.root))
+                });
                 let dialog = InstallDialog {
-                    dest: self.index_default_dest.clone(),
+                    dest: suggested,
                     ..InstallDialog::default()
                 };
                 let dest = dialog.dest.clone();
