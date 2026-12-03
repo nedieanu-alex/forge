@@ -13,6 +13,7 @@ struct Harness {
     time: f64,
     size: egui::Vec2,
     texts: Vec<String>,
+    repaint_delay: std::time::Duration,
 }
 
 fn collect_text(shape: &Shape, out: &mut Vec<String>) {
@@ -38,6 +39,7 @@ impl Harness {
             time: 0.0,
             size,
             texts: Vec::new(),
+            repaint_delay: std::time::Duration::MAX,
         }
     }
 
@@ -52,6 +54,11 @@ impl Harness {
         let mut out = None;
         let Harness { ctx, shell, .. } = self;
         let mut full = ctx.run_ui(input, |ui| out = Some(shell.show(ui)));
+        self.repaint_delay = full
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|output| output.repaint_delay)
+            .unwrap_or(std::time::Duration::MAX);
         full.textures_delta.clear();
         self.texts.clear();
         for clipped in &full.shapes {
@@ -125,6 +132,329 @@ fn ide_switch_persists_per_project() {
 }
 
 #[test]
+fn ctrl_s_through_shell_saves_dirty_editor() {
+    use forge_core::{Project, ProjectId};
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let root = std::env::temp_dir().join(format!(
+        "forge-shell-save-test-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root).expect("create project fixture");
+    let file = root.join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").expect("write source fixture");
+
+    let mut h = Harness::new(1.0);
+    h.shell.agent_state_mut().project = Some(Project {
+        id: ProjectId(1),
+        root: root.clone(),
+        name: "save-test".to_owned(),
+        created_at_ms: forge_core::now_ms(),
+    });
+    h.shell.set_layout_mode(LayoutMode::Ide);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.shell
+        .open_ide_file_for_test(file.clone())
+        .expect("open editor fixture");
+    let center = h.frame(vec![]).center;
+    h.click(Pos2::new(center.center().x, center.top() + 90.0));
+    h.frame(vec![Event::Text("// typed in the editor\n".to_owned())]);
+    h.frame(vec![]);
+    assert!(
+        h.shell.ide_active_dirty_for_test(),
+        "the real editor input path should mark the buffer dirty before saving"
+    );
+
+    let key = |pressed| Event::Key {
+        key: Key::S,
+        physical_key: Some(Key::S),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::CTRL,
+    };
+    h.frame(vec![Event::ModifiersChanged(Modifiers::CTRL), key(true)]);
+    h.frame(vec![key(false), Event::ModifiersChanged(Modifiers::NONE)]);
+    h.frame(vec![]);
+
+    let disk = std::fs::read_to_string(&file).expect("read saved fixture");
+    assert!(
+        disk.contains("// typed in the editor"),
+        "Ctrl+S through the shell input path must save the editor buffer; disk: {disk:?}"
+    );
+    assert!(
+        !h.shell.ide_active_dirty_for_test(),
+        "the tab should be clean after Ctrl+S saves"
+    );
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_dir(root);
+}
+
+#[test]
+fn external_change_with_dirty_editor_shows_conflict_bar() {
+    use forge_core::{Project, ProjectId};
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let root = std::env::temp_dir().join(format!(
+        "forge-shell-external-test-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root).expect("create project fixture");
+    let file = root.join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").expect("write source fixture");
+
+    let mut h = Harness::new(1.0);
+    h.shell.agent_state_mut().project = Some(Project {
+        id: ProjectId(1),
+        root: root.clone(),
+        name: "external-test".to_owned(),
+        created_at_ms: forge_core::now_ms(),
+    });
+    h.shell.set_layout_mode(LayoutMode::Ide);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.shell
+        .open_ide_file_for_test(file.clone())
+        .expect("open editor fixture");
+    let center = h.frame(vec![]).center;
+    h.click(Pos2::new(center.center().x, center.top() + 90.0));
+    h.frame(vec![Event::Text("// unsaved local edit\n".to_owned())]);
+    h.frame(vec![]);
+    assert!(h.shell.ide_active_dirty_for_test());
+
+    std::fs::write(&file, "fn main() {}\n// external change\n").expect("external write");
+    let mut saw_conflict = false;
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.frame(vec![]);
+        if h.has_text("File changed on disk —") {
+            saw_conflict = true;
+            break;
+        }
+    }
+
+    assert!(
+        saw_conflict,
+        "an external change while the buffer is dirty must show the conflict bar; texts: {:?}",
+        h.texts
+    );
+    assert!(
+        h.shell.ide_active_dirty_for_test(),
+        "the dirty buffer must not be overwritten by the external change"
+    );
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_dir(root);
+}
+
+#[test]
+fn external_change_with_clean_editor_reloads_without_conflict() {
+    use forge_core::{Project, ProjectId};
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let root = std::env::temp_dir().join(format!(
+        "forge-shell-clean-reload-test-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root).expect("create project fixture");
+    let file = root.join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").expect("write source fixture");
+
+    let mut h = Harness::new(1.0);
+    h.shell.agent_state_mut().project = Some(Project {
+        id: ProjectId(1),
+        root: root.clone(),
+        name: "clean-reload-test".to_owned(),
+        created_at_ms: forge_core::now_ms(),
+    });
+    h.shell.set_layout_mode(LayoutMode::Ide);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.shell
+        .open_ide_file_for_test(file.clone())
+        .expect("open editor fixture");
+    h.frame(vec![]);
+
+    std::fs::write(&file, "fn main() {}\n// external clean reload\n").expect("external write");
+    let mut reloaded = false;
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.frame(vec![]);
+        if h.texts
+            .iter()
+            .any(|text| text == "// external clean reload")
+        {
+            reloaded = true;
+            break;
+        }
+    }
+
+    assert!(
+        reloaded,
+        "a clean buffer should reload external content silently; texts: {:?}",
+        h.texts
+    );
+    assert!(
+        !h.has_text("File changed on disk —"),
+        "a clean reload must not show the conflict bar"
+    );
+    assert!(!h.shell.ide_active_dirty_for_test());
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_dir(root);
+}
+
+#[test]
+fn ctrl_s_on_externally_changed_dirty_editor_shows_conflict() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let root = std::env::temp_dir().join(format!(
+        "forge-shell-save-conflict-test-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root).expect("create project fixture");
+    let file = root.join("main.rs");
+    std::fs::write(&file, "fn main() {}\n").expect("write source fixture");
+
+    // No project is attached here, so the polling watcher is disabled and the first possible
+    // conflict source is the real Ctrl+S input path itself.
+    let mut h = Harness::new(1.0);
+    h.shell.set_layout_mode(LayoutMode::Ide);
+    h.frame(vec![]);
+    h.shell
+        .open_ide_file_for_test(file.clone())
+        .expect("open editor fixture");
+    let center = h.frame(vec![]).center;
+    h.click(Pos2::new(center.center().x, center.top() + 90.0));
+    h.frame(vec![Event::Text("// unsaved local edit\n".to_owned())]);
+    h.frame(vec![]);
+    assert!(h.shell.ide_active_dirty_for_test());
+    std::fs::write(&file, "fn main() {}\n// external change\n").expect("external write");
+
+    let key = |pressed| Event::Key {
+        key: Key::S,
+        physical_key: Some(Key::S),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::CTRL,
+    };
+    h.frame(vec![Event::ModifiersChanged(Modifiers::CTRL), key(true)]);
+    h.frame(vec![key(false), Event::ModifiersChanged(Modifiers::NONE)]);
+
+    assert!(
+        h.has_text("File changed on disk —"),
+        "Ctrl+S must surface the disk conflict instead of overwriting; texts: {:?}",
+        h.texts
+    );
+    let disk = std::fs::read_to_string(&file).expect("read conflict fixture");
+    assert!(
+        disk.contains("// external change") && !disk.contains("// unsaved local edit"),
+        "the conflicting save must not overwrite the external version: {disk:?}"
+    );
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_dir(root);
+}
+
+#[test]
+fn gutter_bases_from_repo_replies_schedule_repaint_and_paint_marks() {
+    use forge_core::agent::{SessionRow, SessionSettings, SessionStatus};
+    use forge_core::ipc_repo::RepoBlobRef;
+    use forge_core::{Project, ProjectId, Session, SessionId};
+    use forge_ui::editor::GutterMark;
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let root = std::env::temp_dir().join(format!(
+        "forge-shell-gutter-test-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&root).expect("create project fixture");
+    let file = root.join("main.rs");
+    let current = "fn main() {}\n// agent addition\n";
+    std::fs::write(&file, current).expect("write source fixture");
+
+    let project = ProjectId(1);
+    let session = SessionId(7);
+    let now = forge_core::now_ms();
+    let mut port = FakePort::new();
+    port.push_blob_reply(
+        RepoBlobRef::Checkpoint {
+            session,
+            checkpoint: 1,
+        },
+        "main.rs",
+        current.as_bytes(),
+    );
+
+    let mut h = Harness::new(1.0);
+    h.shell.set_port(Box::new(port));
+    {
+        let state = h.shell.agent_state_mut();
+        state.project = Some(Project {
+            id: project,
+            root: root.clone(),
+            name: "gutter-test".to_owned(),
+            created_at_ms: now,
+        });
+        state.selected = Some(session);
+        state.sessions = vec![SessionRow {
+            session: Session {
+                id: session,
+                project,
+                title: "session".to_owned(),
+                created_at_ms: now,
+            },
+            status: SessionStatus::Idle,
+            last_active_ms: now,
+            checkpoint: Some(1),
+            settings: SessionSettings::default(),
+        }];
+    }
+    h.shell.set_layout_mode(LayoutMode::Ide);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.shell
+        .open_ide_file_for_test(file.clone())
+        .expect("open editor fixture");
+
+    h.frame(vec![]); // issues the blob requests
+    h.frame(vec![]); // applies their replies and notices the base revision change
+    assert!(
+        h.repaint_delay < std::time::Duration::MAX,
+        "a gutter-base change must schedule the frame that recomputes marks; delay: {:?}",
+        h.repaint_delay
+    );
+
+    let mut mark = None;
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        h.frame(vec![]);
+        mark = h.shell.ide_active_gutter_mark_for_test(1);
+        if mark.is_some() {
+            break;
+        }
+    }
+    assert_eq!(
+        mark,
+        Some(GutterMark::Agent),
+        "the post-turn checkpoint blob should make the agent-added line green"
+    );
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_dir(root);
+}
+
+#[test]
 fn ide_sample_uses_real_editor_buffer() {
     let ctx = Context::default();
     let mut shell = Shell::new_sample(&ctx);
@@ -189,7 +519,7 @@ fn disabled_menu_items_do_not_close_the_menu_or_change_anything() {
     h.click(button.center());
     assert!(egui::Popup::is_any_open(&h.ctx));
     // Layout: popup top ~ button bottom + 4; header ~22 px, "No project" ~30 px, divider ~13 px,
-    // then "Open folder…" (now enabled) ~30 px: +120 lands in the still-disabled "Clone" row.
+    // then "Open folderâ€¦" (now enabled) ~30 px: +120 lands in the still-disabled "Clone" row.
     let probe = Pos2::new(button.left() + 40.0, button.bottom() + 4.0 + 120.0);
     let layer = h.ctx.layer_id_at(probe).expect("a layer under the probe");
     assert_ne!(

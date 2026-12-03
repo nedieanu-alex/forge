@@ -288,6 +288,12 @@ impl Editor {
         self.highlight.pending()
     }
 
+    /// Whether the gutter input changed recently enough that a later frame is needed
+    /// to submit or apply its worker result.
+    pub(crate) fn gutter_needs_wakeup(&self) -> bool {
+        self.gutter.needs_wakeup()
+    }
+
     /// Service both background jobs. Called once per frame by the view.
     pub fn sync_background(&mut self) {
         let version = self.document.revision();

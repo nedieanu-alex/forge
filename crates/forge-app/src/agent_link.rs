@@ -1629,4 +1629,80 @@ three
             status.entries
         );
     }
+
+    #[test]
+    fn agent_link_reads_head_and_checkpoint_blobs() {
+        use forge_core::ipc_repo::{RepoBlobRef, RepoOutcome, RepoRequest};
+
+        let data = scratch("agent_link_repo_blobs");
+        let _daemon = InProcessDaemon::start(&data);
+        let project_root = data.root().join("repo-project");
+        std::fs::create_dir_all(&project_root).expect("project dir");
+        git(&project_root, &["init", "-b", "main"]);
+        git(&project_root, &["config", "user.email", "test@example.com"]);
+        git(&project_root, &["config", "user.name", "test"]);
+        std::fs::write(project_root.join("main.rs"), "fn main() {}\n").expect("write base");
+        git(&project_root, &["add", "main.rs"]);
+        git(&project_root, &["commit", "-m", "initial"]);
+        let initial = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&project_root)
+            .output()
+            .expect("git rev-parse runs");
+        assert!(initial.status.success(), "git rev-parse failed");
+        let initial = String::from_utf8(initial.stdout)
+            .expect("oid utf8")
+            .trim()
+            .to_owned();
+        std::fs::write(
+            project_root.join("main.rs"),
+            "fn main() {}\n// agent addition\n",
+        )
+        .expect("write agent version");
+        git(&project_root, &["add", "main.rs"]);
+        git(&project_root, &["commit", "-m", "agent snapshot"]);
+        git(
+            &project_root,
+            &["update-ref", "refs/forge/checkpoints/7/1", "HEAD"],
+        );
+        git(&project_root, &["reset", "--hard", &initial]);
+
+        let mut port = AgentLink::connect(&data);
+        port.open_project(project_root.clone());
+        let opened = wait_for_outcome(&mut port, PortOperation::OpenProject);
+        let PortOutcome::ProjectOpened { project, .. } = opened else {
+            panic!("wrong open outcome");
+        };
+
+        port.repo(RepoRequest::Blob {
+            project: project.id,
+            reference: RepoBlobRef::Head,
+            path: "main.rs".to_owned(),
+        });
+        let head = repo_result(&mut port);
+        assert!(
+            matches!(
+                &head,
+                RepoOutcome::Blob { data, .. } if data == b"fn main() {}\n"
+            ),
+            "HEAD blob did not round-trip through daemon repo IPC: {head:?}"
+        );
+
+        port.repo(RepoRequest::Blob {
+            project: project.id,
+            reference: RepoBlobRef::Checkpoint {
+                session: forge_core::SessionId(7),
+                checkpoint: 1,
+            },
+            path: "main.rs".to_owned(),
+        });
+        let checkpoint = repo_result(&mut port);
+        assert!(
+            matches!(
+                &checkpoint,
+                RepoOutcome::Blob { data, .. } if data == b"fn main() {}\n// agent addition\n"
+            ),
+            "checkpoint blob did not round-trip through daemon repo IPC: {checkpoint:?}"
+        );
+    }
 }

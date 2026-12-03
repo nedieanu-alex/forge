@@ -3,13 +3,14 @@
 pub mod activity;
 pub mod bottom;
 pub mod dev;
+mod editor_watch;
 pub mod explorer;
 pub mod paint;
 pub mod right;
 pub mod scm;
 pub mod terminal_view;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use egui::{CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, vec2};
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use activity::{ActivityAction, ActivityItem, show_activity_bar};
 use bottom::{BottomTab, show_bottom_panel};
+use editor_watch::{EditorWatchCommand, EditorWatchUpdate, EditorWatchWorker};
 use explorer::badges::badges_from_repo_entries;
 use explorer::{Explorer, ExplorerAction};
 use right::{RightPanelOutput, RightTab, show_right_panel};
@@ -128,11 +130,23 @@ pub struct IdeLayout {
     pub bottom_height: f32,
     tabs: Tabs,
     editor_error: Option<String>,
-    save_conflict: Option<PathBuf>,
+    save_conflict: BTreeSet<PathBuf>,
     close_confirm: Option<usize>,
     project_root: Option<PathBuf>,
     gutter_bases: HashMap<PathBuf, GutterBaseRequest>,
+    editor_watch: Option<EditorWatchWorker>,
+    editor_watch_rx: Option<std::sync::mpsc::Receiver<EditorWatchUpdate>>,
+    editor_watch_generation: u64,
+    editor_watch_files: Vec<(PathBuf, Option<u64>)>,
     sample_loaded: bool,
+}
+
+fn consume_save_shortcut(ui: &mut Ui) -> bool {
+    ui.input_mut(|input| {
+        input.consume_key(egui::Modifiers::COMMAND, egui::Key::S)
+            || (!cfg!(target_os = "macos")
+                && input.consume_key(egui::Modifiers::CTRL, egui::Key::S))
+    })
 }
 
 impl IdeLayout {
@@ -154,10 +168,14 @@ impl IdeLayout {
             bottom_height: theme.sizes.bottom_panel,
             tabs: Tabs::new(),
             editor_error: None,
-            save_conflict: None,
+            save_conflict: BTreeSet::new(),
             close_confirm: None,
             project_root: None,
             gutter_bases: HashMap::new(),
+            editor_watch: None,
+            editor_watch_rx: None,
+            editor_watch_generation: 0,
+            editor_watch_files: Vec::new(),
             sample_loaded: false,
         }
     }
@@ -187,8 +205,10 @@ impl IdeLayout {
         self.gutter_bases.clear();
         self.tabs = Tabs::new();
         self.editor_error = None;
-        self.save_conflict = None;
+        self.save_conflict.clear();
         self.close_confirm = None;
+        self.editor_watch_files.clear();
+        self.editor_watch_generation = self.editor_watch_generation.wrapping_add(1);
         if sample_mode {
             self.explorer.load_sample();
             self.scm.load_sample();
@@ -218,6 +238,36 @@ impl IdeLayout {
             Ok(()) => self.editor_error = None,
             Err(err) => self.editor_error = Some(err),
         }
+    }
+
+    /// Open a file for tests that drive the full shell input path.
+    #[doc(hidden)]
+    pub fn open_file_for_test(&mut self, path: PathBuf) -> Result<(), String> {
+        if path.starts_with("sample-project") {
+            self.open_sample_file(path)
+        } else {
+            self.tabs
+                .open(&path)
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        }
+    }
+
+    /// Whether the active editor is dirty; test-only observability.
+    #[doc(hidden)]
+    pub fn active_dirty_for_test(&self) -> bool {
+        self.tabs
+            .active_editor_ref()
+            .is_some_and(|editor| editor.document().is_dirty())
+    }
+
+    /// Gutter mark on one active-editor line; test-only observability.
+    #[doc(hidden)]
+    pub fn active_gutter_mark_for_test(&self, line: usize) -> Option<crate::editor::GutterMark> {
+        self.tabs
+            .active_editor_ref()
+            .and_then(|editor| editor.gutter_marks())
+            .and_then(|marks| marks.at(line))
     }
 
     fn open_sample_file(&mut self, path: PathBuf) -> Result<(), String> {
@@ -252,6 +302,10 @@ impl IdeLayout {
         let bottom_visible = visibility.bottom;
         let right_visible = visibility.right;
         self.sync_project(project_root, sample_mode, ui.ctx());
+        if consume_save_shortcut(ui) {
+            self.save_active_editor();
+        }
+        self.sync_editor_watch(ui.ctx(), !sample_mode && project_root.is_some());
         let mut port = port;
         if !sample_mode {
             let terminal_project = state
@@ -630,6 +684,111 @@ impl IdeLayout {
         }
     }
 
+    fn sync_editor_watch(&mut self, ctx: &egui::Context, enabled: bool) {
+        if !enabled {
+            self.editor_watch = None;
+            self.editor_watch_rx = None;
+            self.editor_watch_files.clear();
+            return;
+        }
+        if self.editor_watch.is_none() {
+            let (worker, rx) = EditorWatchWorker::start(ctx.clone());
+            self.editor_watch = Some(worker);
+            self.editor_watch_rx = Some(rx);
+            self.editor_watch_files.clear();
+        }
+        let files: Vec<(PathBuf, Option<u64>)> = self
+            .tabs
+            .editors()
+            .iter()
+            .map(|editor| {
+                (
+                    editor.document().path().to_path_buf(),
+                    editor.document().disk_fingerprint(),
+                )
+            })
+            .collect();
+        if files != self.editor_watch_files {
+            self.editor_watch_generation = self.editor_watch_generation.wrapping_add(1);
+            if let Some(worker) = &self.editor_watch {
+                worker.send(EditorWatchCommand::SetFiles {
+                    generation: self.editor_watch_generation,
+                    files: files.clone(),
+                });
+            }
+            self.editor_watch_files = files;
+        }
+        let Some(rx) = &self.editor_watch_rx else {
+            return;
+        };
+        let mut updates = Vec::new();
+        while let Ok(update) = rx.try_recv() {
+            if update.generation == self.editor_watch_generation {
+                updates.push(update);
+            }
+        }
+        for update in updates {
+            self.apply_editor_watch_update(update);
+        }
+    }
+
+    fn apply_editor_watch_update(&mut self, update: EditorWatchUpdate) {
+        for (path, _disk) in update.changed {
+            let Some(index) = self
+                .tabs
+                .editors()
+                .iter()
+                .position(|editor| editor.document().path() == path)
+            else {
+                continue;
+            };
+            let dirty = self
+                .tabs
+                .editor(index)
+                .is_some_and(|editor| editor.document().is_dirty());
+            if dirty {
+                self.save_conflict.insert(path);
+                continue;
+            }
+            let result = self
+                .tabs
+                .editor_mut(index)
+                .map(|editor| editor.reload_discarding_changes());
+            match result {
+                Some(Ok(())) => {
+                    self.save_conflict.remove(&path);
+                }
+                Some(Err(err)) => self.editor_error = Some(err.to_string()),
+                None => {}
+            }
+        }
+    }
+
+    fn save_active_editor(&mut self) {
+        let Some(path) = self.tabs.active_path().map(Path::to_path_buf) else {
+            return;
+        };
+        let Some(editor) = self.tabs.active_editor() else {
+            return;
+        };
+        match editor.save() {
+            Ok(SaveOutcome::Conflict) => {
+                self.save_conflict.insert(path);
+            }
+            Ok(SaveOutcome::Saved) => {
+                self.save_conflict.remove(&path);
+                self.scm.request_refresh();
+            }
+            Ok(SaveOutcome::Unchanged) => {
+                self.save_conflict.remove(&path);
+            }
+            Ok(SaveOutcome::ReadOnly) => {
+                self.editor_error = Some(format!("{} is read-only", file_name(&path)));
+            }
+            Err(err) => self.editor_error = Some(err.to_string()),
+        }
+    }
+
     fn show_editor_slot(
         &mut self,
         ui: &mut Ui,
@@ -748,7 +907,9 @@ impl IdeLayout {
                         self.close_confirm = None;
                     }
                     Some(Ok(SaveOutcome::Conflict)) => {
-                        self.save_conflict = path;
+                        if let Some(path) = path {
+                            self.save_conflict.insert(path);
+                        }
                         self.close_confirm = None;
                     }
                     Some(Ok(SaveOutcome::ReadOnly)) => {
@@ -762,12 +923,14 @@ impl IdeLayout {
     }
 
     fn show_save_conflict_bar(&mut self, ui: &mut Ui, theme: &Theme) {
-        let Some(conflict_path) = self.save_conflict.clone() else {
+        let Some(conflict_path) = self
+            .tabs
+            .active_path()
+            .filter(|path| self.save_conflict.contains(*path))
+            .map(Path::to_path_buf)
+        else {
             return;
         };
-        if self.tabs.active_path() != Some(conflict_path.as_path()) {
-            return;
-        }
         let name = file_name(&conflict_path);
         let mut choice = ConflictChoice::Pending;
         editor_bar(ui, theme, |ui| {
@@ -788,16 +951,22 @@ impl IdeLayout {
         });
         match choice {
             ConflictChoice::Pending => {}
-            ConflictChoice::CompareLater => self.save_conflict = None,
+            ConflictChoice::CompareLater => {
+                self.save_conflict.remove(&conflict_path);
+            }
             ConflictChoice::Reload => {
                 let result = self
                     .tabs
                     .active_editor()
                     .map(|editor| editor.reload_discarding_changes());
                 match result {
-                    Some(Ok(())) => self.save_conflict = None,
+                    Some(Ok(())) => {
+                        self.save_conflict.remove(&conflict_path);
+                    }
                     Some(Err(err)) => self.editor_error = Some(err.to_string()),
-                    None => self.save_conflict = None,
+                    None => {
+                        self.save_conflict.remove(&conflict_path);
+                    }
                 }
             }
             ConflictChoice::Overwrite => {
@@ -807,14 +976,16 @@ impl IdeLayout {
                     .map(|editor| editor.save_with_mode(SaveMode::Overwrite));
                 match result {
                     Some(Ok(SaveOutcome::Saved | SaveOutcome::Unchanged)) => {
-                        self.save_conflict = None;
+                        self.save_conflict.remove(&conflict_path);
                     }
                     Some(Ok(SaveOutcome::Conflict)) => {}
                     Some(Ok(SaveOutcome::ReadOnly)) => {
                         self.editor_error = Some(format!("{name} is read-only"));
                     }
                     Some(Err(err)) => self.editor_error = Some(err.to_string()),
-                    None => self.save_conflict = None,
+                    None => {
+                        self.save_conflict.remove(&conflict_path);
+                    }
                 }
             }
         }
@@ -824,10 +995,14 @@ impl IdeLayout {
         if let Some(outcome) = output.editor.save_outcome {
             let active_path = self.tabs.active_path().map(Path::to_path_buf);
             match outcome {
-                SaveOutcome::Conflict => self.save_conflict = active_path,
+                SaveOutcome::Conflict => {
+                    if let Some(path) = active_path {
+                        self.save_conflict.insert(path);
+                    }
+                }
                 SaveOutcome::Saved | SaveOutcome::Unchanged => {
-                    if self.save_conflict == active_path {
-                        self.save_conflict = None;
+                    if let Some(path) = active_path {
+                        self.save_conflict.remove(&path);
                     }
                     if outcome == SaveOutcome::Saved {
                         self.scm.request_refresh();

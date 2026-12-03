@@ -46,6 +46,10 @@ impl EditorView {
     /// still contributes the full virtual height to the scrollbar.
     pub fn show(ui: &mut Ui, editor: &mut Editor, theme: &Theme) -> EditorOutput {
         editor.sync_background();
+        if editor.gutter_needs_wakeup() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(30));
+        }
         let mut output = EditorOutput::default();
         show_find_bar(ui, editor, theme);
 
