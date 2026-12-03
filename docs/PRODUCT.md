@@ -42,7 +42,7 @@ Explorer with git badges · editor tabs (syntax highlighting, change gutter show
 - **Design** (project design system: colours, type, components that artifacts and agents build from) — suggested, confirm with the user before building.
 
 ## 6. Agent browser (`Browser`)
-- A real Chrome (Chrome for Testing, pinned, installed only when the user asks) driven over CDP (`chromey` crate). Streamed live into the panel (screencast); input forwarded on **Take over**.
+- A real Chrome (Chrome for Testing, pinned, installed only when the user asks) driven over CDP by our own thin client over `tokio-tungstenite` (D124). Streamed live into the panel (screencast); input forwarded on **Take over**.
 - One tab per agent, plus **My tabs** for the user. Address bar, **LIVE** badge, **Pause / Take over / Stop**.
 - Device presets: desktop 1440, laptop 1280, tablet 820, phone 390 (width, height, DPR, touch), switchable instantly.
 - Side panel: the agent's steps (navigate, click, assert, screenshot…) with times; "Steer the agent" box read before its next step; console, network and elements panels; recording.

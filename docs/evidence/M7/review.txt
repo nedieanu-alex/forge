@@ -10,10 +10,10 @@ Worker: trb/worker/e97d715867
 6. Deferred. control() has no project check. Hardening only, deferred to the final security audit as instructed.
 7. Fixed. Durable browser.tab rows strip URL query and fragment. Navigate step text strips the same suffix for agent and user navigation. Tests: durable_tab_event_strips_url_query and durable_user_step_strips_url_query. Both failed before with oauth-secret and fragment-secret present; they pass after.
 8. Fixed. BrowserReply::Shot png serializes as base64 instead of a JSON number array. Test: shot_png_serializes_as_base64. It failed before with Array [Number(112), ...]; it passes after. screenshot_reply_has_image_block_and_path stays green.
-9. UI-link side. Fixed by the UI head, not this slice.
-10. UI-link side. Fixed by the UI head, not this slice.
+9. Fixed (UI link). A full input queue could drop a key-up and a queue error was silent. Tests: full_input_queue_never_drops_key_up (forge-app browser_link.rs), input_queue_error_becomes_a_visible_banner (forge-ui tests/browser.rs). Both failed first.
+10. Fixed (UI link). Link reconnect loops had no backoff. Capped backoff 250 ms to 3 s on all link reconnect loops; the durable worker subscribes only to the open project's topic. Test: durable_worker_backs_off_when_daemon_is_down (forge-app browser_link.rs); failed first.
 11. Fixed. can_back is derived from Page.getNavigationHistory after top-level frameNavigated. Test: can_back_true_after_second_navigation. It failed before with can_back false; it passes after.
-12. UI-link side. Fixed by the UI head, not this slice.
+12. Fixed (UI link). Closed or vanished tabs kept stale subscriptions. Tests: closed_tab_leaves_desired_set (forge-app browser_link.rs), vanished_selected_tab_unsubscribes_stale_subscription (forge-ui tests/browser.rs). Both failed first.
 
 Verification on this branch:
 - cargo fmt --check: PASS.

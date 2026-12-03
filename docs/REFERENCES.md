@@ -16,7 +16,7 @@ Study behaviour and docs; **never copy source** from TreeBoss, Strux, Specframe 
 |---|---|---|
 | egui / eframe | https://github.com/emilk/egui | UI (MIT/Apache) |
 | wry | https://github.com/tauri-apps/wry | system web view for the canvas |
-| chromey | https://docs.rs/chromey | CDP client, Chrome for Testing fetcher (fork of chromiumoxide) |
+| tokio-tungstenite | https://docs.rs/tokio-tungstenite | WebSocket transport under Forge's own thin CDP client (D124; `chromey` was evaluated and not used) |
 | rusqlite | https://docs.rs/rusqlite | SQLite (bundled) |
 | Turso | https://github.com/tursodatabase/turso | future store option (Rust SQLite rewrite, MIT) |
 | gix | https://github.com/GitoxideLabs/gitoxide | git |
