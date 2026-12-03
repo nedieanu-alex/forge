@@ -621,7 +621,7 @@ async fn handle_request(
                     "exactly one of cap or lead is required",
                 )),
             }?;
-            Ok((Reply::Heads(reply), None))
+            Ok((Reply::Heads { reply }, None))
         }
     }
 }
