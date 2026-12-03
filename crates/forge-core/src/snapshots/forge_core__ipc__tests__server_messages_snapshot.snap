@@ -5,7 +5,7 @@ expression: msgs
 [
   {
     "t": "welcome",
-    "protocol": 9,
+    "protocol": 10,
     "daemon_pid": 42
   },
   {
@@ -322,6 +322,23 @@ expression: msgs
     "reason": {
       "code": "bad_token",
       "message": "bad token"
+    }
+  },
+  {
+    "t": "response",
+    "id": 19,
+    "result": {
+      "Ok": {
+        "r": "projects",
+        "projects": [
+          {
+            "id": 1,
+            "root": "project",
+            "name": "project",
+            "created_at_ms": 50
+          }
+        ]
+      }
     }
   }
 ]

@@ -16,7 +16,7 @@ use crate::ipc_term::{TermBytes, TermId, TermReply, TermRequest};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -117,6 +117,8 @@ pub enum Request {
         /// Absolute project folder.
         root: PathBuf,
     },
+    /// Known projects whose folder still exists, most recently used first.
+    ListProjects,
     /// List the sessions of one project.
     ListSessions {
         /// The project.
@@ -278,6 +280,11 @@ pub enum Reply {
         project: Project,
         /// Current git branch, when the root is a git repository.
         branch: Option<String>,
+    },
+    /// Answer to `ListProjects`.
+    Projects {
+        /// Most recently used first.
+        projects: Vec<Project>,
     },
     /// Answer to `ListSessions`.
     Sessions {
@@ -592,6 +599,10 @@ mod tests {
                     },
                 },
             },
+            ClientMsg::Request {
+                id: 19,
+                req: Request::ListProjects,
+            },
         ];
         insta::assert_json_snapshot!(msgs);
     }
@@ -752,6 +763,12 @@ mod tests {
                     code: IpcErrorCode::BadToken,
                     message: "bad token".into(),
                 },
+            },
+            ServerMsg::Response {
+                id: 19,
+                result: Ok(Reply::Projects {
+                    projects: vec![project()],
+                }),
             },
         ];
         insta::assert_json_snapshot!(msgs);

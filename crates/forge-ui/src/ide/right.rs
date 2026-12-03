@@ -75,10 +75,16 @@ fn agent_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState, rect: Rect) -
     let c = theme.colors;
     let mut output = RightPanelOutput::default();
     let Some(session_id) = state.selected else {
+        // Without a project the button opens the folder picker (the shell decides).
+        let (title, button_label) = if state.project.is_some() {
+            ("No session selected", "New session")
+        } else {
+            ("Open a folder to start", crate::copy::MENU_OPEN_FOLDER)
+        };
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
-            "Start a session",
+            title,
             font_regular(theme.text.dense),
             c.text_muted,
         );
@@ -101,7 +107,7 @@ fn agent_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState, rect: Rect) -
         ui.painter().text(
             button_rect.center(),
             Align2::CENTER_CENTER,
-            "Start a session",
+            button_label,
             font_regular(theme.text.small),
             c.text,
         );

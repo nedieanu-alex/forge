@@ -31,6 +31,7 @@ pub struct PortCommandId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortOperation {
     OpenProject,
+    ListProjects,
     ListSessions,
     CreateSession,
     StartTurn,
@@ -74,6 +75,10 @@ pub enum PortOutcome {
     ProjectOpened {
         project: Project,
         branch: Option<String>,
+    },
+    /// Known projects, most recently used first.
+    ProjectsListed {
+        projects: Vec<Project>,
     },
     SessionsListed {
         project: ProjectId,
@@ -201,6 +206,8 @@ pub enum PortEvent {
 /// What the agentic UI needs from the daemon. Every method is fire-and-forget.
 pub trait AgentPort: Send + 'static {
     fn open_project(&mut self, root: PathBuf) -> PortCommandId;
+    /// Known projects for the project menu. The reply is `ProjectsListed`.
+    fn list_projects(&mut self) -> PortCommandId;
     fn list_sessions(&mut self, project: ProjectId) -> PortCommandId;
     fn create_session(&mut self, project: ProjectId) -> PortCommandId;
     fn start_turn(&mut self, start: StartTurn) -> PortCommandId;
@@ -484,6 +491,14 @@ fn default_repo_outcome(request: &RepoRequest) -> RepoOutcome {
 }
 
 impl AgentPort for FakePort {
+    fn list_projects(&mut self) -> PortCommandId {
+        let projects = self.project.iter().cloned().collect();
+        self.issue(
+            PortOperation::ListProjects,
+            PortOutcome::ProjectsListed { projects },
+        )
+    }
+
     fn open_project(&mut self, root: PathBuf) -> PortCommandId {
         let project = self.project.clone().unwrap_or_else(|| {
             let name = root

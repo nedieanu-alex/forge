@@ -92,8 +92,7 @@ pub fn show_sessions(
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(theme.space.s12);
-            let plus = ui.add_enabled(
-                has_project,
+            let plus = ui.add(
                 egui::Button::new(RichText::new("+").size(theme.text.base).color(c.text_2))
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::NONE)
@@ -141,6 +140,18 @@ pub fn show_sessions(
                     .size(theme.text.small)
                     .color(c.text_disabled),
             );
+            ui.add_space(theme.space.s10);
+            if ui
+                .add(crate::shell::primary_button(
+                    theme,
+                    crate::copy::MENU_OPEN_FOLDER,
+                ))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                // No project: the shell turns this into the folder picker.
+                output.new_session = true;
+            }
         });
         return output;
     }
@@ -189,8 +200,7 @@ pub fn show_sessions(
     ui.horizontal(|ui| {
         ui.add_space(theme.space.s10);
         let width = (ui.available_width() - theme.space.s10).max(80.0);
-        let button = ui.add_enabled(
-            has_project,
+        let button = ui.add(
             egui::Button::new(
                 RichText::new("New session")
                     .font(font_medium(theme.text.dense))

@@ -334,7 +334,8 @@ impl IdeLayout {
                 .max_rect(activity_rect)
                 .layout(*ui.layout()),
         );
-        if let Some(action) = show_activity_bar(&mut activity_ui, theme, self.activity) {
+        if let Some(action) = show_activity_bar(&mut activity_ui, theme, self.activity, sample_mode)
+        {
             match action {
                 ActivityAction::ShowSessions => output.actions.push(IdeAction::SwitchToAgentic),
                 ActivityAction::ShowExplorer => self.activity = ActivityItem::Explorer,

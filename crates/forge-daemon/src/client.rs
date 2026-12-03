@@ -301,6 +301,14 @@ impl Client {
         }
     }
 
+    /// Known projects whose folder still exists, most recently used first.
+    pub async fn list_projects(&self) -> Result<Vec<forge_core::Project>, ClientError> {
+        match self.request(Request::ListProjects).await? {
+            Reply::Projects { projects } => Ok(projects),
+            other => unexpected(other),
+        }
+    }
+
     /// List sessions of a project.
     pub async fn list_sessions(&self, project: ProjectId) -> Result<Vec<SessionRow>, ClientError> {
         match self.request(Request::ListSessions { project }).await? {

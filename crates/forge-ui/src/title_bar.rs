@@ -37,6 +37,8 @@ pub fn agent_count_label(count: usize) -> String {
 pub struct TitleBarInput<'a> {
     pub app: &'a mut AppKind,
     pub project_name: Option<&'a str>,
+    /// Known projects for the project menu.
+    pub recent_projects: &'a [crate::project_menu::RecentProject],
     pub branch: Option<&'a str>,
     pub agents_running: usize,
     pub left_visible: &'a mut bool,
@@ -373,6 +375,7 @@ fn project_button_ui(
     center_y: f32,
     theme: &Theme,
     project: Option<&str>,
+    recent: &[project_menu::RecentProject],
 ) -> (Rect, f32) {
     let c = theme.colors;
     let pad_x = 11.0;
@@ -397,7 +400,7 @@ fn project_button_ui(
         vec2(ICON, ICON),
     );
     icons::CHEVRON_DOWN.paint(ui, chevron, c.text);
-    project_menu::show(&response, theme);
+    project_menu::show(&response, theme, recent);
     (rect, width)
 }
 
@@ -624,7 +627,14 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
             let (apps, used) = segmented_apps(ui, x, center_y, theme, input.app);
             out.app_rects = apps;
             x += used + theme.space.s8;
-            let (project, used) = project_button_ui(ui, x, center_y, theme, input.project_name);
+            let (project, used) = project_button_ui(
+                ui,
+                x,
+                center_y,
+                theme,
+                input.project_name,
+                input.recent_projects,
+            );
             out.project_button = project;
             x += used + theme.space.s8;
             if let Some(branch) = input.branch {

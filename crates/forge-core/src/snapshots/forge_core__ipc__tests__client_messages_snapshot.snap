@@ -6,7 +6,7 @@ expression: msgs
   {
     "t": "hello",
     "token": "sample-token",
-    "protocol": 9,
+    "protocol": 10,
     "client": "test"
   },
   {
@@ -183,6 +183,13 @@ expression: msgs
         "index_op": "explore",
         "query": "index owner"
       }
+    }
+  },
+  {
+    "t": "request",
+    "id": 19,
+    "req": {
+      "op": "list_projects"
     }
   }
 ]

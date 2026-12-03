@@ -196,6 +196,10 @@ pub struct AgentState {
     pub diff_view: Option<DiffViewState>,
     /// Code-index status for the status-bar chip and install dialog.
     pub index: IndexState,
+    /// Known projects for the project menu, most recently used first.
+    pub recent_projects: Vec<Project>,
+    /// Whether the project list is fresh; cleared when a project opens so the menu re-reads it.
+    pub projects_requested: bool,
 }
 
 impl Default for AgentState {
@@ -220,6 +224,8 @@ impl Default for AgentState {
             deleted_sessions: std::collections::HashSet::new(),
             pending_open_root: None,
             last_project_requested: false,
+            recent_projects: Vec::new(),
+            projects_requested: false,
             heads: HashMap::new(),
             heads_requested: std::collections::HashSet::new(),
             diff_view: None,
@@ -483,6 +489,7 @@ impl AgentState {
             }
             (PortOperation::OpenProject, Ok(PortOutcome::ProjectOpened { project, branch })) => {
                 self.branch = branch.clone();
+                self.projects_requested = false;
                 let changed = self.project.as_ref().map(|p| p.id) != Some(project.id);
                 self.project = Some(project.clone());
                 if changed {
@@ -508,6 +515,9 @@ impl AgentState {
                         self.selected = self.sessions.first().map(|row| row.session.id);
                     }
                 }
+            }
+            (PortOperation::ListProjects, Ok(PortOutcome::ProjectsListed { projects })) => {
+                self.recent_projects = projects.clone();
             }
             (PortOperation::Engines, Ok(PortOutcome::Engines { engines })) => {
                 self.engines = engines.clone();

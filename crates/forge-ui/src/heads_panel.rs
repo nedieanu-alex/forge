@@ -10,6 +10,11 @@ use crate::heads::lines::HeadLineKind;
 use crate::heads::model::{HeadUi, HeadsModel, head_display_name};
 use crate::theme::{Theme, font_regular, font_semibold};
 
+/// Canvas height of a head card's live log.
+const HEAD_LOG_HEIGHT: f32 = 118.0;
+/// Canvas height of one log row.
+const HEAD_LOG_ROW: f32 = 17.0;
+
 /// The heads panel's empty-state copy, so tests can pin it.
 pub const HEADS_EMPTY_TITLE: &str = "No heads yet.";
 /// Empty copy for a pair-led session before the lead spawns its first head.
@@ -252,28 +257,47 @@ fn head_card(
             });
         }
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            ui.scope_builder(
-                egui::UiBuilder::new().layout(egui::Layout::top_down(egui::Align::Min)),
-                |ui| {
+        // Canvas: a fixed 118 px log of 17 px single-line rows (about 7 lines), newest kept in
+        // view. A horizontal row here would cap the scroll area at one row's height. A head with
+        // no output yet gets no empty box (the canvas's waiting card is one line).
+        if !head.lines.lines().is_empty() {
+            Frame::new()
+                .inner_margin(Margin {
+                    left: 10,
+                    right: 10,
+                    top: 0,
+                    bottom: 0,
+                })
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let width = ui.available_width();
                     egui::ScrollArea::vertical()
                         .id_salt(("head-lines", head.row.id))
-                        .max_height(118.0)
-                        .auto_shrink([false, true])
-                        .show_rows(ui, 17.0, head.lines.lines().len(), |ui, rows| {
+                        .max_height(HEAD_LOG_HEIGHT)
+                        .min_scrolled_height(HEAD_LOG_HEIGHT)
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .show_rows(ui, HEAD_LOG_ROW, head.lines.lines().len(), |ui, rows| {
                             for line in &head.lines.lines()[rows] {
-                                ui.label(
-                                    RichText::new(&line.text)
-                                        .monospace()
-                                        .size(theme.text.micro)
-                                        .color(line_colour(theme, line.kind)),
+                                ui.allocate_ui_with_layout(
+                                    vec2(width, HEAD_LOG_ROW),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&line.text)
+                                                    .monospace()
+                                                    .size(theme.text.micro)
+                                                    .color(line_colour(theme, line.kind)),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
                                 );
                             }
                         });
-                },
-            );
-        });
+                });
+        }
         ui.add_space(5.0);
         ui.painter().hline(
             ui.max_rect().x_range(),
@@ -365,7 +389,7 @@ fn empty_panel(ui: &mut Ui, theme: &Theme, pair_on: bool) {
         if !pair_on {
             ui.add_space(4.0);
             ui.label(
-                RichText::new("When a Hydra pair is on,\nthe lead spawns them here.")
+                RichText::new("Pick a pair under \u{201c}Pair\u{201d} in the composer;\nthe lead then spawns heads here.")
                     .size(theme.text.small)
                     .color(c.text_disabled),
             );

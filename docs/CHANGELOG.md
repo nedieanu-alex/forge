@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-03: Usability fixes after the first look (D129, protocol 10)
+- You can always get started: with no project, the Agentic screen, the sessions sidebar and the IDE Agent panel each have an "Open folder…" button, and "+", "New session" and "Start a session" open the folder picker instead of doing nothing.
+- With a project open and no session selected, the composer is there; your first message creates the session and sends.
+- The project menu lists your recent projects (newest activity first) and opens the one you pick.
+- Activity bar: the canvas icons at canvas size (18 px in 30 px buttons), readable colour, hover on every item, and a tooltip naming the milestone that builds each unbuilt one. The made-up plan-usage rings are gone from the real app.
+- Head cards show about 7 lines of live log, left-aligned, as in the canvas; a pair session's header shows the pair chips only.
+
 ## 2026-12-03: M7 Agent browser (built on Windows; user sign-off and real-exe checkpoint pending)
 - Agents get 12 `browser_*` tools through Forge's own MCP server (navigate, back, snapshot, click, type, press_key, wait_for, assert, screenshot, console, network, set_device; `browser_sign_in` stays hidden until a Vault exists). Build turns and Hydra heads get all of them; Plan and Ask get the read-only subset. When Chrome is not installed the tools answer with how to install it. Each agent session gets its own tab in a disposable browser context; agents never see or name another tab.
 - Chrome for Testing 158.0.8127.107 is downloaded only on request into a folder you choose (pinned sha256 and size for win64, mac-arm64 and mac-x64; `forge browser status|install --dest <dir>` has no default folder and agents cannot install over MCP). One headless Chrome per project, started lazily, killed with Forge, profile inside the project; downloads, dialogs, file choosers and non-http(s) URLs are refused. The generic installer now lives in a new `forge-install` crate shared with CodeGraph.

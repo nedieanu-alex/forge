@@ -79,6 +79,41 @@ pub const ENTRIES: &[Entry] = &[
 
 static OPEN_FOLDER_CLICKED: AtomicBool = AtomicBool::new(false);
 
+/// Most projects listed under "Switch project".
+pub const MAX_RECENT: usize = 8;
+
+/// One known project row in the menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentProject {
+    /// Display name.
+    pub name: String,
+    /// Project folder.
+    pub root: std::path::PathBuf,
+    /// The open project.
+    pub active: bool,
+}
+
+fn pick_id() -> egui::Id {
+    egui::Id::unique("forge-project-menu-pick")
+}
+
+/// Take the recent project the user picked, once. The shell polls this after the title bar.
+pub fn take_project_pick(ctx: &egui::Context) -> Option<std::path::PathBuf> {
+    ctx.data_mut(|data| data.remove_temp::<std::path::PathBuf>(pick_id()))
+}
+
+/// A short folder hint for the right edge of a row: the path, or its tail when long.
+pub fn root_hint(root: &std::path::Path) -> String {
+    const MAX: usize = 28;
+    let full = root.display().to_string();
+    let count = full.chars().count();
+    if count <= MAX {
+        return full;
+    }
+    let tail: String = full.chars().skip(count - (MAX - 1)).collect();
+    format!("\u{2026}{tail}")
+}
+
 /// Take the "Open folder…" click, once. The shell polls this after the title bar.
 pub fn take_open_folder_click(_ctx: &egui::Context) -> bool {
     OPEN_FOLDER_CLICKED.swap(false, Ordering::SeqCst)
@@ -91,7 +126,7 @@ pub fn is_open(button: &Response) -> bool {
 
 /// Toggle the popup when `button` was clicked and show it while open. Closes on a click outside
 /// and on Escape.
-pub fn show(button: &Response, theme: &Theme) {
+pub fn show(button: &Response, theme: &Theme, recent: &[RecentProject]) {
     let c = theme.colors;
     let frame = Frame::new()
         .fill(c.surface_2)
@@ -113,10 +148,38 @@ pub fn show(button: &Response, theme: &Theme) {
         .show(|ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ui.set_width(MENU_WIDTH - 2.0 * (theme.space.s6 + 1.0));
-            for entry in ENTRIES {
+            let any_active = recent.iter().any(|project| project.active);
+            for (index, entry) in ENTRIES.iter().enumerate() {
                 match *entry {
-                    Entry::Header(text) => header(ui, theme, text),
+                    Entry::Header(text) => {
+                        header(ui, theme, text);
+                        // Known projects sit between the header and "No project", as in
+                        // the canvas.
+                        for project in recent.iter().take(MAX_RECENT) {
+                            let hint = root_hint(&project.root);
+                            let state = if project.active {
+                                ItemState::Active
+                            } else {
+                                ItemState::Enabled
+                            };
+                            let response = item(ui, theme, &project.name, Some(&hint), state);
+                            let response =
+                                response.on_hover_text(project.root.display().to_string());
+                            if response.clicked() {
+                                if !project.active {
+                                    let root = project.root.clone();
+                                    ui.ctx().data_mut(|data| data.insert_temp(pick_id(), root));
+                                }
+                                close = true;
+                            }
+                        }
+                    }
                     Entry::Divider => divider(ui, theme),
+                    // "No project" is the current choice only when no project is open; closing
+                    // an open project is not built, so it is not offered then.
+                    Entry::Item { label, hint, .. } if index == 1 && any_active => {
+                        item(ui, theme, label, hint, ItemState::Disabled);
+                    }
                     Entry::Item { label, hint, state } => {
                         if item(ui, theme, label, hint, state).clicked() {
                             if label == copy::MENU_OPEN_FOLDER && state == ItemState::Enabled {

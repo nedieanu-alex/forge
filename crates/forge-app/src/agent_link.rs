@@ -26,6 +26,9 @@ const CONNECT_RETRY: Duration = Duration::from_millis(250);
 
 enum LinkCommand {
     Stop,
+    ListProjects {
+        id: PortCommandId,
+    },
     OpenProject {
         id: PortCommandId,
         root: PathBuf,
@@ -135,6 +138,7 @@ impl LinkCommand {
         match self {
             LinkCommand::Stop => PortOperation::OpenProject,
             LinkCommand::OpenProject { .. } => PortOperation::OpenProject,
+            LinkCommand::ListProjects { .. } => PortOperation::ListProjects,
             LinkCommand::ListSessions { .. } => PortOperation::ListSessions,
             LinkCommand::CreateSession { .. } => PortOperation::CreateSession,
             LinkCommand::StartTurn { .. } => PortOperation::StartTurn,
@@ -165,6 +169,7 @@ impl LinkCommand {
         match self {
             LinkCommand::Stop => PortCommandId(0),
             LinkCommand::OpenProject { id, .. }
+            | LinkCommand::ListProjects { id }
             | LinkCommand::ListSessions { id, .. }
             | LinkCommand::CreateSession { id, .. }
             | LinkCommand::StartTurn { id, .. }
@@ -425,6 +430,10 @@ impl Drop for AgentLink {
 impl AgentPort for AgentLink {
     fn open_project(&mut self, root: PathBuf) -> PortCommandId {
         self.issue(|id| LinkCommand::OpenProject { id, root })
+    }
+
+    fn list_projects(&mut self) -> PortCommandId {
+        self.issue(|id| LinkCommand::ListProjects { id })
     }
 
     fn list_sessions(&mut self, project: ProjectId) -> PortCommandId {
@@ -713,6 +722,11 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
                 .open_project(root)
                 .await
                 .map(|(project, branch)| PortOutcome::ProjectOpened { project, branch })
+                .map_err(|e| e.to_string()),
+            LinkCommand::ListProjects { .. } => client
+                .list_projects()
+                .await
+                .map(|projects| PortOutcome::ProjectsListed { projects })
                 .map_err(|e| e.to_string()),
             LinkCommand::ListSessions { project, .. } => client
                 .list_sessions(project)

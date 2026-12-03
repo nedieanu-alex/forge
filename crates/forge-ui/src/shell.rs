@@ -115,6 +115,18 @@ pub struct Shell {
     browser_dest_clicked: bool,
     /// Sample-screenshot hook: keep the index chip popup open every frame.
     sample_index_popup: bool,
+    /// The composer shown while a project is open and no session is selected. Sending from it
+    /// creates a session, then sends the draft there.
+    draft: DraftSession,
+}
+
+/// A not-yet-created session: its composer text, attachments and settings.
+#[derive(Default)]
+struct DraftSession {
+    ui: crate::agent::state::SessionUi,
+    settings: forge_core::agent::SessionSettings,
+    /// The create command whose reply receives this draft.
+    creating: Option<crate::agent::PortCommandId>,
 }
 
 /// A tool-install suggestion on the same drive as the project. Windows has drives; macOS does
@@ -169,6 +181,7 @@ impl Shell {
             index_dest_clicked: false,
             browser_dest_clicked: false,
             sample_index_popup: false,
+            draft: DraftSession::default(),
         }
     }
 
@@ -501,9 +514,34 @@ impl Shell {
             .as_ref()
             .map(|pane| pane.segment)
             .unwrap_or_default();
+        let open_id = self.state.project.as_ref().map(|project| project.id);
+        let mut recent_projects: Vec<crate::project_menu::RecentProject> = self
+            .state
+            .recent_projects
+            .iter()
+            .map(|project| crate::project_menu::RecentProject {
+                name: project.name.clone(),
+                root: project.root.clone(),
+                active: Some(project.id) == open_id,
+            })
+            .collect();
+        // The open project is always listed, even before the list reply arrives.
+        if let Some(project) = &self.state.project
+            && !recent_projects.iter().any(|row| row.active)
+        {
+            recent_projects.insert(
+                0,
+                crate::project_menu::RecentProject {
+                    name: project.name.clone(),
+                    root: project.root.clone(),
+                    active: true,
+                },
+            );
+        }
         let mut input = TitleBarInput {
             app: &mut self.app,
             project_name,
+            recent_projects: &recent_projects,
             branch,
             agents_running,
             left_visible: &mut self.left_visible,
@@ -564,6 +602,9 @@ impl Shell {
         }
         if crate::project_menu::take_open_folder_click(ui.ctx()) {
             self.open_folder_clicked = true;
+        }
+        if let Some(root) = crate::project_menu::take_project_pick(ui.ctx()) {
+            self.open_project(root);
         }
 
         let c = self.theme.colors;
@@ -829,7 +870,19 @@ impl Shell {
             {
                 self.apply_project_layout_json(json.as_deref());
             }
+            let mut draft_session = None;
+            if let PortEvent::Command { id, result, .. } = &event
+                && self.draft.creating == Some(*id)
+            {
+                self.draft.creating = None;
+                if let Ok(crate::agent::PortOutcome::SessionCreated { session }) = result {
+                    draft_session = Some(session.session.id);
+                }
+            }
             self.state.apply(&event);
+            if let Some(session) = draft_session {
+                self.send_draft_to(session);
+            }
             if let Some(port) = &mut self.port {
                 self.ide.apply_port_event(&event, port.as_mut());
             }
@@ -853,6 +906,11 @@ impl Shell {
             if !self.state.last_project_requested {
                 port.load_last_project();
                 self.state.last_project_requested = true;
+            }
+            // The project menu's recent list: at startup and again after each project opens.
+            if !self.state.projects_requested {
+                port.list_projects();
+                self.state.projects_requested = true;
             }
             if let Some(root) = self.state.pending_open_root.take() {
                 port.open_project(root);
@@ -983,11 +1041,8 @@ impl Shell {
                 settings.ask_model = model.clone()
             });
         }
-        if output.new_session
-            && let Some(port) = &mut self.port
-            && let Some(project) = &self.state.project
-        {
-            port.create_session(project.id);
+        if output.new_session {
+            self.new_session_or_open_folder();
         }
     }
 
@@ -1014,11 +1069,8 @@ impl Shell {
         if let Some((session, checkpoint)) = output.right.rewind {
             self.state.rewind_dialog = Some((session, checkpoint));
         }
-        if output.right.new_session
-            && let Some(port) = &mut self.port
-            && let Some(project) = &self.state.project
-        {
-            port.create_session(project.id);
+        if output.right.new_session {
+            self.new_session_or_open_folder();
         }
         if output.layout_dirty {
             self.layout_was_resizing = true;
@@ -1141,12 +1193,15 @@ impl Shell {
         }
 
         if self.state.project.is_none() {
-            empty_state(
+            if empty_state(
                 ui,
                 &self.theme,
                 copy::EMPTY_CODE,
                 "Sessions live in a project.",
-            );
+                Some(copy::MENU_OPEN_FOLDER),
+            ) {
+                self.open_folder_clicked = true;
+            }
             return;
         }
         if self.state.project.is_some()
@@ -1158,18 +1213,12 @@ impl Shell {
                 &self.theme,
                 "No agent CLI found.",
                 "Install Claude Code, Codex, opencode or Cursor, then reopen Forge.",
+                None,
             );
             return;
         }
         let Some(session_id) = self.state.selected else {
-            if self.state.sessions.is_empty() {
-                empty_state(
-                    ui,
-                    &self.theme,
-                    "No sessions yet",
-                    "Start a new session from the sidebar.",
-                );
-            }
+            self.draft_center(ui);
             return;
         };
 
@@ -1189,19 +1238,22 @@ impl Shell {
                         .font(font_semibold(theme_text(self, 14.0)))
                         .color(c.text),
                 );
-                let chip = crate::composer::engine_chip_label(&row.settings);
-                Frame::new()
-                    .fill(c.surface)
-                    .stroke(Stroke::new(1.0, c.border_strong))
-                    .corner_radius(CornerRadius::same(self.theme.radii.r6))
-                    .inner_margin(Margin::symmetric(8, 2))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(chip)
-                                .font(font_regular(self.theme.text.chip))
-                                .color(c.text_2),
-                        );
-                    });
+                // Canvas: a pair session shows the pair chips only; a solo one its engine.
+                if row.settings.pair.is_none() {
+                    let chip = crate::composer::engine_chip_label(&row.settings);
+                    Frame::new()
+                        .fill(c.surface)
+                        .stroke(Stroke::new(1.0, c.border_strong))
+                        .corner_radius(CornerRadius::same(self.theme.radii.r6))
+                        .inner_margin(Margin::symmetric(8, 2))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(chip)
+                                    .font(font_regular(self.theme.text.chip))
+                                    .color(c.text_2),
+                            );
+                        });
+                }
                 if let Some(pair) = row
                     .settings
                     .pair
@@ -1371,6 +1423,131 @@ impl Shell {
         self.apply_composer_output(session_id, output);
     }
 
+    /// "+", "New session" and "Start a session": with a project, create a session; without
+    /// one, open the folder picker (sessions live in a project), never a dead button.
+    fn new_session_or_open_folder(&mut self) {
+        match (&mut self.port, &self.state.project) {
+            (Some(port), Some(project)) => {
+                port.create_session(project.id);
+            }
+            (_, None) => self.open_folder_clicked = true,
+            (None, Some(_)) => {}
+        }
+    }
+
+    /// A project is open and no session is selected: the canvas composer is still there, and
+    /// the first Send creates the session and sends the draft into it.
+    fn draft_center(&mut self, ui: &mut Ui) {
+        let c = self.theme.colors;
+        let composer_height = 128.0;
+        let max = ui.max_rect();
+        let prompt_rect = egui::Rect::from_min_max(
+            egui::pos2(max.left(), ui.cursor().top()),
+            egui::pos2(max.right(), max.bottom() - composer_height),
+        );
+        ui.painter().text(
+            prompt_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "What should we work on?",
+            font_regular(self.theme.text.page_title),
+            c.text_muted,
+        );
+        let composer_rect = egui::Rect::from_min_max(
+            egui::pos2(max.left(), max.bottom() - composer_height),
+            max.max,
+        );
+        let mut composer_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(composer_rect)
+                .layout(*ui.layout()),
+        );
+        composer_ui.add_space(6.0);
+        let now = now_ms();
+        let row = forge_core::agent::SessionRow {
+            session: forge_core::Session {
+                id: SessionId(0),
+                project: self
+                    .state
+                    .project
+                    .as_ref()
+                    .map(|project| project.id)
+                    .unwrap_or(forge_core::ProjectId(0)),
+                title: String::new(),
+                created_at_ms: now,
+            },
+            status: SessionStatus::Idle,
+            last_active_ms: now,
+            checkpoint: None,
+            settings: self.draft.settings.clone(),
+        };
+        let focus = std::mem::take(&mut self.state.focus_composer);
+        let engines = self.state.engines.clone();
+        let any_installed = self.state.any_engine_installed() || engines.is_empty();
+        self.draft.ui.sending = self.draft.creating.is_some();
+        let output = show_composer(
+            &mut composer_ui,
+            &self.theme,
+            &row,
+            &mut self.draft.ui,
+            &engines,
+            any_installed,
+            focus,
+            None,
+        );
+        // The session menu (rename, delete, …) has no session to act on yet: ignored.
+        if let Some(path) = output.remove_attachment {
+            self.draft.ui.attachments.retain(|p| p != &path);
+        }
+        if output.attach_file {
+            self.attach_clicked = true;
+        }
+        if output.settings_changed
+            && let Some(settings) = output.settings
+        {
+            self.draft.settings = settings;
+        }
+        if output.send
+            && self.draft.creating.is_none()
+            && !self.draft.ui.draft.trim().is_empty()
+            && let Some(port) = &mut self.port
+            && let Some(project) = &self.state.project
+        {
+            self.draft.creating = Some(port.create_session(project.id));
+        }
+    }
+
+    /// The session created for the draft exists: move the draft into it and send.
+    fn send_draft_to(&mut self, session: SessionId) {
+        let draft = std::mem::take(&mut self.draft);
+        if let Some(row) = self
+            .state
+            .sessions
+            .iter_mut()
+            .find(|row| row.session.id == session)
+        {
+            row.settings = draft.settings.clone();
+        }
+        if let Some(port) = &mut self.port {
+            port.update_session(
+                session,
+                SessionPatch {
+                    title: None,
+                    settings: Some(draft.settings),
+                },
+            );
+        }
+        let target = self.state.ui_for(session);
+        target.draft = draft.ui.draft;
+        target.attachments = draft.ui.attachments;
+        self.apply_composer_output(
+            session,
+            ComposerOutput {
+                send: true,
+                ..ComposerOutput::default()
+            },
+        );
+    }
+
     fn apply_heads_actions(&mut self, actions: Vec<HeadsAction>) {
         for action in actions {
             let lead = match &action {
@@ -1486,6 +1663,8 @@ impl Shell {
     pub fn attach_file(&mut self, path: PathBuf) {
         if let Some(id) = self.state.selected {
             self.state.ui_for(id).attachments.push(path);
+        } else {
+            self.draft.ui.attachments.push(path);
         }
     }
 }
@@ -1495,8 +1674,11 @@ fn theme_text(shell: &Shell, size: f32) -> f32 {
     size
 }
 
-fn empty_state(ui: &mut Ui, theme: &Theme, title: &str, body: &str) {
+/// A centred empty state. With `action`, a primary button under the text; returns whether it
+/// was clicked.
+fn empty_state(ui: &mut Ui, theme: &Theme, title: &str, body: &str, action: Option<&str>) -> bool {
     let c = theme.colors;
+    let mut clicked = false;
     ui.add_space(ui.available_height() / 3.0);
     ui.vertical_centered(|ui| {
         ui.label(
@@ -1510,7 +1692,29 @@ fn empty_state(ui: &mut Ui, theme: &Theme, title: &str, body: &str) {
                 .font(font_regular(theme.text.dense))
                 .color(c.text_disabled),
         );
+        if let Some(label) = action {
+            ui.add_space(theme.space.s12);
+            clicked = ui
+                .add(primary_button(theme, label))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked();
+        }
     });
+    clicked
+}
+
+/// The canvas `.btn.pri` button: light fill, dark text, 30 px tall.
+pub(crate) fn primary_button<'a>(theme: &Theme, label: &str) -> egui::Button<'a> {
+    let c = theme.colors;
+    egui::Button::new(
+        RichText::new(label)
+            .font(font_medium(theme.text.dense))
+            .color(c.primary_text),
+    )
+    .fill(c.primary_bg)
+    .stroke(Stroke::new(1.0, c.primary_bg))
+    .corner_radius(CornerRadius::same(theme.radii.r8))
+    .min_size(egui::vec2(120.0, 30.0))
 }
 
 #[cfg(test)]

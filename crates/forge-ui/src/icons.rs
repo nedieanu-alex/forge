@@ -53,3 +53,40 @@ pub const LOGO: Icon = Icon {
     uri: "bytes://forge/logo-titlebar.svg",
     bytes: include_bytes!("../../../design/logo/forge-logo-titlebar.svg"),
 };
+
+macro_rules! activity_icon {
+    ($(#[$doc:meta] $name:ident => $file:literal),* $(,)?) => {
+        $(
+            #[$doc]
+            pub const $name: Icon = Icon {
+                uri: concat!("bytes://forge/icons/", $file, ".svg"),
+                bytes: include_bytes!(concat!("../assets/icons/", $file, ".svg")),
+            };
+        )*
+    };
+}
+
+activity_icon! {
+    /// Activity bar: Sessions (speech bubble).
+    SESSIONS => "sessions",
+    /// Activity bar: Explorer (file).
+    EXPLORER => "explorer",
+    /// Activity bar and title bar: Search (magnifier).
+    SEARCH => "search",
+    /// Activity bar: Source control (branch).
+    BRANCH => "branch",
+    /// Activity bar: Specs.
+    SPECS => "specs",
+    /// Activity bar: Planner (board columns).
+    PLANNER => "planner",
+    /// Activity bar: Artifacts.
+    ARTIFACTS => "artifacts",
+    /// Activity bar: Tests (flask).
+    TESTS => "tests",
+    /// Activity bar: Docs (book).
+    DOCS => "docs",
+    /// Activity bar: Evidence (file with magnifier).
+    EVIDENCE => "evidence",
+    /// Settings (gear).
+    SETTINGS => "settings",
+}

@@ -13,7 +13,20 @@ struct Harness {
     time: f64,
     size: egui::Vec2,
     texts: Vec<String>,
+    /// Every painted text with its screen rect, for clicking widgets by their label.
+    text_rects: Vec<(String, Rect)>,
     repaint_delay: std::time::Duration,
+}
+
+fn collect_text_rects(shape: &Shape, out: &mut Vec<(String, Rect)>) {
+    match shape {
+        Shape::Text(t) => out.push((
+            t.galley.text().to_owned(),
+            t.galley.rect.translate(t.pos.to_vec2()),
+        )),
+        Shape::Vec(v) => v.iter().for_each(|s| collect_text_rects(s, out)),
+        _ => {}
+    }
 }
 
 fn collect_text(shape: &Shape, out: &mut Vec<String>) {
@@ -39,6 +52,7 @@ impl Harness {
             time: 0.0,
             size,
             texts: Vec::new(),
+            text_rects: Vec::new(),
             repaint_delay: std::time::Duration::MAX,
         }
     }
@@ -61,8 +75,10 @@ impl Harness {
             .unwrap_or(std::time::Duration::MAX);
         full.textures_delta.clear();
         self.texts.clear();
+        self.text_rects.clear();
         for clipped in &full.shapes {
             collect_text(&clipped.shape, &mut self.texts);
+            collect_text_rects(&clipped.shape, &mut self.text_rects);
         }
         let Some(out) = out else {
             panic!("shell.show did not run");
@@ -98,6 +114,27 @@ impl Harness {
 
     fn has_text(&self, needle: &str) -> bool {
         self.texts.iter().any(|t| t == needle)
+    }
+
+    /// Centres of every painted text equal to `needle`, in paint order.
+    fn text_centers(&self, needle: &str) -> Vec<Pos2> {
+        self.text_rects
+            .iter()
+            .filter(|(text, _)| text == needle)
+            .map(|(_, rect)| rect.center())
+            .collect()
+    }
+
+    fn key(&mut self, key: Key) {
+        let event = |pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![event(true)]);
+        self.frame(vec![event(false)]);
     }
 }
 
@@ -703,4 +740,119 @@ fn inline_rename_enter_commits_the_title() {
         h.shell.agent_state().session_ui[&session].rename.is_none(),
         "Enter must finish the inline rename"
     );
+}
+
+#[test]
+fn no_project_buttons_open_the_folder_picker_instead_of_doing_nothing() {
+    // Before the fix "+", "New session" and "Start a session" did nothing without a project,
+    // and the Agentic empty state had no way to open one.
+    let mut h = Harness::new(1.0);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    let buttons = h.text_centers(copy::MENU_OPEN_FOLDER);
+    assert_eq!(
+        buttons.len(),
+        2,
+        "sidebar and centre both offer it: {:?}",
+        h.texts
+    );
+    for pos in buttons {
+        h.click(pos);
+        assert!(
+            h.shell.take_open_folder_click(),
+            "clicking {pos:?} opens the picker"
+        );
+    }
+
+    h.shell.set_layout_mode(LayoutMode::Ide);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    let right = h
+        .text_centers(copy::MENU_OPEN_FOLDER)
+        .into_iter()
+        .max_by(|a, b| a.x.total_cmp(&b.x))
+        .unwrap_or_else(|| panic!("IDE right panel offers Open folder: {:?}", h.texts));
+    h.click(right);
+    assert!(
+        h.shell.take_open_folder_click(),
+        "IDE right panel opens the picker"
+    );
+}
+
+#[test]
+fn draft_composer_send_creates_a_session_and_sends_the_prompt() {
+    let mut h = Harness::new(1.0);
+    h.shell.set_port(Box::new(FakePort::new()));
+    h.shell
+        .open_project(std::path::PathBuf::from("draft-project"));
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    assert!(h.shell.agent_state().project.is_some());
+    assert!(h.shell.agent_state().selected.is_none());
+    assert!(
+        h.has_text("What should we work on?"),
+        "a project with no session still shows the composer prompt: {:?}",
+        h.texts
+    );
+
+    h.shell.agent_state_mut().focus_composer = true;
+    h.frame(vec![]);
+    h.frame(vec![Event::Text("Add a README".to_owned())]);
+    h.key(Key::Enter);
+    for _ in 0..4 {
+        h.frame(vec![]);
+    }
+
+    let state = h.shell.agent_state();
+    let session = state
+        .selected
+        .unwrap_or_else(|| panic!("the first send creates and selects a session"));
+    assert_eq!(state.sessions.len(), 1);
+    let ui = state
+        .session_ui
+        .get(&session)
+        .unwrap_or_else(|| panic!("session ui"));
+    assert_eq!(
+        ui.draft.trim(),
+        "Add a README",
+        "the draft moved into the session"
+    );
+    assert!(
+        ui.sending,
+        "the prompt went out as a turn start (the draft clears on the turn-started event)"
+    );
+}
+
+#[test]
+fn project_menu_lists_recent_projects_and_opens_the_picked_one() {
+    use forge_core::{Project, ProjectId};
+
+    let mut h = Harness::new(1.0);
+    h.shell.set_port(Box::new(FakePort::new()));
+    let out = h.frame(vec![]);
+    h.frame(vec![]);
+    h.shell.agent_state_mut().recent_projects = vec![Project {
+        id: ProjectId(7),
+        root: std::path::PathBuf::from("beta"),
+        name: "beta".to_owned(),
+        created_at_ms: 0,
+    }];
+    h.click(out.title_bar.project_button.center());
+    let beta = h
+        .text_centers("beta")
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("the menu lists the recent project: {:?}", h.texts));
+    h.click(beta);
+    for _ in 0..2 {
+        h.frame(vec![]);
+    }
+    let project = h
+        .shell
+        .agent_state()
+        .project
+        .clone()
+        .unwrap_or_else(|| panic!("picking a recent project opens it"));
+    assert_eq!(project.root, std::path::PathBuf::from("beta"));
 }

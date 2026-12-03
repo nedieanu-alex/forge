@@ -624,6 +624,10 @@ async fn handle_request(
             }
             Err(err) => Err(turn_error(&err)),
         },
+        Request::ListProjects => blocking(&shared.store, recent_projects)
+            .await
+            .map(|projects| (Reply::Projects { projects }, None))
+            .map_err(|err| store_error(&err)),
         Request::ListSessions { project } => shared
             .turns
             .list_sessions(project)
@@ -954,6 +958,27 @@ pub fn set_terminal_blocking_test_delay(delay: Option<Duration>) {
     TEST_TERMINAL_BLOCKING_DELAY_MS.store(millis, Ordering::SeqCst);
 }
 
+/// Projects whose folder still exists, most recently used first: the newest session activity,
+/// else when the project was first opened.
+fn recent_projects(store: &dyn Store) -> Result<Vec<forge_core::Project>, StoreError> {
+    let mut keyed = Vec::new();
+    for project in store.projects()? {
+        if !project.root.is_dir() {
+            continue;
+        }
+        let last_used = store
+            .session_rows(project.id)?
+            .iter()
+            .map(|row| row.last_active_ms)
+            .max()
+            .unwrap_or(project.created_at_ms)
+            .max(project.created_at_ms);
+        keyed.push((last_used, project));
+    }
+    keyed.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.id.0.cmp(&a.1.id.0)));
+    Ok(keyed.into_iter().map(|(_, project)| project).collect())
+}
+
 async fn terminal_blocking<T>(
     op: impl FnOnce() -> Result<T, TerminalError> + Send + 'static,
 ) -> Result<T, IpcError>
@@ -1159,5 +1184,36 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("entries");
         assert!(entries.is_empty(), "entries: {entries:?}");
+    }
+
+    #[test]
+    fn recent_projects_are_newest_activity_first_and_skip_missing_folders() {
+        let store = forge_store::SqliteStore::open_in_memory().expect("store");
+        let a = tempfile::tempdir().expect("a");
+        let b = tempfile::tempdir().expect("b");
+        let wait = || std::thread::sleep(Duration::from_millis(5));
+        let project_a = store.upsert_project(a.path(), "a").expect("a");
+        wait();
+        let project_b = store.upsert_project(b.path(), "b").expect("b");
+        wait();
+        store
+            .upsert_project(&a.path().join("deleted"), "gone")
+            .expect("gone");
+        let order = |store: &forge_store::SqliteStore| -> Vec<forge_core::ProjectId> {
+            recent_projects(store)
+                .expect("list")
+                .iter()
+                .map(|project| project.id)
+                .collect()
+        };
+        assert_eq!(order(&store), [project_b.id, project_a.id]);
+
+        wait();
+        store.create_session(project_a.id, "work").expect("session");
+        assert_eq!(
+            order(&store),
+            [project_a.id, project_b.id],
+            "a session in A makes A the most recent; the missing folder never shows"
+        );
     }
 }
