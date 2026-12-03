@@ -18,12 +18,14 @@ mod lock;
 mod server;
 mod token;
 mod transport;
+pub mod turns;
 
 pub use lock::InstanceLock;
 pub use server::{serve, serve_locked};
 pub use token::Token;
 #[doc(hidden)]
 pub use transport::{Io, connect_raw};
+pub use turns::{CliTurnDriver, TurnDriver, TurnService};
 
 /// How long the daemon waits with no client and no running work before it exits.
 pub const DEFAULT_IDLE_EXIT: Duration = Duration::from_secs(10 * 60);
@@ -46,6 +48,9 @@ pub enum DaemonError {
     /// The token could not be created or read.
     #[error("token: {0}")]
     Token(String),
+    /// Git checkpointing could not be initialized.
+    #[error("git: {0}")]
+    Git(#[from] forge_git::GitError),
 }
 
 /// Counts work the daemon must not exit under (agent runs, schedulers). While any
@@ -94,6 +99,8 @@ pub struct DaemonConfig {
     pub max_frame_bytes: usize,
     /// Work that keeps the daemon alive.
     pub busy: BusyCounter,
+    /// Engine driver override. `None` uses detected CLIs lazily.
+    pub turn_driver: Option<Arc<dyn turns::TurnDriver>>,
 }
 
 impl DaemonConfig {
@@ -105,6 +112,7 @@ impl DaemonConfig {
             idle_exit: Some(DEFAULT_IDLE_EXIT),
             max_frame_bytes: MAX_FRAME_BYTES,
             busy: BusyCounter::new(),
+            turn_driver: None,
         }
     }
 }

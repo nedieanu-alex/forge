@@ -1,0 +1,170 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use forge_core::SessionId;
+use forge_git::{CheckpointRef, Checkpointer};
+use forge_paths::DataDir;
+use forge_paths::fence::ProcessFence;
+
+fn scratch(name: &str) -> PathBuf {
+    #[cfg(windows)]
+    let base = PathBuf::from(r"G:\Forge\.tmp").join("forge-tests");
+    #[cfg(not(windows))]
+    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("forge-tests");
+    std::fs::create_dir_all(&base).unwrap();
+    let dir = base.join(format!("forge-git-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .arg("-c")
+        .arg("user.name=Forge Test")
+        .arg("-c")
+        .arg("user.email=forge-test@localhost")
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn repo(name: &str) -> PathBuf {
+    let root = scratch(name).join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-b", "main"]);
+    root
+}
+
+fn commit_file(repo: &Path, name: &str, text: &str) {
+    std::fs::write(repo.join(name), text).unwrap();
+    git(repo, &["add", name]);
+    git(repo, &["commit", "-m", "initial"]);
+}
+
+fn checkpointer(base: &Path) -> Checkpointer {
+    let data = DataDir::from_flag(&base.join("data")).unwrap();
+    let fence = ProcessFence::for_data_with(&data, &|_| None).unwrap();
+    Checkpointer::new(fence, data.tmp_dir().unwrap().join("git-scratch")).unwrap()
+}
+
+fn ref_exists(repo: &Path, reference: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "--verify", reference])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+#[tokio::test]
+async fn checkpoint_snapshot_leaves_user_index_and_head_untouched() {
+    let repo = repo("snapshot-untouched");
+    commit_file(&repo, "tracked.txt", "one");
+    let head_before = git(&repo, &["rev-parse", "HEAD"]);
+    let index_before = std::fs::read(repo.join(".git/index")).unwrap();
+    std::fs::write(repo.join("tracked.txt"), "two").unwrap();
+    std::fs::write(repo.join("new.txt"), "new").unwrap();
+
+    let checkpoints = checkpointer(&repo);
+    let checkpoint = checkpoints
+        .snapshot(&repo, SessionId(7), 0)
+        .await
+        .unwrap()
+        .expect("repo gets a checkpoint");
+
+    assert_eq!(checkpoint, CheckpointRef::new(SessionId(7), 0));
+    assert!(ref_exists(&repo, &checkpoint.name()));
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head_before);
+    assert_eq!(
+        std::fs::read(repo.join(".git/index")).unwrap(),
+        index_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("tracked.txt")).unwrap(),
+        "two"
+    );
+}
+
+#[tokio::test]
+async fn rewind_restores_files_and_removes_added_ones() {
+    let repo = repo("rewind-restores");
+    commit_file(&repo, "tracked.txt", "one");
+    let checkpoints = checkpointer(&repo);
+    let checkpoint = checkpoints
+        .snapshot(&repo, SessionId(3), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::write(repo.join("tracked.txt"), "two").unwrap();
+    std::fs::create_dir_all(repo.join("added-dir")).unwrap();
+    std::fs::write(repo.join("added-dir/added.txt"), "added").unwrap();
+
+    let restored = checkpoints.restore(&repo, &checkpoint).await.unwrap();
+
+    assert!(restored.restored >= 2, "{restored:?}");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("tracked.txt")).unwrap(),
+        "one"
+    );
+    assert!(!repo.join("added-dir/added.txt").exists());
+}
+
+#[tokio::test]
+async fn rewind_takes_pre_rewind_ref() {
+    let repo = repo("pre-rewind");
+    commit_file(&repo, "tracked.txt", "one");
+    let checkpoints = checkpointer(&repo);
+    let checkpoint = checkpoints
+        .snapshot(&repo, SessionId(4), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::write(repo.join("tracked.txt"), "two").unwrap();
+    std::fs::write(repo.join("added.txt"), "added").unwrap();
+
+    let restored = checkpoints.restore(&repo, &checkpoint).await.unwrap();
+
+    assert!(
+        restored
+            .pre_rewind_ref
+            .starts_with("refs/forge/checkpoints/4/pre-rewind-")
+    );
+    assert!(ref_exists(&repo, &restored.pre_rewind_ref));
+    let added = git(
+        &repo,
+        &["show", &format!("{}:added.txt", restored.pre_rewind_ref)],
+    );
+    assert_eq!(added, "added");
+}
+
+#[tokio::test]
+async fn no_git_means_no_checkpoints() {
+    let root = scratch("no-git");
+    let folder = root.join("plain");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("file.txt"), "text").unwrap();
+    let checkpoints = checkpointer(&root);
+
+    assert_eq!(
+        checkpoints
+            .snapshot(&folder, SessionId(1), 0)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(checkpoints.branch(&folder).await, None);
+    assert!(!folder.join(".git").exists());
+}

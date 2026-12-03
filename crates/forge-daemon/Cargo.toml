@@ -13,6 +13,8 @@ workspace = true
 forge-core.workspace = true
 forge-paths.workspace = true
 forge-store.workspace = true
+forge-engines = { path = "../forge-engines" }
+forge-git = { path = "../forge-git" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

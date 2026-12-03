@@ -140,12 +140,21 @@ pub fn new_event(kind: &str, n: u64) -> NewEvent {
     }
 }
 
-/// A fresh, empty data folder under the cargo scratch dir.
+/// The test scratch root required by the workspace rules (`G:\Forge\.tmp` on Windows).
+pub fn scratch_base() -> PathBuf {
+    #[cfg(windows)]
+    let root = PathBuf::from(r"G:\Forge\.tmp").join("forge-tests");
+    #[cfg(not(windows))]
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("forge-tests");
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+/// A fresh, empty data folder under the workspace scratch dir.
 pub fn data_dir(name: &str) -> DataDir {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     let id = COUNTER.fetch_add(1, Ordering::SeqCst);
-    let root: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("d-{name}-{}-{id}", std::process::id()));
+    let root = scratch_base().join(format!("d-{name}-{}-{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     DataDir::from_flag(&root).unwrap()
 }

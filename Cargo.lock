@@ -1329,6 +1329,8 @@ name = "forge-daemon"
 version = "0.1.0"
 dependencies = [
  "forge-core",
+ "forge-engines",
+ "forge-git",
  "forge-paths",
  "forge-store",
  "getrandom 0.4.3",
@@ -1362,6 +1364,12 @@ version = "0.1.0"
 [[package]]
 name = "forge-git"
 version = "0.1.0"
+dependencies = [
+ "forge-core",
+ "forge-paths",
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "forge-hydra"

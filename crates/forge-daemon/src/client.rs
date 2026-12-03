@@ -7,11 +7,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use forge_core::agent::{SessionPatch, SessionRow, StartTurn, TurnId};
 use forge_core::ipc::{
     ClientMsg, DaemonStatus, IpcError, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request,
     RequestId, ServerMsg, SubId,
 };
-use forge_core::{Event, EventSeq, NewEvent, Topic};
+use forge_core::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic};
 use forge_paths::{DataDir, PathsError};
 use tokio::io::{BufReader, ReadHalf, WriteHalf, split};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
@@ -242,6 +243,97 @@ impl Client {
     pub async fn unsubscribe(&self, sub: SubId) -> Result<(), ClientError> {
         match self.request(Request::Unsubscribe { sub }).await? {
             Reply::Unsubscribed => Ok(()),
+            other => unexpected(other),
+        }
+    }
+
+    /// Open or create a project.
+    pub async fn open_project(
+        &self,
+        root: impl Into<std::path::PathBuf>,
+    ) -> Result<(Project, Option<String>), ClientError> {
+        match self
+            .request(Request::OpenProject { root: root.into() })
+            .await?
+        {
+            Reply::Project { project, branch } => Ok((project, branch)),
+            other => unexpected(other),
+        }
+    }
+
+    /// List sessions of a project.
+    pub async fn list_sessions(&self, project: ProjectId) -> Result<Vec<SessionRow>, ClientError> {
+        match self.request(Request::ListSessions { project }).await? {
+            Reply::Sessions { sessions } => Ok(sessions),
+            other => unexpected(other),
+        }
+    }
+
+    /// Create a session.
+    pub async fn create_session(&self, project: ProjectId) -> Result<SessionRow, ClientError> {
+        match self.request(Request::CreateSession { project }).await? {
+            Reply::SessionCreated { session } => Ok(session),
+            other => unexpected(other),
+        }
+    }
+
+    /// Update a session.
+    pub async fn update_session(
+        &self,
+        session: SessionId,
+        patch: SessionPatch,
+    ) -> Result<SessionRow, ClientError> {
+        match self
+            .request(Request::UpdateSession { session, patch })
+            .await?
+        {
+            Reply::SessionUpdated { session } => Ok(session),
+            other => unexpected(other),
+        }
+    }
+
+    /// Delete a session.
+    pub async fn delete_session(&self, session: SessionId) -> Result<(), ClientError> {
+        match self.request(Request::DeleteSession { session }).await? {
+            Reply::SessionDeleted => Ok(()),
+            other => unexpected(other),
+        }
+    }
+
+    /// List detected engines.
+    pub async fn engines(&self) -> Result<Vec<forge_core::ipc::EngineInfo>, ClientError> {
+        match self.request(Request::Engines).await? {
+            Reply::Engines { engines } => Ok(engines),
+            other => unexpected(other),
+        }
+    }
+
+    /// Start an agent turn.
+    pub async fn start_turn(&self, start: StartTurn) -> Result<TurnId, ClientError> {
+        match self.request(Request::StartTurn(start)).await? {
+            Reply::TurnStarted { turn } => Ok(turn),
+            other => unexpected(other),
+        }
+    }
+
+    /// Interrupt a turn. Interrupting an already finished turn is a no-op.
+    pub async fn interrupt_turn(&self, turn: TurnId) -> Result<(), ClientError> {
+        match self.request(Request::InterruptTurn { turn }).await? {
+            Reply::TurnInterrupted => Ok(()),
+            other => unexpected(other),
+        }
+    }
+
+    /// Rewind a session's files to one checkpoint.
+    pub async fn rewind(&self, session: SessionId, checkpoint: u32) -> Result<(), ClientError> {
+        match self
+            .request(Request::Rewind {
+                session,
+                checkpoint,
+            })
+            .await?
+        {
+            Reply::Rewound => Ok(()),
             other => unexpected(other),
         }
     }

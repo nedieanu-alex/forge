@@ -1,1 +1,459 @@
-//! Git access via gix where possible and the git CLI (argv only) for the rest; checkpoints in hidden refs.
+//! Git checkpoints in hidden refs, written through private index files so the user's
+//! index, branch and HEAD are never touched.
+
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::path::{Component, Path, PathBuf};
+
+use forge_core::{SessionId, now_ms};
+use forge_paths::fence::ProcessFence;
+
+/// Errors from checkpointing or rewinding a work tree.
+#[derive(Debug, thiserror::Error)]
+pub enum GitError {
+    /// The git process could not be started or waited on.
+    #[error("git i/o: {0}")]
+    Io(#[from] std::io::Error),
+    /// The blocking git task could not finish.
+    #[error("git task failed to join")]
+    Join,
+    /// Git reported a failure.
+    #[error("git {args}: {stderr}")]
+    Git {
+        /// The git subcommand and arguments, without paths that can be large.
+        args: String,
+        /// stderr, trimmed.
+        stderr: String,
+    },
+    /// Git emitted a path that is not valid Unicode.
+    #[error("git emitted a non-UTF-8 path")]
+    NonUtf8Path,
+    /// Git emitted a path outside the repository shape.
+    #[error("git emitted an unsafe path: {0}")]
+    UnsafePath(String),
+    /// The requested hidden ref does not exist.
+    #[error("checkpoint ref does not exist: {0}")]
+    MissingRef(String),
+}
+
+/// A checkpoint ref for one session and number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointRef {
+    /// Owning Forge session.
+    pub session: SessionId,
+    /// Checkpoint number in that session.
+    pub n: u32,
+}
+
+impl CheckpointRef {
+    /// Build the deterministic hidden ref name.
+    pub fn new(session: SessionId, n: u32) -> Self {
+        CheckpointRef { session, n }
+    }
+
+    /// `refs/forge/checkpoints/<session>/<n>`.
+    pub fn name(&self) -> String {
+        format!("refs/forge/checkpoints/{}/{}", self.session.0, self.n)
+    }
+}
+
+/// What a rewind changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restored {
+    /// Number of paths restored or removed.
+    pub restored: u32,
+    /// Hidden ref that snapshots the pre-rewind state.
+    pub pre_rewind_ref: String,
+}
+
+fn child_ref(session: SessionId, leaf: &str) -> String {
+    format!("refs/forge/checkpoints/{}/{leaf}", session.0)
+}
+
+/// Creates hidden-ref snapshots and restores them. `scratch` must be inside the Forge data
+/// folder or project; a private git index file is created there per operation.
+#[derive(Clone)]
+pub struct Checkpointer {
+    fence: ProcessFence,
+    scratch: PathBuf,
+}
+
+impl Checkpointer {
+    /// A checkpointer using `fence` to launch git and `scratch` for private index files.
+    pub fn new(fence: ProcessFence, scratch: PathBuf) -> Result<Self, GitError> {
+        std::fs::create_dir_all(&scratch)?;
+        Ok(Checkpointer { fence, scratch })
+    }
+
+    /// Snapshot the work tree into `refs/forge/checkpoints/<session>/<n>`. Returns `None`
+    /// when git is unavailable or the folder is not a git repository. An existing ref is
+    /// reused, which makes retrying a completed snapshot idempotent.
+    pub async fn snapshot(
+        &self,
+        repo: &Path,
+        session: SessionId,
+        n: u32,
+    ) -> Result<Option<CheckpointRef>, GitError> {
+        if !self.is_repo(repo).await? {
+            return Ok(None);
+        }
+        let checkpoint = CheckpointRef::new(session, n);
+        let name = checkpoint.name();
+        if self.ref_exists(repo, &name).await? {
+            return Ok(Some(checkpoint));
+        }
+        let parent = if n > 0 {
+            let previous = child_ref(session, &(n - 1).to_string());
+            self.rev_parse(repo, &previous)
+                .await?
+                .or(self.rev_parse(repo, "HEAD").await?)
+        } else {
+            self.rev_parse(repo, "HEAD").await?
+        };
+        let message = format!("forge checkpoint {n}");
+        self.write_snapshot(repo, session, &name, parent.as_deref(), &message, n)
+            .await?;
+        Ok(Some(checkpoint))
+    }
+
+    /// Restore files to `to`, first saving the current tree in a pre-rewind ref. Files added
+    /// after the checkpoint are removed. The user's index, branch and HEAD stay untouched.
+    pub async fn restore(&self, repo: &Path, to: &CheckpointRef) -> Result<Restored, GitError> {
+        if !self.is_repo(repo).await? {
+            return Err(GitError::MissingRef(to.name()));
+        }
+        let target = to.name();
+        if !self.ref_exists(repo, &target).await? {
+            return Err(GitError::MissingRef(target));
+        }
+
+        let pre_leaf = format!("pre-rewind-{}", now_ms());
+        let pre_ref = child_ref(to.session, &pre_leaf);
+        let parent = self.rev_parse(repo, "HEAD").await?;
+        self.write_snapshot(
+            repo,
+            to.session,
+            &pre_ref,
+            parent.as_deref(),
+            "forge pre-rewind snapshot",
+            to.n,
+        )
+        .await?;
+
+        let current = self
+            .list_z(
+                repo,
+                &[
+                    "ls-files",
+                    "-z",
+                    "--cached",
+                    "--others",
+                    "--exclude-standard",
+                ],
+                None,
+            )
+            .await?;
+        let changed_in_target = self
+            .list_z(repo, &["diff", "--name-only", "-z", &target, "--"], None)
+            .await?;
+
+        let index = self.index_path(to.session, u32::MAX, "restore");
+        let _ = std::fs::remove_file(&index);
+        self.git_ok(
+            repo,
+            &[OsString::from("read-tree"), OsString::from(&target)],
+            Some(&index),
+        )
+        .await?;
+        let target_files = self
+            .list_z(repo, &["ls-files", "-z", "--cached"], Some(&index))
+            .await?;
+        let target_set: BTreeSet<String> = target_files.iter().cloned().collect();
+        let mut removed = 0_u32;
+        for path in current.difference(&target_set) {
+            let rel = safe_relative(path)?;
+            let full = repo.join(rel);
+            if std::fs::remove_file(&full).is_ok() {
+                removed = removed.saturating_add(1);
+                remove_empty_parents(repo, &full);
+            }
+        }
+        self.git_ok(
+            repo,
+            &[
+                OsString::from("checkout-index"),
+                OsString::from("-a"),
+                OsString::from("-f"),
+            ],
+            Some(&index),
+        )
+        .await?;
+        let _ = std::fs::remove_file(&index);
+
+        let restored = removed.saturating_add(len_u32(&changed_in_target));
+        Ok(Restored {
+            restored,
+            pre_rewind_ref: pre_ref,
+        })
+    }
+
+    /// The current branch name, or `None` for a detached HEAD, no git or no repository.
+    pub async fn branch(&self, repo: &Path) -> Option<String> {
+        if !self.is_repo(repo).await.ok()? {
+            return None;
+        }
+        let out = self
+            .raw_git(
+                repo,
+                &[OsString::from("branch"), OsString::from("--show-current")],
+                None,
+            )
+            .await
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Delete every Forge checkpoint ref belonging to one session.
+    pub async fn delete_session_refs(
+        &self,
+        repo: &Path,
+        session: SessionId,
+    ) -> Result<(), GitError> {
+        if !self.is_repo(repo).await? {
+            return Ok(());
+        }
+        let prefix = format!("refs/forge/checkpoints/{}/", session.0);
+        let refs = self
+            .list_z(
+                repo,
+                &["for-each-ref", "--format=%(refname)", &prefix],
+                None,
+            )
+            .await?;
+        for reference in refs {
+            if reference.starts_with(&prefix) {
+                self.git_ok(
+                    repo,
+                    &[
+                        OsString::from("update-ref"),
+                        OsString::from("-d"),
+                        OsString::from(reference),
+                    ],
+                    None,
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn is_repo(&self, repo: &Path) -> Result<bool, GitError> {
+        // Only the project root itself may be a git work tree. Without this guard a plain
+        // folder inside some parent repository would snapshot that parent repository instead.
+        if !repo.join(".git").exists() {
+            return Ok(false);
+        }
+        let out = match self
+            .raw_git(
+                repo,
+                &[OsString::from("rev-parse"), OsString::from("--git-dir")],
+                None,
+            )
+            .await
+        {
+            Ok(out) => out,
+            Err(GitError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(false);
+            }
+            Err(err) => return Err(err),
+        };
+        Ok(out.status.success())
+    }
+
+    async fn ref_exists(&self, repo: &Path, reference: &str) -> Result<bool, GitError> {
+        Ok(self.rev_parse(repo, reference).await?.is_some())
+    }
+
+    async fn rev_parse(&self, repo: &Path, reference: &str) -> Result<Option<String>, GitError> {
+        let out = self
+            .raw_git(
+                repo,
+                &[
+                    OsString::from("rev-parse"),
+                    OsString::from("--verify"),
+                    OsString::from(reference),
+                ],
+                None,
+            )
+            .await?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        Ok((!text.is_empty()).then_some(text))
+    }
+
+    async fn write_snapshot(
+        &self,
+        repo: &Path,
+        session: SessionId,
+        reference: &str,
+        parent: Option<&str>,
+        message: &str,
+        salt: u32,
+    ) -> Result<(), GitError> {
+        let index = self.index_path(session, salt, "snapshot");
+        let _ = std::fs::remove_file(&index);
+        self.git_ok(
+            repo,
+            &[OsString::from("add"), OsString::from("-A")],
+            Some(&index),
+        )
+        .await?;
+        let tree = self
+            .git_stdout(repo, &[OsString::from("write-tree")], Some(&index))
+            .await?;
+        let mut args = vec![OsString::from("commit-tree"), OsString::from(tree)];
+        if let Some(parent) = parent {
+            args.push(OsString::from("-p"));
+            args.push(OsString::from(parent));
+        }
+        args.push(OsString::from("-m"));
+        args.push(OsString::from(message));
+        let commit = self.git_stdout(repo, &args, Some(&index)).await?;
+        self.git_ok(
+            repo,
+            &[
+                OsString::from("update-ref"),
+                OsString::from(reference),
+                OsString::from(commit),
+            ],
+            None,
+        )
+        .await?;
+        let _ = std::fs::remove_file(&index);
+        Ok(())
+    }
+
+    fn index_path(&self, session: SessionId, salt: u32, purpose: &str) -> PathBuf {
+        self.scratch.join(format!(
+            "git-index-{}-{salt}-{purpose}-{}",
+            session.0,
+            std::process::id()
+        ))
+    }
+
+    async fn list_z(
+        &self,
+        repo: &Path,
+        args: &[&str],
+        index: Option<&Path>,
+    ) -> Result<BTreeSet<String>, GitError> {
+        let argv: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let out = self.git_ok(repo, &argv, index).await?;
+        let mut paths = BTreeSet::new();
+        for part in out.stdout.split(|byte| *byte == 0) {
+            if part.is_empty() {
+                continue;
+            }
+            let text = std::str::from_utf8(part).map_err(|_| GitError::NonUtf8Path)?;
+            paths.insert(text.to_owned());
+        }
+        Ok(paths)
+    }
+
+    async fn git_stdout(
+        &self,
+        repo: &Path,
+        args: &[OsString],
+        index: Option<&Path>,
+    ) -> Result<String, GitError> {
+        let out = self.git_ok(repo, args, index).await?;
+        String::from_utf8(out.stdout)
+            .map(|text| text.trim().to_owned())
+            .map_err(|_| GitError::NonUtf8Path)
+    }
+
+    async fn git_ok(
+        &self,
+        repo: &Path,
+        args: &[OsString],
+        index: Option<&Path>,
+    ) -> Result<std::process::Output, GitError> {
+        let out = self.raw_git(repo, args, index).await?;
+        if out.status.success() {
+            return Ok(out);
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        Err(GitError::Git {
+            args: args
+                .first()
+                .map(|a| a.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            stderr,
+        })
+    }
+
+    async fn raw_git(
+        &self,
+        repo: &Path,
+        args: &[OsString],
+        index: Option<&Path>,
+    ) -> Result<std::process::Output, GitError> {
+        let fence = self.fence.clone();
+        let repo = repo.to_path_buf();
+        let args: Vec<OsString> = args.to_vec();
+        let index = index.map(Path::to_path_buf);
+        tokio::task::spawn_blocking(move || {
+            let mut cmd = fence.command("git");
+            cmd.arg("-C")
+                .arg(repo)
+                .arg("-c")
+                .arg("user.name=Forge")
+                .arg("-c")
+                .arg("user.email=forge@localhost")
+                .args(args);
+            if let Some(index) = index {
+                cmd.env("GIT_INDEX_FILE", index);
+            }
+            cmd.output()
+        })
+        .await
+        .map_err(|_| GitError::Join)?
+        .map_err(GitError::Io)
+    }
+}
+
+fn safe_relative(path: &str) -> Result<PathBuf, GitError> {
+    let rel = PathBuf::from(path);
+    let safe = !rel.is_absolute()
+        && rel
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    if safe {
+        Ok(rel)
+    } else {
+        Err(GitError::UnsafePath(path.to_owned()))
+    }
+}
+
+fn remove_empty_parents(repo: &Path, file: &Path) {
+    let mut dir = file.parent();
+    while let Some(path) = dir {
+        if path == repo || !path.starts_with(repo) {
+            break;
+        }
+        if std::fs::remove_dir(path).is_err() {
+            break;
+        }
+        dir = path.parent();
+    }
+}
+
+fn len_u32(set: &BTreeSet<String>) -> u32 {
+    u32::try_from(set.len()).unwrap_or(u32::MAX)
+}

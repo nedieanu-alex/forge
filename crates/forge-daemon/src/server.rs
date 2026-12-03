@@ -12,6 +12,8 @@ use forge_core::ipc::{
     SubId,
 };
 use forge_core::now_ms;
+use forge_git::Checkpointer;
+use forge_paths::fence::ProcessFence;
 use forge_store::{Store, StoreError};
 use tokio::io::{BufReader, split};
 use tokio::sync::{mpsc, watch};
@@ -22,6 +24,7 @@ use crate::hub::{EventHub, blocking};
 use crate::lock::InstanceLock;
 use crate::token::Token;
 use crate::transport::{BoxIo, Listener};
+use crate::turns::{CliTurnDriver, TurnDriverError, TurnError, TurnService};
 use crate::{BusyCounter, DaemonConfig, DaemonError};
 
 const HUB_CAPACITY: usize = 1024;
@@ -32,7 +35,8 @@ const HELLO_MAX_FRAME: usize = 4096;
 const MAX_PRE_HELLO: u32 = 32;
 
 struct Shared {
-    hub: EventHub,
+    hub: Arc<EventHub>,
+    turns: TurnService,
     store: Arc<dyn Store>,
     token: Token,
     started_at_ms: i64,
@@ -89,8 +93,23 @@ pub async fn serve_locked(
     let endpoint = config.data.ipc_endpoint()?;
     let mut listener = Listener::bind(&endpoint)?;
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let hub = Arc::new(EventHub::new(Arc::clone(&store), HUB_CAPACITY));
+    let driver = config
+        .turn_driver
+        .clone()
+        .unwrap_or_else(|| Arc::new(CliTurnDriver::new(config.data.clone())));
+    let git_fence = ProcessFence::for_data(&config.data)?;
+    let checkpointer = Checkpointer::new(git_fence, config.data.tmp_dir()?.join("git"))?;
+    let turns = TurnService::new(
+        Arc::clone(&store),
+        Arc::clone(&hub),
+        driver,
+        checkpointer,
+        config.busy.clone(),
+    );
     let shared = Arc::new(Shared {
-        hub: EventHub::new(Arc::clone(&store), HUB_CAPACITY),
+        hub,
+        turns,
         store,
         token,
         started_at_ms: now_ms(),
@@ -130,6 +149,7 @@ pub async fn serve_locked(
         () = async { let _ = shutdown_rx.wait_for(|stop| *stop).await; } => {}
     }
     tracing::info!("daemon stopping");
+    shared.turns.shutdown().await;
     shared.shutdown.send_replace(true);
     accept_task.abort();
     let _ = accept_task.await;
@@ -174,6 +194,21 @@ fn ipc_error(code: IpcErrorCode, message: impl Into<String>) -> IpcError {
 
 fn store_error(err: &StoreError) -> IpcError {
     ipc_error(IpcErrorCode::Store, err.to_string())
+}
+
+fn turn_error(err: &TurnError) -> IpcError {
+    match err {
+        TurnError::SessionBusy => ipc_error(IpcErrorCode::SessionBusy, err.to_string()),
+        TurnError::NoSuchSession => ipc_error(IpcErrorCode::NoSuchSession, err.to_string()),
+        TurnError::NoEngine | TurnError::Driver(TurnDriverError::NoEngine) => {
+            ipc_error(IpcErrorCode::NoEngine, err.to_string())
+        }
+        TurnError::BadInput(_) => ipc_error(IpcErrorCode::BadInput, err.to_string()),
+        TurnError::Store(store) => store_error(store),
+        TurnError::Driver(_) | TurnError::Git(_) => {
+            ipc_error(IpcErrorCode::Internal, err.to_string())
+        }
+    }
 }
 
 async fn handle_connection(io: BoxIo, shared: Arc<Shared>) {
@@ -356,18 +391,59 @@ async fn handle_request(
             }
             None => Err(ipc_error(IpcErrorCode::BadRequest, "unknown subscription")),
         },
-        Request::OpenProject { .. }
-        | Request::ListSessions { .. }
-        | Request::CreateSession { .. }
-        | Request::UpdateSession { .. }
-        | Request::DeleteSession { .. }
-        | Request::Engines
-        | Request::StartTurn(_)
-        | Request::InterruptTurn { .. }
-        | Request::Rewind { .. } => Err(ipc_error(
-            IpcErrorCode::Internal,
-            "agentic IPC is not wired into this daemon build",
-        )),
+        Request::OpenProject { root } => shared
+            .turns
+            .open_project(root)
+            .await
+            .map(|(project, branch)| (Reply::Project { project, branch }, None))
+            .map_err(|err| turn_error(&err)),
+        Request::ListSessions { project } => shared
+            .turns
+            .list_sessions(project)
+            .await
+            .map(|sessions| (Reply::Sessions { sessions }, None))
+            .map_err(|err| turn_error(&err)),
+        Request::CreateSession { project } => shared
+            .turns
+            .create_session(project)
+            .await
+            .map(|session| (Reply::SessionCreated { session }, None))
+            .map_err(|err| turn_error(&err)),
+        Request::UpdateSession { session, patch } => shared
+            .turns
+            .update_session(session, patch)
+            .await
+            .map(|session| (Reply::SessionUpdated { session }, None))
+            .map_err(|err| turn_error(&err)),
+        Request::DeleteSession { session } => shared
+            .turns
+            .delete_session(session)
+            .await
+            .map(|()| (Reply::SessionDeleted, None))
+            .map_err(|err| turn_error(&err)),
+        Request::Engines => {
+            let engines = shared.turns.engines().await;
+            Ok((Reply::Engines { engines }, None))
+        }
+        Request::StartTurn(start) => shared
+            .turns
+            .start_turn(start)
+            .await
+            .map(|turn| (Reply::TurnStarted { turn }, None))
+            .map_err(|err| turn_error(&err)),
+        Request::InterruptTurn { turn } => {
+            shared.turns.interrupt_turn(turn).await;
+            Ok((Reply::TurnInterrupted, None))
+        }
+        Request::Rewind {
+            session,
+            checkpoint,
+        } => shared
+            .turns
+            .rewind(session, checkpoint)
+            .await
+            .map(|()| (Reply::Rewound, None))
+            .map_err(|err| turn_error(&err)),
         Request::Shutdown => Ok((Reply::ShuttingDown, None)),
     }
 }

@@ -8,3 +8,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+forge-core.workspace = true
+forge-paths.workspace = true
+tokio.workspace = true
+thiserror.workspace = true

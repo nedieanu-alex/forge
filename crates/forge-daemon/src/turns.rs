@@ -1,0 +1,1037 @@
+//! Agent turns owned by the daemon: validation at the IPC edge, one running turn per
+//! session, ordered persisted events, resume tokens, interrupts, checkpoints and rewind.
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use forge_core::agent::{AgentEvent, SessionPatch, SessionRow, StartTurn, TurnId, TurnRow};
+use forge_core::engine::{
+    EngineErrorKind, EngineEvent, EngineKind, ResumeToken, TokenUsage, TurnEnd,
+};
+use forge_core::ipc::EngineInfo;
+use forge_core::{NewEvent, Project, ProjectId, SessionId, Topic, now_ms};
+use forge_engines::backend::{
+    BoxFuture, Effort, EngineBackend, TimeoutPolicy, TurnControl, TurnRequest,
+};
+use forge_engines::cli_backend::CliBackend;
+use forge_engines::detect::{CliDetector, DetectedCli};
+use forge_engines::error::EngineError;
+use forge_engines::models::model_choices;
+use forge_engines::registry::CliRegistry;
+use forge_git::{CheckpointRef, Checkpointer, GitError};
+use forge_paths::fence::ProcessFence;
+use forge_paths::project::ProjectDirs;
+use forge_paths::{DataDir, PathsError};
+use forge_store::{Store, StoreError};
+use tokio::sync::{Mutex, mpsc};
+
+use crate::BusyCounter;
+use crate::hub::{EventHub, blocking};
+
+const DELTA_WINDOW: Duration = Duration::from_millis(100);
+const DELTA_CAP_BYTES: usize = 8 * 1024;
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(6);
+
+/// Errors from the turn service. The IPC shell maps these to wire error codes.
+#[derive(Debug, thiserror::Error)]
+pub enum TurnError {
+    /// The session already has a running turn.
+    #[error("session already has a running turn")]
+    SessionBusy,
+    /// The session does not exist.
+    #[error("session does not exist")]
+    NoSuchSession,
+    /// The requested engine is not installed or configured.
+    #[error("engine is not installed or configured")]
+    NoEngine,
+    /// Input failed validation at the daemon boundary.
+    #[error("bad input: {0}")]
+    BadInput(String),
+    /// The store failed.
+    #[error("store: {0}")]
+    Store(#[from] StoreError),
+    /// Engine detection or launch failed.
+    #[error("engine driver: {0}")]
+    Driver(#[from] TurnDriverError),
+    /// Checkpointing or rewind failed.
+    #[error("git: {0}")]
+    Git(#[from] GitError),
+}
+
+/// Errors from the production engine driver.
+#[derive(Debug, thiserror::Error)]
+pub enum TurnDriverError {
+    /// The engine was not detected.
+    #[error("engine is not installed or configured")]
+    NoEngine,
+    /// A paths-layer failure.
+    #[error("paths: {0}")]
+    Paths(#[from] PathsError),
+    /// The engine backend failed.
+    #[error("engine: {0}")]
+    Engine(#[from] EngineError),
+}
+
+/// The interrupt half of a running engine turn.
+pub trait TurnInterrupt: Send + Sync {
+    /// Ask the turn to stop. Implementations are idempotent.
+    fn interrupt(&self);
+}
+
+/// A started turn in the shape the daemon needs: ordered events plus an interrupt handle.
+pub struct DrivenTurn {
+    /// Engine events. Exactly one terminal `Exited` is expected from the backend.
+    pub events: mpsc::Receiver<EngineEvent>,
+    /// Idempotent interrupt handle.
+    pub interrupt: Arc<dyn TurnInterrupt>,
+}
+
+/// Engine inventory and launch surface used by `TurnService`. Tests replace it with a
+/// fake driver; production uses installed CLIs.
+pub trait TurnDriver: fmt::Debug + Send + Sync {
+    /// Engine rows offered to clients.
+    fn engines<'a>(&'a self) -> BoxFuture<'a, Vec<EngineInfo>>;
+    /// Start one turn in `project`.
+    fn start_turn<'a>(
+        &'a self,
+        project: &'a Path,
+        engine: EngineKind,
+        req: TurnRequest,
+    ) -> BoxFuture<'a, Result<DrivenTurn, TurnDriverError>>;
+}
+
+struct ControlInterrupt(TurnControl);
+
+impl TurnInterrupt for ControlInterrupt {
+    fn interrupt(&self) {
+        self.0.interrupt();
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Detection {
+    found: std::collections::BTreeMap<EngineKind, DetectedCli>,
+    infos: Vec<EngineInfo>,
+}
+
+/// Production driver over detected engine CLIs. Detection is lazy so starting the daemon
+/// never probes every CLI before the first agentic request.
+#[derive(Debug)]
+pub struct CliTurnDriver {
+    data: DataDir,
+    detection: Mutex<Option<Detection>>,
+}
+
+impl CliTurnDriver {
+    /// A lazy CLI driver for one Forge data folder.
+    pub fn new(data: DataDir) -> Self {
+        CliTurnDriver {
+            data,
+            detection: Mutex::new(None),
+        }
+    }
+
+    async fn detection(&self) -> Result<Detection, TurnDriverError> {
+        let mut guard = self.detection.lock().await;
+        if let Some(detection) = guard.as_ref() {
+            return Ok(detection.clone());
+        }
+        let fence = ProcessFence::for_data(&self.data)?;
+        let registry = CliRegistry::builtin();
+        let mut detector = CliDetector::new(fence);
+        let report = detector.detect_all(&registry).await;
+        let infos = registry
+            .kinds()
+            .filter_map(|kind| {
+                let spec = registry.spec(kind)?;
+                let detected = report.found.get(&kind);
+                Some(EngineInfo {
+                    kind,
+                    command: spec.command.to_owned(),
+                    installed: detected.is_some(),
+                    version: detected.map(|d| d.version.clone()),
+                    capabilities: spec.capabilities,
+                    model_choices: model_choices(kind),
+                })
+            })
+            .collect();
+        let detection = Detection {
+            found: report.found,
+            infos,
+        };
+        *guard = Some(detection.clone());
+        Ok(detection)
+    }
+}
+
+impl TurnDriver for CliTurnDriver {
+    fn engines<'a>(&'a self) -> BoxFuture<'a, Vec<EngineInfo>> {
+        Box::pin(async move {
+            self.detection()
+                .await
+                .map(|detection| detection.infos)
+                .unwrap_or_default()
+        })
+    }
+
+    fn start_turn<'a>(
+        &'a self,
+        project: &'a Path,
+        engine: EngineKind,
+        req: TurnRequest,
+    ) -> BoxFuture<'a, Result<DrivenTurn, TurnDriverError>> {
+        Box::pin(async move {
+            let kind = engine;
+            let detection = self.detection().await?;
+            let detected = detection
+                .found
+                .get(&kind)
+                .cloned()
+                .ok_or(TurnDriverError::NoEngine)?;
+            let dirs = ProjectDirs::open(project)?;
+            let fence = ProcessFence::for_project(&dirs)?;
+            let backend = CliBackend::new(detected, fence)?;
+            let mut turn = backend.start_turn(req).await?;
+            let interrupt: Arc<dyn TurnInterrupt> = Arc::new(ControlInterrupt(turn.control()));
+            let (tx, rx) = mpsc::channel(1024);
+            tokio::spawn(async move {
+                while let Some(event) = turn.next_event().await {
+                    if tx.send(event).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            Ok(DrivenTurn {
+                events: rx,
+                interrupt,
+            })
+        })
+    }
+}
+
+enum RunningState {
+    Claimed,
+    Running {
+        turn: TurnId,
+        interrupt: Arc<dyn TurnInterrupt>,
+    },
+}
+
+struct Inner {
+    store: Arc<dyn Store>,
+    hub: Arc<EventHub>,
+    driver: Arc<dyn TurnDriver>,
+    checkpointer: Checkpointer,
+    busy: BusyCounter,
+    running: Mutex<HashMap<SessionId, RunningState>>,
+}
+
+/// Daemon-owned agentic operations. The session map is the single serialized write owner
+/// for the "one running turn per session" invariant; unrelated sessions proceed independently.
+#[derive(Clone)]
+pub struct TurnService {
+    inner: Arc<Inner>,
+}
+
+impl TurnService {
+    /// Build the service over the daemon's store, event hub, driver and busy counter.
+    pub fn new(
+        store: Arc<dyn Store>,
+        hub: Arc<EventHub>,
+        driver: Arc<dyn TurnDriver>,
+        checkpointer: Checkpointer,
+        busy: BusyCounter,
+    ) -> Self {
+        TurnService {
+            inner: Arc::new(Inner {
+                store,
+                hub,
+                driver,
+                checkpointer,
+                busy,
+                running: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// Open or create a project and report its git branch when the root itself is a work tree.
+    pub async fn open_project(
+        &self,
+        root: PathBuf,
+    ) -> Result<(Project, Option<String>), TurnError> {
+        let dirs = ProjectDirs::open(&root).map_err(|err| TurnError::BadInput(err.to_string()))?;
+        let root = dirs.root().to_path_buf();
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| root.to_string_lossy().into_owned());
+        let store_root = root.clone();
+        let project = blocking(&self.inner.store, move |s| {
+            s.upsert_project(&store_root, &name)
+        })
+        .await?;
+        let branch = self.inner.checkpointer.branch(&root).await;
+        Ok((project, branch))
+    }
+
+    /// Session rows of one project.
+    pub async fn list_sessions(&self, project: ProjectId) -> Result<Vec<SessionRow>, TurnError> {
+        blocking(&self.inner.store, move |s| s.session_rows(project))
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Create a session and publish its sidebar row.
+    pub async fn create_session(&self, project: ProjectId) -> Result<SessionRow, TurnError> {
+        let session = blocking(&self.inner.store, move |s| {
+            s.create_session(project, "New session")
+        })
+        .await?;
+        let id = session.id;
+        let row = blocking(&self.inner.store, move |s| s.session_row(id)).await?;
+        self.publish_agent(AgentEvent::SessionUpdated(row.clone()), id)
+            .await?;
+        Ok(row)
+    }
+
+    /// Update title or settings and publish the new row.
+    pub async fn update_session(
+        &self,
+        session: SessionId,
+        patch: SessionPatch,
+    ) -> Result<SessionRow, TurnError> {
+        let row = blocking(&self.inner.store, move |s| {
+            s.update_session(session, &patch)
+        })
+        .await
+        .map_err(|err| match err {
+            StoreError::NotFound("session") => TurnError::NoSuchSession,
+            other => TurnError::Store(other),
+        })?;
+        self.publish_agent(AgentEvent::SessionUpdated(row.clone()), session)
+            .await?;
+        Ok(row)
+    }
+
+    /// Delete a session, its rows and its checkpoint refs. Refused while a turn runs.
+    pub async fn delete_session(&self, session: SessionId) -> Result<(), TurnError> {
+        if self.inner.running.lock().await.contains_key(&session) {
+            return Err(TurnError::SessionBusy);
+        }
+        let row = self.session_row(session).await?;
+        let root = self.project_root(row.session.project).await?;
+        self.inner
+            .checkpointer
+            .delete_session_refs(&root, session)
+            .await?;
+        blocking(&self.inner.store, move |s| s.delete_session(session)).await?;
+        Ok(())
+    }
+
+    /// Detected engine rows.
+    pub async fn engines(&self) -> Vec<EngineInfo> {
+        self.inner.driver.engines().await
+    }
+
+    /// Start a turn and return its row id once the engine process or exchange has started.
+    pub async fn start_turn(&self, start: StartTurn) -> Result<TurnId, TurnError> {
+        let row = self.session_row(start.session).await?;
+        let project_root = self.project_root(row.session.project).await?;
+        validate_attachments(&project_root, &start.attachments)?;
+        if !self
+            .inner
+            .driver
+            .engines()
+            .await
+            .iter()
+            .any(|engine| engine.kind == start.engine && engine.installed)
+        {
+            return Err(TurnError::NoEngine);
+        }
+
+        let turns = blocking(&self.inner.store, move |s| s.turns(start.session)).await?;
+        let first_turn = turns.is_empty();
+        let engine_switched = turns.last().is_some_and(|last| last.engine != start.engine);
+        let policy = forge_engines::modes::resolve(
+            start.mode,
+            start.engine,
+            start.model.clone(),
+            row.settings.ask_model.clone(),
+        );
+        let mut prompt = start.prompt.clone();
+        if !policy.prompt_prefix.is_empty() {
+            prompt = format!("{}\n\n{prompt}", policy.prompt_prefix);
+        }
+        if let Some(checkpoint) = self.take_rewind_note(start.session).await? {
+            prompt =
+                format!("forge note: files were rewound to checkpoint {checkpoint}.\n\n{prompt}");
+        }
+        let requested_effort = start
+            .effort
+            .as_ref()
+            .map(|level| {
+                effort(level.as_str()).ok_or_else(|| {
+                    TurnError::BadInput(format!("unknown effort level {}", level.as_str()))
+                })
+            })
+            .transpose()?;
+        let resume = blocking(&self.inner.store, move |s| {
+            s.last_resume_token(start.session, start.engine)
+        })
+        .await?;
+
+        {
+            let mut running = self.inner.running.lock().await;
+            if running.contains_key(&start.session) {
+                return Err(TurnError::SessionBusy);
+            }
+            running.insert(start.session, RunningState::Claimed);
+        }
+        let cleanup_claim = ClaimCleanup {
+            service: self.clone(),
+            session: start.session,
+        };
+
+        let guard = self.inner.busy.guard();
+        if first_turn {
+            let tracked = match self
+                .inner
+                .checkpointer
+                .snapshot(&project_root, start.session, 0)
+                .await
+            {
+                Ok(checkpoint) => checkpoint.is_some(),
+                Err(err) => {
+                    tracing::warn!(%err, "initial checkpoint failed");
+                    false
+                }
+            };
+            if let Err(err) = self
+                .publish_agent(
+                    AgentEvent::CheckpointCreated { n: 0, tracked },
+                    start.session,
+                )
+                .await
+            {
+                tracing::warn!(%err, "initial checkpoint event could not be published");
+            }
+        }
+
+        let request = TurnRequest {
+            prompt,
+            model: policy.model.as_ref().map(|m| m.as_str().to_owned()),
+            resume,
+            mode: policy.turn_mode,
+            effort: requested_effort,
+            timeouts: row
+                .settings
+                .idle_timeout_s
+                .map(|idle| TimeoutPolicy {
+                    idle: Duration::from_secs(u64::from(idle)),
+                    ..TimeoutPolicy::default()
+                })
+                .unwrap_or_default(),
+        };
+        let driven = match self
+            .inner
+            .driver
+            .start_turn(&project_root, start.engine, request)
+            .await
+        {
+            Ok(turn) => turn,
+            Err(err) => {
+                drop(guard);
+                return Err(self.finish_claim_error(cleanup_claim, err).await);
+            }
+        };
+
+        let mut stored_start = start.clone();
+        stored_start.model = policy.model.clone();
+        let started_ms = now_ms();
+        let turn_row = match blocking(&self.inner.store, move |s| {
+            s.begin_turn(&stored_start, started_ms)
+        })
+        .await
+        {
+            Ok(row) => row,
+            Err(err) => {
+                driven.interrupt.interrupt();
+                drop(guard);
+                return Err(self.finish_claim_error(cleanup_claim, err).await);
+            }
+        };
+
+        if engine_switched
+            && let Err(err) = self
+                .publish_notice(
+                    start.session,
+                    format!(
+                        "engine switched to {:?}; this engine starts without the previous engine's memory",
+                        start.engine
+                    ),
+                )
+                .await
+        {
+            tracing::warn!(%err, "engine switch notice could not be published");
+        }
+        if let Err(err) = self
+            .publish_agent(
+                AgentEvent::TurnStarted {
+                    turn: turn_row.id,
+                    n: turn_row.n,
+                    mode: start.mode,
+                    engine: start.engine,
+                    model: policy.model,
+                    effort: start.effort.clone(),
+                    prompt: start.prompt.clone(),
+                    attachments: start.attachments.clone(),
+                    approves_plan: start.approves_plan,
+                },
+                start.session,
+            )
+            .await
+        {
+            tracing::warn!(%err, "turn start event could not be published");
+        }
+
+        {
+            let mut running = self.inner.running.lock().await;
+            running.insert(
+                start.session,
+                RunningState::Running {
+                    turn: turn_row.id,
+                    interrupt: Arc::clone(&driven.interrupt),
+                },
+            );
+        }
+        let turn_id = turn_row.id;
+        cleanup_claim.disarm();
+        tokio::spawn(self.clone().run_turn(TurnRun {
+            row: turn_row,
+            project_root,
+            events: driven.events,
+            busy: guard,
+        }));
+        Ok(turn_id)
+    }
+
+    async fn finish_claim_error<E: Into<TurnError>>(
+        &self,
+        cleanup: ClaimCleanup,
+        err: E,
+    ) -> TurnError {
+        cleanup.finish().await;
+        err.into()
+    }
+
+    /// Interrupt a running turn. Repeating it or interrupting after completion is a no-op.
+    pub async fn interrupt_turn(&self, turn: TurnId) {
+        let control = {
+            let running = self.inner.running.lock().await;
+            running.values().find_map(|state| match state {
+                RunningState::Running {
+                    turn: id,
+                    interrupt,
+                } if *id == turn => Some(Arc::clone(interrupt)),
+                _ => None,
+            })
+        };
+        if let Some(control) = control {
+            control.interrupt();
+        }
+    }
+
+    /// Interrupt every running turn and wait briefly for their terminal bookkeeping.
+    pub async fn shutdown(&self) {
+        let mut interrupted = std::collections::HashSet::new();
+        let started = Instant::now();
+        while started.elapsed() < SHUTDOWN_WAIT {
+            let controls: Vec<(TurnId, Arc<dyn TurnInterrupt>)> = {
+                let running = self.inner.running.lock().await;
+                if running.is_empty() {
+                    return;
+                }
+                running
+                    .values()
+                    .filter_map(|state| match state {
+                        RunningState::Running { turn, interrupt }
+                            if !interrupted.contains(turn) =>
+                        {
+                            Some((*turn, Arc::clone(interrupt)))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            for (turn, control) in controls {
+                interrupted.insert(turn);
+                control.interrupt();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tracing::warn!("daemon shutdown finished with turns still marked running");
+    }
+
+    /// Rewind files to a checkpoint. The engine conversation itself is not rewound; the
+    /// next prompt gets the one-line file rewind note recorded here.
+    pub async fn rewind(&self, session: SessionId, checkpoint: u32) -> Result<(), TurnError> {
+        {
+            let mut running = self.inner.running.lock().await;
+            if running.contains_key(&session) {
+                return Err(TurnError::SessionBusy);
+            }
+            running.insert(session, RunningState::Claimed);
+        }
+        let cleanup = ClaimCleanup {
+            service: self.clone(),
+            session,
+        };
+        let guard = self.inner.busy.guard();
+        let result = self.rewind_claimed(session, checkpoint).await;
+        drop(guard);
+        cleanup.finish().await;
+        result
+    }
+
+    async fn rewind_claimed(&self, session: SessionId, checkpoint: u32) -> Result<(), TurnError> {
+        let row = self.session_row(session).await?;
+        let root = self.project_root(row.session.project).await?;
+        let restored = self
+            .inner
+            .checkpointer
+            .restore(&root, &CheckpointRef::new(session, checkpoint))
+            .await?;
+        let key = rewind_key(session);
+        blocking(&self.inner.store, move |s| {
+            s.kv_set(&key, &checkpoint.to_string())
+        })
+        .await?;
+        self.publish_agent(
+            AgentEvent::SessionRewound {
+                to: checkpoint,
+                restored: restored.restored,
+            },
+            session,
+        )
+        .await?;
+        if let Ok(row) = self.session_row(session).await {
+            self.publish_agent(AgentEvent::SessionUpdated(row), session)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn session_row(&self, session: SessionId) -> Result<SessionRow, TurnError> {
+        blocking(&self.inner.store, move |s| s.session_row(session))
+            .await
+            .map_err(|err| match err {
+                StoreError::NotFound("session") => TurnError::NoSuchSession,
+                other => TurnError::Store(other),
+            })
+    }
+
+    async fn project_root(&self, project: ProjectId) -> Result<PathBuf, TurnError> {
+        let root = blocking(&self.inner.store, move |s| {
+            s.projects().and_then(|projects| {
+                projects
+                    .into_iter()
+                    .find(|p| p.id == project)
+                    .map(|p| p.root)
+                    .ok_or(StoreError::NotFound("project"))
+            })
+        })
+        .await?;
+        Ok(root)
+    }
+
+    async fn take_rewind_note(&self, session: SessionId) -> Result<Option<u32>, TurnError> {
+        let key = rewind_key(session);
+        let read_key = key.clone();
+        let value = blocking(&self.inner.store, move |s| s.kv_get(&read_key)).await?;
+        let Some(value) = value else { return Ok(None) };
+        if value.is_empty() {
+            return Ok(None);
+        }
+        blocking(&self.inner.store, move |s| s.kv_set(&key, "")).await?;
+        Ok(value.parse::<u32>().ok())
+    }
+
+    async fn publish_agent(&self, event: AgentEvent, session: SessionId) -> Result<(), TurnError> {
+        self.inner.hub.publish(event.to_new_event(session)).await?;
+        Ok(())
+    }
+
+    async fn publish_notice(&self, session: SessionId, message: String) -> Result<(), TurnError> {
+        self.inner
+            .hub
+            .publish(NewEvent {
+                topic: Topic::session(session),
+                kind: "turn.notice".to_owned(),
+                payload: serde_json::json!({ "message": message }),
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn run_turn(self, run: TurnRun) {
+        let session = run.row.session;
+        let mut events = run.events;
+        let mut coalescer = DeltaCoalescer::new();
+        let mut terminal = None;
+        let mut usage = TokenUsage::default();
+        let mut resume_token: Option<ResumeToken> = None;
+
+        while let Some(event) = coalescer.next(&mut events).await {
+            match &event {
+                EngineEvent::SessionStarted { resume, .. } => {
+                    if resume.is_some() {
+                        resume_token = resume.clone();
+                    }
+                }
+                EngineEvent::Usage { usage: current } => usage = *current,
+                EngineEvent::Exited { outcome } => terminal = Some(*outcome),
+                _ => {}
+            }
+            if let Err(err) = self.inner.hub.publish(event.to_new_event(session)).await {
+                tracing::warn!(%err, "turn event could not be persisted");
+            }
+            if matches!(event, EngineEvent::Exited { .. }) {
+                break;
+            }
+        }
+        let outcome = match terminal {
+            Some(outcome) => outcome,
+            None => {
+                let outcome = TurnEnd::Failed {
+                    kind: EngineErrorKind::Internal,
+                };
+                let event = EngineEvent::Exited { outcome };
+                if let Err(err) = self.inner.hub.publish(event.to_new_event(session)).await {
+                    tracing::warn!(%err, "synthetic terminal event could not be persisted");
+                }
+                outcome
+            }
+        };
+
+        let checkpoint = match self
+            .inner
+            .checkpointer
+            .snapshot(&run.project_root, session, run.row.n)
+            .await
+        {
+            Ok(checkpoint) => checkpoint,
+            Err(err) => {
+                tracing::warn!(%err, "post-turn checkpoint failed");
+                if let Err(err) = self
+                    .publish_notice(
+                        session,
+                        "checkpoint could not be created; the turn still finished".to_owned(),
+                    )
+                    .await
+                {
+                    tracing::warn!(%err, "checkpoint failure notice could not be published");
+                }
+                None
+            }
+        };
+        let completion = forge_core::agent::TurnCompletion {
+            outcome,
+            usage,
+            resume_token,
+            checkpoint_ref: checkpoint.as_ref().map(CheckpointRef::name),
+            ended_ms: now_ms(),
+        };
+        let turn = run.row.id;
+        if let Err(err) = blocking(&self.inner.store, move |s| s.end_turn(turn, &completion)).await
+        {
+            tracing::warn!(%err, "turn end could not be persisted");
+        }
+        if let Err(err) = self
+            .publish_agent(
+                AgentEvent::TurnEnded {
+                    turn,
+                    end: outcome,
+                    usage,
+                },
+                session,
+            )
+            .await
+        {
+            tracing::warn!(%err, "turn end event could not be published");
+        }
+        if let Err(err) = self
+            .publish_agent(
+                AgentEvent::CheckpointCreated {
+                    n: run.row.n,
+                    tracked: checkpoint.is_some(),
+                },
+                session,
+            )
+            .await
+        {
+            tracing::warn!(%err, "checkpoint event could not be published");
+        }
+        if let Ok(row) = self.session_row(session).await
+            && let Err(err) = self
+                .publish_agent(AgentEvent::SessionUpdated(row), session)
+                .await
+        {
+            tracing::warn!(%err, "session update event could not be published");
+        }
+
+        let mut running = self.inner.running.lock().await;
+        let remove = matches!(
+            running.get(&session),
+            Some(RunningState::Running { turn: id, .. }) if *id == turn
+        );
+        if remove {
+            running.remove(&session);
+        }
+        drop(running);
+        drop(run.busy);
+    }
+}
+
+struct TurnRun {
+    row: TurnRow,
+    project_root: PathBuf,
+    events: mpsc::Receiver<EngineEvent>,
+    busy: crate::BusyGuard,
+}
+
+struct ClaimCleanup {
+    service: TurnService,
+    session: SessionId,
+}
+
+impl ClaimCleanup {
+    fn disarm(self) {}
+
+    async fn finish(self) {
+        let mut running = self.service.inner.running.lock().await;
+        if matches!(running.get(&self.session), Some(RunningState::Claimed)) {
+            running.remove(&self.session);
+        }
+    }
+}
+
+fn effort(text: &str) -> Option<Effort> {
+    match text.to_ascii_lowercase().as_str() {
+        "low" => Some(Effort::Low),
+        "medium" => Some(Effort::Medium),
+        "high" => Some(Effort::High),
+        "xhigh" => Some(Effort::XHigh),
+        "max" => Some(Effort::Max),
+        _ => None,
+    }
+}
+
+fn rewind_key(session: SessionId) -> String {
+    format!("rewind-note:{}", session.0)
+}
+
+fn validate_attachments(root: &Path, attachments: &[PathBuf]) -> Result<(), TurnError> {
+    if attachments.is_empty() {
+        return Ok(());
+    }
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|err| TurnError::BadInput(format!("project root cannot be read: {err}")))?;
+    for attachment in attachments {
+        let path = if attachment.is_absolute() {
+            attachment.clone()
+        } else {
+            root.join(attachment)
+        };
+        let canonical = path.canonicalize().map_err(|err| {
+            TurnError::BadInput(format!(
+                "attachment {} cannot be read: {err}",
+                attachment.display()
+            ))
+        })?;
+        if !canonical.starts_with(&canonical_root) {
+            return Err(TurnError::BadInput(format!(
+                "attachment {} is outside the project",
+                attachment.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+enum PendingDelta {
+    Text { text: String, started: Instant },
+    Thinking { text: String, started: Instant },
+}
+
+impl PendingDelta {
+    fn started(&self) -> Instant {
+        match self {
+            PendingDelta::Text { started, .. } | PendingDelta::Thinking { started, .. } => *started,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            PendingDelta::Text { text, .. } | PendingDelta::Thinking { text, .. } => text.len(),
+        }
+    }
+
+    fn same_kind(&self, event: &EngineEvent) -> bool {
+        matches!(
+            (self, event),
+            (PendingDelta::Text { .. }, EngineEvent::TextDelta { .. })
+                | (
+                    PendingDelta::Thinking { .. },
+                    EngineEvent::ThinkingDelta { .. }
+                )
+        )
+    }
+
+    fn push(&mut self, text: &str) {
+        match self {
+            PendingDelta::Text { text: existing, .. }
+            | PendingDelta::Thinking { text: existing, .. } => existing.push_str(text),
+        }
+    }
+
+    fn into_event(self) -> EngineEvent {
+        match self {
+            PendingDelta::Text { text, .. } => EngineEvent::TextDelta { text },
+            PendingDelta::Thinking { text, .. } => EngineEvent::ThinkingDelta { text },
+        }
+    }
+}
+
+/// Merges adjacent same-kind deltas for up to 100 ms or 8 KiB. Any other event flushes
+/// the pending delta first, so the persisted order remains causal.
+pub(crate) struct DeltaCoalescer {
+    pending: Option<PendingDelta>,
+    ready: VecDeque<EngineEvent>,
+}
+
+impl DeltaCoalescer {
+    pub(crate) fn new() -> Self {
+        DeltaCoalescer {
+            pending: None,
+            ready: VecDeque::new(),
+        }
+    }
+
+    pub(crate) fn feed(&mut self, event: EngineEvent) {
+        match event {
+            EngineEvent::TextDelta { text } => self.feed_delta(text, false),
+            EngineEvent::ThinkingDelta { text } => self.feed_delta(text, true),
+            other => {
+                self.flush_pending();
+                self.ready.push_back(other);
+            }
+        }
+    }
+
+    fn feed_delta(&mut self, text: String, thinking: bool) {
+        let event = if thinking {
+            EngineEvent::ThinkingDelta { text: text.clone() }
+        } else {
+            EngineEvent::TextDelta { text: text.clone() }
+        };
+        let can_merge = self.pending.as_ref().is_some_and(|pending| {
+            pending.same_kind(&event)
+                && pending.started().elapsed() <= DELTA_WINDOW
+                && pending.len().saturating_add(text.len()) <= DELTA_CAP_BYTES
+        });
+        if can_merge {
+            if let Some(pending) = self.pending.as_mut() {
+                pending.push(&text);
+            }
+            return;
+        }
+        self.flush_pending();
+        let started = Instant::now();
+        self.pending = Some(if thinking {
+            PendingDelta::Thinking { text, started }
+        } else {
+            PendingDelta::Text { text, started }
+        });
+    }
+
+    fn flush_pending(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            self.ready.push_back(pending.into_event());
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain_ready(&mut self) -> Vec<EngineEvent> {
+        self.ready.drain(..).collect()
+    }
+
+    pub(crate) async fn next(
+        &mut self,
+        events: &mut mpsc::Receiver<EngineEvent>,
+    ) -> Option<EngineEvent> {
+        loop {
+            if let Some(event) = self.ready.pop_front() {
+                return Some(event);
+            }
+            if let Some(pending) = self.pending.as_ref() {
+                let elapsed = pending.started().elapsed();
+                let wait = DELTA_WINDOW.saturating_sub(elapsed);
+                if wait.is_zero() {
+                    self.flush_pending();
+                    continue;
+                }
+                match tokio::time::timeout(wait, events.recv()).await {
+                    Ok(Some(event)) => self.feed(event),
+                    Ok(None) => {
+                        self.flush_pending();
+                        return self.ready.pop_front();
+                    }
+                    Err(_) => self.flush_pending(),
+                }
+                continue;
+            }
+            let event = events.recv().await?;
+            self.feed(event);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use forge_core::engine::EngineErrorKind;
+
+    #[test]
+    fn delta_coalescer_merges_and_flushes_before_other_events() {
+        let mut coalescer = DeltaCoalescer::new();
+        coalescer.feed(EngineEvent::TextDelta { text: "hel".into() });
+        coalescer.feed(EngineEvent::TextDelta { text: "lo".into() });
+        assert!(coalescer.drain_ready().is_empty());
+        coalescer.feed(EngineEvent::Error {
+            kind: EngineErrorKind::Process,
+            message: "next".into(),
+            recoverable: true,
+        });
+        let out = coalescer.drain_ready();
+        assert_eq!(
+            out,
+            vec![
+                EngineEvent::TextDelta {
+                    text: "hello".into()
+                },
+                EngineEvent::Error {
+                    kind: EngineErrorKind::Process,
+                    message: "next".into(),
+                    recoverable: true,
+                },
+            ]
+        );
+    }
+}
