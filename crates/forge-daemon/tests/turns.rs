@@ -720,7 +720,7 @@ async fn interrupt_ends_turn_once_and_leaves_no_orphans() {
         "{kinds:?}"
     );
     assert_eq!(interrupts.load(Ordering::SeqCst), 1);
-    let duplicate_terminal = match tokio::time::timeout(Duration::from_millis(150), async {
+    let duplicate_terminal = tokio::time::timeout(Duration::from_millis(150), async {
         loop {
             let (kind, _) = next_kind(&mut h.client).await;
             if kind == "engine.exited" || kind == "turn.ended" {
@@ -729,10 +729,7 @@ async fn interrupt_ends_turn_once_and_leaves_no_orphans() {
         }
     })
     .await
-    {
-        Ok(kind) => Some(kind),
-        Err(_) => None,
-    };
+    .ok();
     assert_eq!(duplicate_terminal, None);
     let rows = h.store.turns(h.session.session.id).unwrap();
     assert_eq!(rows.len(), 1);
