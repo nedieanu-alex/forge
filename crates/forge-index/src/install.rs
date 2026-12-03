@@ -424,6 +424,11 @@ fn remove_if_exists(path: &Path) -> Result<(), IndexError> {
     }
 }
 
+/// Locate the CodeGraph executable below a recorded install folder.
+pub fn locate_binary(root: &Path) -> Option<PathBuf> {
+    find_binary(root)
+}
+
 fn find_binary(root: &Path) -> Option<PathBuf> {
     find_binary_at(root, 0)
 }
