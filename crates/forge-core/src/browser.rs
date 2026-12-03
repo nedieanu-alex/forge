@@ -8,6 +8,26 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{SessionId, UnixMs};
 
+fn serialize_base64<T, S>(bytes: &T, serializer: S) -> Result<S::Ok, S::Error>
+where
+    T: AsRef<[u8]> + ?Sized,
+    S: Serializer,
+{
+    use base64::Engine;
+    serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes.as_ref()))
+}
+
+fn deserialize_base64<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    use base64::Engine;
+    let text = String::deserialize(deserializer)?;
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .map_err(serde::de::Error::custom)
+}
+
 /// Id of one browser tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -518,7 +538,11 @@ pub enum BrowserReply {
     Shot {
         /// PNG file path.
         png_path: PathBuf,
-        /// PNG bytes for clients that can display them.
+        /// PNG bytes for clients that can display them. Base64 at the IPC boundary.
+        #[serde(
+            serialize_with = "serialize_base64",
+            deserialize_with = "deserialize_base64"
+        )]
         png: Vec<u8>,
     },
     /// Assertion result.
@@ -669,8 +693,7 @@ impl Serialize for FrameBytes {
     where
         S: Serializer,
     {
-        use base64::Engine;
-        serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(&self.0))
+        serialize_base64(&self.0, serializer)
     }
 }
 
@@ -679,12 +702,7 @@ impl<'de> Deserialize<'de> for FrameBytes {
     where
         D: Deserializer<'de>,
     {
-        use base64::Engine;
-        let text = String::deserialize(deserializer)?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(text)
-            .map_err(serde::de::Error::custom)?;
-        Ok(FrameBytes(bytes))
+        deserialize_base64(deserializer).map(FrameBytes)
     }
 }
 
