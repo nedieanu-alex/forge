@@ -714,6 +714,8 @@ pub struct NetworkRow {
     pub url: String,
     /// HTTP status when known.
     pub status: Option<u16>,
+    /// Network failure when the request never received an HTTP status.
+    pub error: Option<String>,
     /// Resource type.
     pub kind: String,
     /// Duration in milliseconds when known.

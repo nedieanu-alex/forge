@@ -1101,7 +1101,7 @@ impl ServiceInner {
                 } else {
                     rows.into_iter()
                         .map(|row| {
-                            format!(
+                            let mut line = format!(
                                 "{} {} {} status={} type={} ms={} size={}",
                                 row.seq,
                                 row.method,
@@ -1110,7 +1110,11 @@ impl ServiceInner {
                                 row.kind,
                                 row.ms.map(|s| s.to_string()).unwrap_or("?".into()),
                                 row.size.map(|s| s.to_string()).unwrap_or("?".into()),
-                            )
+                            );
+                            if let Some(error) = row.error {
+                                line.push_str(&format!(" error={error}"));
+                            }
+                            line
                         })
                         .collect::<Vec<_>>()
                         .join("\n")
@@ -1419,9 +1423,7 @@ impl ServiceInner {
                     started_ms: now_ms(),
                     status: None,
                 };
-                lock(&tab.state)
-                    .pending_network
-                    .insert(request_id.to_owned(), pending);
+                lock(&tab.state).insert_pending_network(request_id.to_owned(), pending);
             }
             "Network.responseReceived" => {
                 let Some(request_id) = params.get("requestId").and_then(serde_json::Value::as_str)
@@ -1448,14 +1450,30 @@ impl ServiceInner {
                     }
                 }
             }
-            "Network.loadingFinished" => {
+            "Network.loadingFinished" | "Network.loadingFailed" => {
                 let Some(request_id) = params.get("requestId").and_then(serde_json::Value::as_str)
                 else {
                     return;
                 };
-                let size = params
-                    .get("encodedDataLength")
-                    .and_then(serde_json::Value::as_u64);
+                let failed = method == "Network.loadingFailed";
+                let size = if failed {
+                    None
+                } else {
+                    params
+                        .get("encodedDataLength")
+                        .and_then(serde_json::Value::as_u64)
+                };
+                let error = if failed {
+                    Some(
+                        params
+                            .get("errorText")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("loading failed")
+                            .to_owned(),
+                    )
+                } else {
+                    None
+                };
                 let row = {
                     let mut state = lock(&tab.state);
                     state.pending_network.remove(request_id).map(|pending| {
@@ -1466,6 +1484,7 @@ impl ServiceInner {
                             method: pending.method,
                             url: pending.url,
                             status: pending.status,
+                            error,
                             kind: pending.kind,
                             ms: u32::try_from((now_ms() - pending.started_ms).max(0)).ok(),
                             size,
@@ -1604,7 +1623,8 @@ impl ServiceInner {
             "Runtime.consoleAPICalled" => self.handle_console(&tab, &event.params),
             "Network.requestWillBeSent"
             | "Network.responseReceived"
-            | "Network.loadingFinished" => {
+            | "Network.loadingFinished"
+            | "Network.loadingFailed" => {
                 self.handle_network(&tab, event.method.as_str(), &event.params);
             }
             "Page.frameStartedLoading" | "Page.loadEventFired" | "Page.frameNavigated" => {
