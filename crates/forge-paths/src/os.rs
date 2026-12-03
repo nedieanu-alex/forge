@@ -570,7 +570,9 @@ pub fn local_app_data_dir() -> io::Result<PathBuf> {
             SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, std::ptr::null_mut(), &mut raw)
         };
         if result != 0 {
-            return Err(io::Error::from_raw_os_error(result));
+            return Err(io::Error::other(format!(
+                "SHGetKnownFolderPath failed: HRESULT {result:#x}"
+            )));
         }
         if raw.is_null() {
             return Err(io::Error::new(

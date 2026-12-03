@@ -34,7 +34,8 @@ pub struct Resolved {
     pub source: DataDirSource,
     /// The folder is on the system drive and the user has not confirmed that yet. The caller
     /// shows a message box; on yes call [`confirm_c_folder`], on no call [`clear_pointer`]
-    /// (and ask again). Never set for the `--data-dir` flag (an explicit command-line choice).
+    /// and resolution falls back to the default. Never set for the `--data-dir` flag
+    /// (an explicit command-line choice).
     pub needs_c_confirmation: bool,
 }
 
@@ -174,22 +175,8 @@ pub fn resolve_or_default(
     exe_dir: &Path,
     default_dir: &Path,
 ) -> Result<Resolved, PathsError> {
-    if let Some(flag) = flag {
-        return Ok(Resolved {
-            dir: DataDir::from_flag(flag)?,
-            source: DataDirSource::Flag,
-            needs_c_confirmation: false,
-        });
-    }
-    if let Some(record) = read_pointer_record(exe_dir)?
-        && record.path.is_dir()
-    {
-        let needs = !record.c_confirmed && is_on_system_drive(&record.path);
-        return Ok(Resolved {
-            dir: DataDir::from_flag(&record.path)?,
-            source: DataDirSource::Pointer,
-            needs_c_confirmation: needs,
-        });
+    if let Some(found) = resolve_explicit(flag, exe_dir)? {
+        return Ok(found);
     }
     if !default_dir.is_absolute() {
         return Err(PathsError::NotAbsolute(default_dir.to_path_buf()));
@@ -199,6 +186,32 @@ pub fn resolve_or_default(
         source: DataDirSource::Default,
         needs_c_confirmation: false,
     })
+}
+
+/// Resolve only the explicit locations: flag, then a usable pointer. `None` means neither is
+/// available. This is for tools whose output must not fall back into the small data folder.
+pub fn resolve_explicit(
+    flag: Option<&Path>,
+    exe_dir: &Path,
+) -> Result<Option<Resolved>, PathsError> {
+    if let Some(flag) = flag {
+        return Ok(Some(Resolved {
+            dir: DataDir::from_flag(flag)?,
+            source: DataDirSource::Flag,
+            needs_c_confirmation: false,
+        }));
+    }
+    if let Some(record) = read_pointer_record(exe_dir)?
+        && record.path.is_dir()
+    {
+        let needs = !record.c_confirmed && is_on_system_drive(&record.path);
+        return Ok(Some(Resolved {
+            dir: DataDir::from_flag(&record.path)?,
+            source: DataDirSource::Pointer,
+            needs_c_confirmation: needs,
+        }));
+    }
+    Ok(None)
 }
 
 /// Resolve using the operating system's per-user application-data default.

@@ -289,19 +289,12 @@ fn resolve_data_dir(flag: Option<&Path>) -> Result<Option<DataDir>, BenchError> 
     }
     let exe_dir =
         forge_paths::resolve::exe_dir().map_err(|err| BenchError::Paths(err.to_string()))?;
-    let Some(record) = forge_paths::resolve::read_pointer_record(&exe_dir)
-        .map_err(|err| BenchError::Paths(err.to_string()))?
-    else {
-        return Ok(None);
-    };
-    if !record.path.is_dir()
-        || (!record.c_confirmed && forge_paths::resolve::is_on_system_drive(&record.path))
-    {
-        return Ok(None);
+    let resolved = forge_paths::resolve::resolve_explicit(None, &exe_dir)
+        .map_err(|err| BenchError::Paths(err.to_string()))?;
+    match resolved {
+        Some(resolved) if !resolved.needs_c_confirmation => Ok(Some(resolved.dir)),
+        _ => Ok(None),
     }
-    DataDir::from_flag(&record.path)
-        .map(Some)
-        .map_err(|err| BenchError::Paths(err.to_string()))
 }
 
 fn default_base_dir(data_dir: Option<&Path>) -> Result<PathBuf, BenchError> {

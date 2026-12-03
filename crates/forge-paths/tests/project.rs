@@ -38,6 +38,40 @@ fn ensure_creates_every_folder_and_gitignore() {
 }
 
 #[test]
+fn ensure_excludes_forge_from_a_git_project_once() {
+    let root = scratch("git-exclude");
+    std::fs::create_dir_all(root.join(".git")).expect("git dir");
+    let project = ProjectDirs::open(&root).expect("open");
+    project.ensure().expect("first");
+    project.ensure().expect("second");
+    let exclude = std::fs::read_to_string(root.join(".git/info/exclude")).expect("exclude");
+    assert_eq!(
+        exclude.lines().filter(|line| *line == "/.forge/").count(),
+        1
+    );
+}
+
+#[test]
+fn ensure_excludes_forge_through_a_linked_worktree_gitfile() {
+    let root = scratch("linked-worktree");
+    let main = root.join("main");
+    let worktree = root.join("wt");
+    let gitdir = main.join(".git/worktrees/wt");
+    std::fs::create_dir_all(&gitdir).expect("worktree gitdir");
+    std::fs::create_dir_all(&worktree).expect("worktree");
+    std::fs::write(gitdir.join("commondir"), "../..").expect("commondir");
+    std::fs::write(worktree.join(".git"), "gitdir: ../main/.git/worktrees/wt").expect("gitfile");
+
+    ProjectDirs::open(&worktree)
+        .expect("open")
+        .ensure()
+        .expect("ensure");
+
+    let exclude = std::fs::read_to_string(main.join(".git/info/exclude")).expect("exclude");
+    assert!(exclude.lines().any(|line| line == "/.forge/"));
+}
+
+#[test]
 fn ensure_is_idempotent_and_keeps_a_custom_gitignore() {
     let root = scratch("idem");
     let project = ProjectDirs::open(&root).expect("open");

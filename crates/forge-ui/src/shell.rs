@@ -108,9 +108,6 @@ pub struct Shell {
     pending_approve: Option<(SessionId, u32)>,
     /// The install dialog's "Choose folder…" was clicked this frame.
     index_dest_clicked: bool,
-    /// Suggested install parent (`<data>/tools`); the picker starts here and the dialog
-    /// pre-fills it. Set once by the app, which alone knows the data folder.
-    index_default_dest: Option<PathBuf>,
     /// Sample-screenshot hook: keep the index chip popup open every frame.
     sample_index_popup: bool,
 }
@@ -128,7 +125,7 @@ fn project_drive_tools(root: &std::path::Path) -> Option<PathBuf> {
         Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
         _ => return None,
     };
-    let drive = PathBuf::from(format!("{}\\", letter as char));
+    let drive = PathBuf::from(format!("{}:\\", letter as char));
     Some(drive.join("ForgeTools"))
 }
 
@@ -163,7 +160,6 @@ impl Shell {
             attach_clicked: false,
             pending_approve: None,
             index_dest_clicked: false,
-            index_default_dest: None,
             sample_index_popup: false,
         }
     }
@@ -205,9 +201,6 @@ impl Shell {
     /// choice in the store kv).
     pub fn open_project(&mut self, root: PathBuf) {
         self.save_project_layout();
-        if let Some(dest) = project_drive_tools(&root) {
-            self.index_default_dest = Some(dest);
-        }
         if let Some(port) = &mut self.port {
             port.save_last_project(root.clone());
             port.open_project(root);
@@ -346,12 +339,6 @@ impl Shell {
         std::mem::take(&mut self.index_dest_clicked)
     }
 
-    /// The app sets the suggested install parent when it has a safe project-drive suggestion;
-    /// otherwise the dialog starts with no folder and asks the user to choose one.
-    pub fn set_index_default_dest(&mut self, dest: PathBuf) {
-        self.index_default_dest = Some(dest);
-    }
-
     /// The start folder for the install destination picker.
     pub fn index_picker_start(&self) -> Option<PathBuf> {
         self.state
@@ -359,7 +346,12 @@ impl Shell {
             .install_dialog
             .as_ref()
             .and_then(|dialog| dialog.dest.clone())
-            .or_else(|| self.index_default_dest.clone())
+            .or_else(|| {
+                self.state
+                    .project
+                    .as_ref()
+                    .and_then(|project| project_drive_tools(&project.root))
+            })
     }
 
     /// The native picker resolved: remember the folder and ask the daemon for a fresh plan.
@@ -379,12 +371,11 @@ impl Shell {
     fn apply_index_action(&mut self, action: IndexAction) {
         match action {
             IndexAction::OpenInstall => {
-                let suggested = self.index_default_dest.clone().or_else(|| {
-                    self.state
-                        .project
-                        .as_ref()
-                        .and_then(|project| project_drive_tools(&project.root))
-                });
+                let suggested = self
+                    .state
+                    .project
+                    .as_ref()
+                    .and_then(|project| project_drive_tools(&project.root));
                 let dialog = InstallDialog {
                     dest: suggested,
                     ..InstallDialog::default()
@@ -1307,4 +1298,27 @@ fn empty_state(ui: &mut Ui, theme: &Theme, title: &str, body: &str) {
                 .color(c.text_disabled),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn project_drive_tools_suggests_the_project_drive() {
+        assert_eq!(
+            project_drive_tools(Path::new(r"G:\work\app")),
+            Some(PathBuf::from(r"G:\ForgeTools"))
+        );
+        assert_eq!(project_drive_tools(Path::new(r"\\server\share\app")), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn project_drive_tools_has_no_default_without_drive_letters() {
+        assert_eq!(project_drive_tools(Path::new("/Users/a/app")), None);
+    }
 }

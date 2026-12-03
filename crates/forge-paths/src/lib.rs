@@ -107,7 +107,7 @@ pub fn socket_path_for(root: &Path) -> Result<PathBuf, PathsError> {
     Ok(path)
 }
 
-/// The Forge data folder: small state only, however it was resolved.
+/// The Forge data folder: small state plus the bounded, disposable `tmp` folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataDir(PathBuf);
 
@@ -199,7 +199,8 @@ impl DataDir {
         self.0.join("installs.json")
     }
 
-    /// `<root>/tmp`, created if missing.
+    /// `<root>/tmp`, created if missing. This is the bounded non-project temp folder;
+    /// the daemon empties it when it starts.
     pub fn tmp_dir(&self) -> Result<PathBuf, PathsError> {
         self.sub_dir("tmp")
     }

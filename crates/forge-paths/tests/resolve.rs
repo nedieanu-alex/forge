@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use forge_paths::resolve::{
     DataDirSource, POINTER_FILE_NAME, clear_pointer, confirm_c_folder, read_pointer_record,
-    resolve_or_default, write_pointer,
+    resolve_explicit, resolve_or_default, write_pointer,
 };
 use forge_paths::{DataDir, PathsError, pipe_name_for, socket_path_for};
 
@@ -170,6 +170,12 @@ fn missing_or_garbage_pointer_falls_back_to_the_default() {
         assert_eq!(got.source, DataDirSource::Default);
         assert_eq!(got.dir.root(), default.as_path());
     }
+}
+
+#[test]
+fn explicit_resolution_has_no_default_fallback() {
+    let base = scratch("explicit-none");
+    assert_eq!(resolve_explicit(None, &base).expect("resolve"), None);
 }
 
 #[test]

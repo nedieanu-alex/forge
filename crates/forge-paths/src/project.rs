@@ -38,8 +38,9 @@ impl ProjectDirs {
         Ok(ProjectDirs { root: absolute })
     }
 
-    /// Create `.forge/*` and `.forge/.gitignore` (`*`). Safe to call again; an existing
-    /// `.gitignore` is left alone. The project's own `.gitignore` is never touched.
+    /// Create `.forge/*` and `.forge/.gitignore` (`*`), and add `/.forge/` to the local git
+    /// exclude file when this is a git checkout. Safe to call again; existing files are left
+    /// alone. The project's own `.gitignore` is never touched.
     pub fn ensure(&self) -> Result<(), PathsError> {
         let forge = self.forge_dir();
         create_dir(&forge)?;
@@ -53,7 +54,7 @@ impl ProjectDirs {
                 source,
             })?;
         }
-        Ok(())
+        ensure_git_exclude(&self.root)
     }
 
     /// The project folder.
@@ -110,6 +111,85 @@ impl ProjectDirs {
     pub fn head_scratch(&self, slug: &str) -> PathBuf {
         self.worktrees().join(format!("{slug}.scratch"))
     }
+}
+
+/// Add `/.forge/` to the repository's local exclude file when the project is a git checkout.
+/// A non-git folder has nothing to exclude from and is left alone. Linked worktrees store their
+/// common git dir in the worktree gitdir's `commondir` file.
+fn ensure_git_exclude(root: &Path) -> Result<(), PathsError> {
+    let Some(common) = common_git_dir(root)? else {
+        return Ok(());
+    };
+    let info = common.join("info");
+    create_dir(&info)?;
+    let exclude = info.join("exclude");
+    let mut bytes = match std::fs::read(&exclude) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(source) => {
+            return Err(PathsError::Io {
+                path: exclude,
+                source,
+            });
+        }
+    };
+    let present = bytes.split(|byte| *byte == b'\n').any(|line| {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        line == b"/.forge/"
+    });
+    if !present {
+        if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+            bytes.push(b'\n');
+        }
+        bytes.extend_from_slice(b"/.forge/\n");
+        std::fs::write(&exclude, bytes).map_err(|source| PathsError::Io {
+            path: exclude,
+            source,
+        })?;
+    }
+    Ok(())
+}
+
+fn common_git_dir(root: &Path) -> Result<Option<PathBuf>, PathsError> {
+    let dotgit = root.join(".git");
+    if dotgit.is_dir() {
+        return Ok(Some(dotgit));
+    }
+    if !dotgit.is_file() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&dotgit).map_err(|source| PathsError::Io {
+        path: dotgit.clone(),
+        source,
+    })?;
+    let Some(gitdir_text) = text.trim().strip_prefix("gitdir:") else {
+        return Ok(None);
+    };
+    let raw_gitdir = PathBuf::from(gitdir_text.trim());
+    let gitdir = if raw_gitdir.is_absolute() {
+        raw_gitdir
+    } else {
+        root.join(raw_gitdir)
+    };
+    let commondir_file = gitdir.join("commondir");
+    let common = match std::fs::read_to_string(&commondir_file) {
+        Ok(text) => {
+            let raw = PathBuf::from(text.trim());
+            if raw.is_absolute() {
+                raw
+            } else {
+                gitdir.join(raw)
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => gitdir,
+        Err(source) => {
+            return Err(PathsError::Io {
+                path: commondir_file,
+                source,
+            });
+        }
+    };
+    Ok(Some(common))
 }
 
 fn create_dir(dir: &Path) -> Result<(), PathsError> {

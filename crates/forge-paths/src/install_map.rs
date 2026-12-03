@@ -39,7 +39,7 @@ pub struct NewInstall {
     pub installed_by: InstalledBy,
     /// The project it belongs to, if any (its folder is an allowed location).
     pub project_root: Option<PathBuf>,
-    /// The user chose this location, so it may be outside the data and project folders.
+    /// The user chose this location, so it may be outside the project folder.
     pub user_chosen_location: bool,
 }
 
@@ -61,7 +61,7 @@ pub struct InstallRecord {
     /// The project folder it was recorded under, if any.
     #[serde(default)]
     pub project_root: Option<PathBuf>,
-    /// The user chose this location (so it may lie outside the data and project folders).
+    /// The user chose this location (so it may lie outside the project folder).
     #[serde(default)]
     pub user_chosen_location: bool,
 }

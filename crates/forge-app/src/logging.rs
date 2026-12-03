@@ -53,6 +53,8 @@ impl SizeCappedAppender {
             appender.rotate_closed()?;
         }
         appender.open_base()?;
+        let active = appender.base_path();
+        appender.prune(appender.max_files, Some(&active));
         Ok(appender)
     }
 
@@ -108,7 +110,9 @@ impl SizeCappedAppender {
         if base.exists() {
             std::fs::rename(base, self.rotated_path(self.sequence))?;
         }
-        self.prune();
+        // The fresh active file is opened after rotation, so only max_files - 1 older
+        // files can fit under the total cap.
+        self.prune(self.max_files.saturating_sub(1), None);
         Ok(())
     }
 
@@ -120,7 +124,7 @@ impl SizeCappedAppender {
         self.open_base()
     }
 
-    fn prune(&self) {
+    fn prune(&self, capacity: usize, protect: Option<&Path>) {
         let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&self.dir)
             .ok()
             .into_iter()
@@ -137,10 +141,14 @@ impl SizeCappedAppender {
             })
             .collect();
         files.sort_by_key(|(modified, _)| *modified);
-        // Rotation has just moved the active file aside and a fresh active file is about to
-        // appear, so the rotated files may fill only max_files - 1 slots.
-        while files.len() >= self.max_files {
-            let (_, path) = files.remove(0);
+        while files.len() > capacity {
+            let Some(index) = files
+                .iter()
+                .position(|(_, path)| Some(path.as_path()) != protect)
+            else {
+                break;
+            };
+            let (_, path) = files.remove(index);
             let _ = std::fs::remove_file(path);
         }
     }
@@ -263,6 +271,20 @@ mod tests {
             .expect("read dir")
             .map(|e| e.expect("entry").path())
             .collect()
+    }
+
+    #[test]
+    fn old_log_files_are_pruned_on_open() {
+        let root = scratch("logs_pruned_on_open");
+        for n in 0..6 {
+            std::fs::write(root.join(format!("forge.2000-01-0{n}.log")), b"old").expect("old log");
+        }
+        let (_layer, guard) =
+            file_layer_with_limits::<tracing_subscriber::Registry>(&root, "forge", 1024, 5)
+                .expect("file layer");
+        drop(guard);
+        let files = entries(&root);
+        assert!(files.len() <= 5, "files: {files:?}");
     }
 
     #[test]
