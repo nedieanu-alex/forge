@@ -152,6 +152,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Daemon-owned terminal sessions.
+#[derive(Clone)]
 pub struct Terminals {
     inner: Arc<Mutex<Inner>>,
     busy: BusyCounter,

@@ -332,6 +332,61 @@ async fn terminal_client_methods_round_trip_over_ipc() {
     running.stop().await.expect("daemon stop");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn term_open_does_not_block_other_requests() {
+    let data = common::data_dir("term-open-nonblocking");
+    let store: Arc<dyn forge_store::Store> = Arc::new(common::MemStore::default());
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    store
+        .kv_set("terminal.shell", shell)
+        .expect("shell setting");
+    let running = common::start(common::config(&data), store).await;
+    let opener = Client::connect(&data, "terminal-opener")
+        .await
+        .expect("connect opener");
+    let pinger = Client::connect(&data, "terminal-pinger")
+        .await
+        .expect("connect pinger");
+    let root = project("open-nonblocking");
+    let watch_root = root.clone();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if watch_root.join(".forge").join("tmp").is_dir() {
+                let _ = started_tx.send(true);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let _ = started_tx.send(false);
+    });
+
+    let open_root = root.clone();
+    let open_task = tokio::spawn(async move { opener.term_open(spec(&open_root, None)).await });
+    let started = tokio::time::timeout(Duration::from_secs(5), started_rx)
+        .await
+        .expect("open start watch timed out")
+        .expect("open start watch dropped");
+    assert!(started, "terminal open never created the project fence");
+    tokio::time::timeout(Duration::from_secs(2), pinger.ping())
+        .await
+        .expect("ping timed out while terminal open was running")
+        .expect("ping failed");
+    assert!(
+        !open_task.is_finished(),
+        "ping was answered only after the blocking terminal open finished"
+    );
+    let term = tokio::time::timeout(Duration::from_secs(5), open_task)
+        .await
+        .expect("terminal open timed out")
+        .expect("open task panicked")
+        .expect("open terminal");
+    pinger.term_close(term.id).await.expect("close terminal");
+    drop(pinger);
+    running.stop().await.expect("daemon stop");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pty_spawns_shell_without_console_window() {
     let root = project("console");

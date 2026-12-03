@@ -709,6 +709,23 @@ fn terminal_error(err: &TerminalError) -> IpcError {
     }
 }
 
+async fn terminal_blocking<T>(
+    op: impl FnOnce() -> Result<T, TerminalError> + Send + 'static,
+) -> Result<T, IpcError>
+where
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(op)
+        .await
+        .map_err(|err| {
+            ipc_error(
+                IpcErrorCode::Internal,
+                format!("terminal task failed: {err}"),
+            )
+        })?
+        .map_err(|err| terminal_error(&err))
+}
+
 async fn handle_term_request(
     shared: &Shared,
     connection: &ConnectionState,
@@ -719,10 +736,9 @@ async fn handle_term_request(
             let shell = blocking(&shared.store, |s| s.kv_get("terminal.shell"))
                 .await
                 .map_err(|err| store_error(&err))?;
-            let terminal = shared
-                .terminals
-                .open(spec, shell.as_deref())
-                .map_err(|err| terminal_error(&err))?;
+            let terminals = shared.terminals.clone();
+            let terminal =
+                terminal_blocking(move || terminals.open(spec, shell.as_deref())).await?;
             Ok((
                 Reply::Term {
                     reply: TermReply::Opened { terminal },
@@ -751,10 +767,9 @@ async fn handle_term_request(
             None,
         )),
         TermRequest::Input { terminal, data } => {
-            shared
-                .terminals
-                .input(terminal, data.as_slice())
-                .map_err(|err| terminal_error(&err))?;
+            let terminals = shared.terminals.clone();
+            let data = data.into_vec();
+            terminal_blocking(move || terminals.input(terminal, data.as_slice())).await?;
             Ok((
                 Reply::Term {
                     reply: TermReply::Written,
@@ -763,10 +778,8 @@ async fn handle_term_request(
             ))
         }
         TermRequest::Resize { terminal, size } => {
-            shared
-                .terminals
-                .resize(terminal, size)
-                .map_err(|err| terminal_error(&err))?;
+            let terminals = shared.terminals.clone();
+            terminal_blocking(move || terminals.resize(terminal, size)).await?;
             Ok((
                 Reply::Term {
                     reply: TermReply::Resized,
