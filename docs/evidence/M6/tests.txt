@@ -1,0 +1,69 @@
+M6 evidence: tests (Windows, 2026-12-03; macOS not compiled; nothing downloaded)
+
+Run by the Lead at 9da7817, in an isolated target folder (D109):
+  cargo nextest run --workspace                                    573 passed, 16 skipped
+  cargo clippy --workspace --all-targets -- -D warnings            clean
+  cargo fmt --check                                                clean
+(Workspace total covers M3 to M6 together. The lists below are the M6 tests by file, from the
+ source at 9da7817; counts are tests defined, not a separate run.)
+
+Accept: index stays synced after edits
+  index_stays_synced_after_edit   (crates/forge-index/src/service.rs, FakeIndex backend)
+  index_e2e_install_index_edit_explore   (crates/forge-app/tests/index_e2e.rs): install from a
+    loopback fake release server, index with a scripted fake `codegraph` binary, edit a file,
+    sync, explore the new symbol, all through a real in-process daemon
+  sync_after_turn_end, debounce_settles_after_quiet_and_caps_at_30s,
+  fingerprint_changes_when_a_file_changes (crates/forge-index/src/dirty.rs)
+
+Accept: bench none vs CodeGraph on two repos writes a report (crates/forge-bench/tests/bench.rs, 15)
+  bench_none_vs_codegraph_on_two_repos_writes_report:
+    13 task slots x 2 arms x 3 runs = 78 runs (72 measured, 6 skipped), Markdown + JSON written,
+    the codegraph arm gets a prebuilt index, the none arm has no .codegraph.
+    FAKE engine + FAKE index: the report is headed
+    "SYNTHETIC (fake engine, proves the harness, not CodeGraph)". No real numbers exist yet.
+  bench_default_engine_is_fake, real_engine_needs_yes_flag, real_engine_requires_yes,
+  report_marks_synthetic_runs, report_snapshot_synthetic_header,
+  missing_codegraph_is_skipped_not_downloaded, correctness_checks_are_applied,
+  suite_toml_roundtrip_and_rejects_unknown_fields, stats_median_spread_disagreement,
+  facts_check_requires_path_line, command_check_runs_in_fence,
+  fake_engine_does_real_work_on_fixture, none_arm_has_no_index_dir_or_mcp,
+  codegraph_arm_copy_has_prebuilt_index
+
+Installer (crates/forge-index/src/install.rs and pins.rs; loopback server only)
+  install_from_local_server_verifies_sha256, install_refuses_bad_checksum,
+  install_refuses_c_drive_without_confirm, extract_is_zip_slip_safe, install_records_installmap,
+  no_network_before_install_call, sha256_hex_matches_known_vector, zip_extracts_stored_file,
+  pins_have_exact_hashes_and_sizes
+
+Backend and local-first (crates/forge-index/src/)
+  every_codegraph_call_has_telemetry_off, codegraph_argv_is_allow_listed,
+  codegraph_status_json_parses_fixtures, explore_json_shapes_parse_to_text,
+  gitignore_adds_codegraph_once, gitignore_create_uses_lf, none_backend_explore_is_empty,
+  fake_backend_roundtrip
+
+Service (crates/forge-index/src/service.rs, queue.rs)
+  derive_phase_table, no_codegraph_means_off_and_no_download, explore_routes_to_backend,
+  shutdown_cancels_job, one_job_at_a_time, build_supersedes_sync_and_duplicates_coalesce
+
+Contracts and wire
+  crates/forge-core/src/index.rs: explore_query_rejects_empty_and_nul, repo_root_must_be_absolute_dir,
+    explored_caps_large_text;  ipc_index.rs: index_wire_json_snapshot
+  crates/forge-daemon/src/index_wire.rs: explore_routes_to_backend
+
+MCP exposure (crates/forge-mcp/tests/mcp.rs, shared with M4)
+  explore_tool_listed_for_index_cap (schema has "query" only, no project path),
+  explore_when_off_returns_install_hint, subagent_tools_hidden_without_pair_cap
+
+UI (crates/forge-ui/tests/index.rs, 3)
+  index_chip_reflects_phase_events, install_dialog_requires_folder_and_confirms_c_drive,
+  explore_tool_call_counts_as_index_query
+
+Screenshot: docs/screens/m6-index.png (sample data, hidden --screenshot path, D74)
+
+Limits (said plainly)
+  - Real CodeGraph was never downloaded or run here. Its argv, output and exit codes (plan flags
+    V1 to V6) come from its documentation and stay unverified until the user installs it.
+  - SLSA attestation of the CodeGraph release is not verified (D101).
+  - No real-engine benchmark run; the token/time claim is untested.
+  - macOS never compiled.
+  - Independent review of M4 to M6: TODO(Lead): review results

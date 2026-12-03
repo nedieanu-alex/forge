@@ -1,0 +1,16 @@
+M5 editor frame time, 50,000-line file (D96)
+
+Test: editor_50k_frame_budget  (crates/forge-ui/tests/editor.rs, ignored)
+Command: cargo nextest run -p forge-ui --release editor_50k_frame_budget --run-ignored only
+Method: headless egui context, Forge Dark theme, a generated 50,000-line Rust file, 5 warm-up
+  frames, 700 ms wait for background highlighting, then 240 timed frames while scrolling
+  (a wheel event every 4th frame, alternating direction). Each sample is layout plus
+  tessellation of one frame. Each frame also asserts at most 70 lines were laid out.
+
+Result (measured by the Lead, release build, Windows): p99 = 0.155 ms
+  The test asserts p95 and p99 <= 16 ms; the D96 target is p95 < 4 ms.
+  The p95 value was not recorded in the report I was given; re-run the command above to
+  print both ("editor 50k headless frame+tessellation while scrolling: p95=... p99=...").
+
+What it measures: CPU layout and tessellation, not GPU rasterisation. Same method as
+transcript_10k_frame_budget (docs/evidence/M3/transcript-frames.txt).

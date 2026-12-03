@@ -7,12 +7,14 @@ Paste everything below the line into a new Claude Code session opened in `G:\For
 You are the **Lead** for Forge (see `CLAUDE.md`). Continue from where the last Lead stopped.
 
 ## Read first, in this order
-`CLAUDE.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/LOCAL-FIRST.md`, `docs/AGENT-TEAM.md`, `docs/DECISIONS.md` (D1–D74), then `docs/plans/M2-engines.md` for how the engine layer was built. The approved UI lives in `design/canvases/` (see `design/README.md`).
+`CLAUDE.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/LOCAL-FIRST.md`, `docs/AGENT-TEAM.md`, `docs/DECISIONS.md` (D1–D111; D112 is unused, M7's D113–D125 are only proposed in its plan), then `docs/plans/M2-engines.md` for how the engine layer was built and `docs/plans/M4-hydra.md`, `M5-ide.md`, `M6-index.md`, `M7-browser.md` for the milestones after it. The approved UI lives in `design/canvases/` (see `design/README.md`).
 
 ## The goal
 Forge is a local-first Rust (egui/eframe) desktop app for Windows and macOS. It runs the AI coding CLIs already signed in on the PC (Claude Code, Codex, Cursor, opencode) as a team. It also has an IDE, an agent browser, live artifacts, an SEO app and automations. It has no cloud of its own and puts nothing on C:. The UI must look like the canvases, be fully functional, and be light and very fast.
 
-## Where things stand (main, 2026-12-03)
+## Where things stand (main at `9da7817` or later, 2026-12-03)
+- **Whole workspace at `9da7817`:** `cargo nextest run --workspace` 573 passed, 16 skipped; `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` clean, all run in an isolated target folder. IPC `PROTOCOL_VERSION` is 6 (D110). Decisions run to D111.
+- **M3–M6 are built and proven by tests on Windows, none is signed off by the user, none has run on macOS.** They stay ◐ in the ROADMAP until the user signs off the screenshots; for M4–M6 also until a real-engine run (Hydra) and a real CodeGraph install have been done. An independent review of M4–M6 was running when this was written: TODO(Lead): review results.
 - **M0 Bootstrap: ☑ on Windows.**
   - 18-crate workspace; Rust 1.100.1 in `G:\Forge\.toolchain`.
   - The egui window with the Forge Dark theme, the 40 px title bar and the logo.
@@ -45,9 +47,28 @@ Forge is a local-first Rust (egui/eframe) desktop app for Windows and macOS. It 
     - Cursor Build mode uses `--force`, which Cursor documents as "allow commands unless denied". Unverified (CLI not installed); needs the user's decision.
     - Live `live_ask_cannot_write_{claude,codex,opencode}` are written but not run (they spend quota).
     - The Windows 11 snap-layout flyout over maximise is out of scope (D66).
-    - The Heads' worktrees are created by the user's treeboss tool under `C:\Users\andu0\.treeboss\worktrees` (source copies only; build output stays in `G:\Forge\target`); flagged to the user.
+    - The Heads' worktrees are created by the user's treeboss tool under `C:\Users\andu0\.treeboss\worktrees` (source copies only; build output stays in `G:\Forge\target`); flagged to the user. Forge's own head worktrees (M4) live under `<project>/.forge/worktrees`, never on C:.
+    - Ask cost check: the footer showed `$0.2036` for a 475-token haiku answer (`$0.2084` in round 1). Verify whether that is claude's own reported `total_cost_usd` (cache writes of the system prompt) or a unit bug.
+  - **Real-executable rounds (D111):** two runs of the release exe on a scratch project (`docs/evidence/M3/exe-test/REPORT.md`, `run2/REPORT.md` with screenshots). Round 1 found 5 defects (rename deadlock on egui's input lock; transcript empty after restart; OS title bar shown because the frameless flag was inverted; engine picker empty because the daemon's `Engines` reply was never stored; narrow-window clipping), all fixed with tests, merge `8a6196d`. Round 2 passed every step it could verify (single title bar, engine and effort pickers, rename, Ask with cost footer, Plan → Approve → codex Build with checkpoint, Stop, Rewind with branch and index untouched, restart persistence, IDE switch). Window drag, edge resize and the exact narrow size were not verified by automation. Round 2's "FAIL" on step 5 (`hellobye`) was the engine's own edit content, the fixture had no trailing newline; not a Forge defect. Claude hit the user's plan session limit in round 1.
+- **M4 Hydra: ◐ built on Windows** (plan `docs/plans/M4-hydra.md`, D75–D85, evidence ROADMAP + `docs/evidence/M4/`).
+  - `forge-core::hydra` contracts, store v3, `forge-hydra::HeadService` in the daemon (heads are child sessions run by `TurnService`, own Job Object, survive the lead's interrupt), worktrees under `<project>/.forge/worktrees`, merge of `merge-base(HEAD, tip)..tip` as uncommitted changes, escape audit, notices on the lead's next prompt.
+  - `forge mcp-serve`: our own JSON-RPC MCP server (hidden subcommand of the GUI exe), attached per engine (claude `--mcp-config`, codex `-c mcp_servers.*`, opencode env `OPENCODE_CONFIG_CONTENT`: **unverified**); cursor cannot lead.
+  - UI: live Heads panel, pair chip, head diff view (`docs/screens/m4-heads-sample.png`).
+  - Proof: `lead_spawns_two_heads_both_edit_and_merge_lands_both_diffs`, `interrupting_a_head_pauses_it_and_lead_gets_notice`, `head_cannot_write_outside_its_worktree` (real daemon, real `forge.exe mcp-serve` child, fake engines). They found the nested serde tag collision in `Reply::Heads` (protocol 5).
+  - Honest limit: on Windows a write outside a head's worktree is **detected**, not OS-prevented (D82); goes to the final audit.
+  - Product answers applied: read-only heads run in the lead checkout; no auto-wake of the lead; pair ×N is a hard cap; recipes use each engine's default model (codex had no `gpt-5.5` here).
+- **M5 IDE mode: ◐ built on Windows** (plan `docs/plans/M5-ide.md`, D86–D98, evidence ROADMAP + `docs/evidence/M5/`).
+  - Shell + Explorer (gitignore dimming, porcelain v2 badges, polling, no `notify`), editor (ropey, virtual painter, tree-sitter, find/replace, conflict-safe save, CRLF/BOM kept), terminal (daemon-owned `portable-pty` + `alacritty_terminal`, hidden ConPTY, tree killed on close, scrollback survives a UI restart), source control (hunk stage/unstage, discard with safety ref, commit, branches), agent/user gutter marks, dev-server button.
+  - Proof: 50k-line frame p99 0.155 ms (release, headless CPU layout, `editor_50k_frame_budget`); `staging_hunks_works_on_fixture_repo`. Screens: `docs/screens/m5-ide-sample.png`, `m5-scm-sample.png`.
+  - **Open:** "terminal runs `cargo build` with colours" is not proven end to end (the manual real-PTY run only printed `cargo --version`; colour parsing and painting are tested from synthetic input); terminal frame budget and idle CPU are unmeasured.
+- **M6 Code index + benchmark: ◐ built on Windows** (plan `docs/plans/M6-index.md`, D99–D108, evidence ROADMAP + `docs/evidence/M6/`).
+  - `Index` trait with `NoIndex`/`CodeGraph`/`FakeIndex`; pinned CodeGraph v1.6.7 installer (sha256, user-chosen folder, C: confirm, zip-slip safe); indexing service (one job at a time, auto-sync, telemetry forced off); `codegraph_explore` via Forge MCP on every turn; `forge index` CLI; `forge-bench` (fake engine by default, real engines need `--yes`, synthetic reports labelled); index chip + install dialog (`docs/screens/m6-index.png`).
+  - **Nothing was downloaded.** Real CodeGraph CLI behaviour (plan flags V1–V6) is unverified until the user installs it. The baseline benchmark report is synthetic.
+  - Product answers applied: agents cannot install over MCP (they may run `forge index install --dest <dir>` after asking the user where); `.codegraph/` goes into `.gitignore`.
+- **Parallel builds (D109):** worktrees sharing one cargo target folder link each other's stale crates (cargo names workspace artifacts by a hash of the path relative to the workspace root). Every worker builds in `G:\Forge\target\wt-<id>`; the Lead verifies in `G:\Forge\target\lead`.
 - **Not proven:**
-  - macOS code was never compiled or run (M3 adds the frameless chrome and traffic-lights path). CI is manual-only (D26); run `gh workflow run CI --repo nedieanu-alex/forge` only if the user asks.
+  - macOS code was never compiled or run (M3 adds the frameless chrome and traffic-lights path; M4–M6 add worktrees, PTYs, an installer). CI is manual-only (D26); run `gh workflow run CI --repo nedieanu-alex/forge` only if the user asks.
+  - Real-engine runs of Hydra and of the code index; Cursor CLI (not installed).
   - The real folder picker and the C: message box were never shown on screen.
 - **Open, noted for later:**
   - macOS: the fence redirects `XDG_DATA_HOME`/`XDG_CONFIG_HOME`, where opencode keeps its sign-in; check before macOS work. `ProcessFence::command()` (std path, used for version probes) still passes `PWD` through; only `spawn_in_process_tree` drops it (D62).
@@ -65,7 +86,7 @@ Forge is a local-first Rust (egui/eframe) desktop app for Windows and macOS. It 
   - Always verify that cargo resolves to `G:\Forge\.toolchain\cargo\bin`.
   - Never let cargo touch `G:\rust`. It is the user's own toolchain: keep it, never modify it.
   - Never use `/tmp`: Git Bash maps it to C:. Scratch goes under `G:\Forge\.tmp`.
-- **Worktrees:** `isolation: worktree` agents start from an OLD commit (origin/main). Every brief must say: "first `git merge --ff-only main` (or `git reset --hard main` if the branch has no commits of its own), check `git log -1`". Give each parallel agent its own `CARGO_TARGET_DIR` (`G:\Forge\target\wt-<slice>`). Agents can't commit in the main checkout; merge their branches yourself.
+- **Worktrees:** `isolation: worktree` agents start from an OLD commit (origin/main). Every brief must say: "first `git merge --ff-only main` (or `git reset --hard main` if the branch has no commits of its own), check `git log -1`". Give each parallel agent its own `CARGO_TARGET_DIR` (`G:\Forge\target\wt-<slice>`), and verify as the Lead in `G:\Forge\target\lead` (D109: a shared target folder links other worktrees' stale crates). Agents can't commit in the main checkout; merge their branches yourself.
 - Give each subagent a short brief that stands on its own. Slices own disjoint files. Never let an agent review its own work. Every bug fix gets a test.
 
 - **Who writes the code:** Hydra/Devin heads were killed every time the user sent a message while they worked (2026-12-03), and the user then asked the Lead to code directly. Ask the user once, at the start, how they want the work run (Lead codes directly, Claude Code subagents in worktrees, or Hydra heads). Whatever runs it: commit as soon as a slice is green.
@@ -74,11 +95,11 @@ Forge is a local-first Rust (egui/eframe) desktop app for Windows and macOS. It 
 ## What's left until the app is finished
 Work through the ROADMAP in order, **one milestone at a time**: plan (`docs/plans/Mx-*.md`), build in slices, affected tests + fmt + workspace clippy, check off the acceptance criteria with evidence in ROADMAP + `docs/evidence/Mx/`, decisions in `DECISIONS.md`, a CHANGELOG entry, commit. Then **stop and ask the user to try it** before starting the next milestone (ROADMAP rule). Keep this file's "Where things stand" current at every milestone end.
 
-1. **M3 — Agentic mode UI: in progress, built and review-fixed, waiting for the user's sign-off** (`Main.dc.html`, 3 sessions). Original brief: first the engine side: daemon IPC to start/interrupt a turn and stream `EngineEvent`s into the hub (D57), one `BusyCounter` guard per running turn, Build/Plan/Ask mapped onto `TurnMode` + per-engine flags. Then the screen: sessions sidebar (current project), virtualized transcript (grouped tool calls, plan cards, markdown, highlighted code), checkpoint + rewind, the composer exactly as the canvas, Ask mode with cost footer, and the single merged title bar (frameless chrome, D22). Accept: canvas match with user screenshot sign-off; 10k messages at 60 fps; Build/Plan/Ask enforced per engine (tests).
-2. **M4 — Hydra** (3). Pairs, recipes, roles, `forge mcp-serve` with `subagent_*` tools, per-head worktrees, merge as uncommitted changes, Heads panel. Lessons from using a Hydra on this project: a head must survive the lead's turn being interrupted, heads commit early, and merge must work when a head already merged main. Accept per ROADMAP (fake-engine end-to-end test, no head writes outside its worktree). From here on, dogfood Forge where it helps.
-3. **M5 — IDE mode** (`IDE.dc.html`, 3). Explorer with git badges, tree-sitter editor, terminal (ConPTY only here, D31), source control, Agent | Heads panel.
-4. **M6 — Code index + benchmark** (2). CodeGraph is a download: install only on request, into a folder the user picks (ask). `forge-bench` per `docs/BENCHMARK.md`.
-5. **M7 — Agent browser** (`Browser.dc.html`, 2). Chrome for Testing only on request, to a folder the user picks; CDP via `chromey`.
+1. **M3 — Agentic mode UI: built, review-fixed and exe-tested twice; waiting for the user's screenshot sign-off** (`Main.dc.html`). Evidence in ROADMAP and `docs/evidence/M3/`.
+2. **M4 — Hydra: built** (acceptance tests green with fake engines; see ROADMAP). Still to do: a real-engine Hydra run (and opencode's MCP attach check), the user's screenshot sign-off. Lessons kept: a head survives the lead's interrupt, heads commit early, merge works after a head merged main (all have tests).
+3. **M5 — IDE mode: built** (see ROADMAP). Still to do: a real `cargo build` with colours in the terminal, the user's sign-off, terminal frame and idle-CPU measurements.
+4. **M6 — Code index + benchmark: built** (see ROADMAP). Still to do: the user installs CodeGraph (asking where), then verify V1–V6, run a real-engine benchmark for real numbers.
+5. **M7 — Agent browser: next** (`Browser.dc.html`, 2). Plan written: `docs/plans/M7-browser.md` (its decisions D113–D125 stay proposed there until built). Chrome for Testing only on request, to a folder the user picks; CDP via `chromey` (first spike: does it expose screencast, `Input.*`, `Emulation.*`). The sha256 pins for Chrome for Testing are not published (the JSON endpoints carry no checksums), so we must download the archives once to compute them: **ask the user's OK to download once into `G:\Forge\.tools` before doing it.**
 6. **M8 — Settings, themes, MCP manager, Planner** (`SettingsAppearance.dc.html`, `Planner.dc.html`, 2). Settings pages for anything without a canvas need a canvas first.
 7. **M9 — Artifacts** (`Artifacts.dc.html`, 3). `wry` host, canvas MCP tools, token cost per edit. Write our own code (CLAUDE.md rule 5: no code from Anthropic's artifact canvas).
 8. **M10 — Evidence + REA** (`Evidence.dc.html`, 2). REA installed only on request, user-chosen folder.
@@ -96,4 +117,13 @@ Work through the ROADMAP in order, **one milestone at a time**: plan (`docs/plan
 
 **Needs the user along the way:** where to install each optional tool (CodeGraph, Chrome for Testing, REA, Android SDK); their own Google OAuth client (M11); a Tailscale setup to test (M13); a clean Windows VM (M14); a Mac or the macOS CI run (M15, macOS proof); screenshot sign-off for every screen.
 
-Start by reading the docs above and `design/canvases/Main.dc.html`, ask the user how they want the work run, then plan M3.
+**Open items waiting on the user (as of M6):**
+- Screenshot sign-off for M3, M4, M5 and M6 (`docs/screens/`, exe screenshots in `docs/evidence/M3/exe-test/run2/`); the ROADMAP visual-match box for M3 stays ☐ until then.
+- Cursor Build mode `--force` (D61): keep, or require the user's confirm; Cursor CLI is not installed.
+- Where to install CodeGraph (M6 is unproven against the real CLI until then) and the OK for M7's one-time Chrome for Testing download into `G:\Forge\.tools`.
+- The user's treeboss tool puts its own git worktrees on `C:\Users\andu0\.treeboss\worktrees` (source copies; not Forge, flagged).
+- Check the Ask cost footer (`$0.2036` for a 475-token answer).
+- macOS: nothing from M3–M6 has been compiled there; the manual CI run needs the user's OK (D26).
+- Unverified engine flags: opencode's `OPENCODE_CONFIG_CONTENT` MCP attach, Cursor's flags, the live `live_ask_cannot_write_*` tests (they spend quota).
+
+Start by reading the docs above and `design/canvases/Browser.dc.html`, then `docs/plans/M7-browser.md`. Ask the user how they want the work run (Lead codes directly, subagents in worktrees, or Hydra heads) and for the Chrome download OK, then build M7 in the plan's slices.

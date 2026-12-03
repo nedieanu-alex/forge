@@ -1,0 +1,68 @@
+M4 evidence: tests (Windows, 2026-12-03; macOS not compiled)
+
+Run by the Lead at 9da7817, in an isolated target folder (D109):
+  cargo nextest run --workspace                                    573 passed, 16 skipped
+  cargo clippy --workspace --all-targets -- -D warnings            clean
+  cargo fmt --check                                                clean
+(The workspace total covers M3 to M6 together; the lists below are the M4 tests by file,
+ from the source at 9da7817. The per-file counts are tests defined, not a separate run.)
+
+Acceptance (ROADMAP M4 Accept), crates/forge-app/tests/hydra_e2e.rs, real daemon + real
+forge.exe mcp-serve child + fake engines
+  lead_spawns_two_heads_both_edit_and_merge_lands_both_diffs
+  interrupting_a_head_pauses_it_and_lead_gets_notice
+  head_cannot_write_outside_its_worktree
+  Bug found by these: Reply and HeadReply both used the internal "r" serde tag, so
+  Reply::Heads(HeadReply) wrote a duplicate tag and clients dropped the connection.
+  Fixed in 703311d, protocol 5 (D110).
+
+Contracts (crates/forge-core/tests/hydra.rs, 8)
+  create_head_has_no_engine_or_model_field, unknown_field_in_create_is_rejected,
+  pair_binding_resolves_engine_from_role, lead_cannot_use_a_role_the_pair_lacks,
+  authorize_matrix, derive_phase_table, hydra_wire_json_snapshot,
+  role_instructions_are_static_and_bounded
+
+Git: worktrees, merge, audit (crates/forge-git/tests/hydra.rs, 13)
+  worktree_add_is_inside_project_and_excluded, finalize_commits_leftovers,
+  merge_lands_head_changes_uncommitted, merge_works_after_head_merged_main,
+  merge_conflict_refuses_and_leaves_checkout_untouched, repeat_merge_applies_only_new_commits,
+  two_heads_merge_both_diffs, audit_reports_write_outside_worktree,
+  hooks_dir_change_is_detected, close_keeps_branch_with_unmerged_commits,
+  forge_git_calls_ignore_repo_hooks, merge_refuses_symlink_escape,
+  binary_and_rename_survive_merge
+
+HeadService in the daemon (crates/forge-daemon/tests/hydra.rs, 15)
+  create_spawns_head_in_own_worktree, create_over_cap_is_refused,
+  reader_head_runs_in_lead_checkout_read_only, read_only_head_uses_its_recipe_model,
+  wait_any_returns_first_finished, stats_stream_while_head_is_running,
+  send_resumes_head_session, interrupt_pauses_head_and_notifies_lead,
+  heads_survive_lead_turn_interrupt, close_keeps_unmerged_branch,
+  merge_lands_two_heads_uncommitted, escape_is_reported_and_fails_head,
+  next_lead_prompt_carries_head_notices, running_head_marks_project_busy_for_repo_ops,
+  only_lead_capability_can_call_heads
+
+MCP server (crates/forge-mcp/tests/mcp.rs, 13; crates/forge-app/tests/mcp_serve.rs, 2)
+  initialize_negotiates_protocol_version, tools_list_has_pair_and_index_tools,
+  tools_list_role_enum_comes_from_pair, create_schema_has_no_engine_or_model,
+  call_forwards_to_daemon_and_maps_errors, wait_is_capped_below_tool_timeout,
+  explore_tool_listed_for_index_cap, subagent_tools_hidden_without_pair_cap,
+  explore_when_off_returns_install_hint, stdout_carries_only_frames,
+  exits_when_stdin_closes, unknown_method_is_jsonrpc_error, tool_args_roundtrip_every_tool
+  mcp_serve_exe_speaks_stdio_with_piped_handles_and_exits_on_eof,
+  mcp_serve_is_gui_subsystem_and_never_attaches
+
+UI (crates/forge-ui/tests/heads.rs, 7)
+  heads_panel_renders_live_events, interrupt_button_sends_head_interrupt,
+  diff_view_shows_head_changes, pair_chip_persists_recipe_and_cursor_cannot_lead,
+  status_slot_counts_heads, heads_survive_reconnect_without_duplicates,
+  agent_state_session_fixture_compiles
+
+Screenshot: docs/screens/m4-heads-sample.png (sample data, hidden --screenshot path, D74)
+
+Limits (said plainly)
+  - Windows: a write outside a head's worktree is DETECTED (escape audit), not prevented by the
+    OS (D82). Goes to the final security audit.
+  - No real-engine Hydra run has been done. opencode's MCP attach (env OPENCODE_CONFIG_CONTENT)
+    is unverified. Cursor cannot lead a pair.
+  - macOS never compiled.
+  - Independent review of M4 to M6: TODO(Lead): review results

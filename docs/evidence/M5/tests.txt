@@ -1,0 +1,58 @@
+M5 evidence: tests (Windows, 2026-12-03; macOS not compiled)
+
+Run by the Lead at 9da7817, in an isolated target folder (D109):
+  cargo nextest run --workspace                                    573 passed, 16 skipped
+  cargo clippy --workspace --all-targets -- -D warnings            clean
+  cargo fmt --check                                                clean
+(Workspace total covers M3 to M6 together. The lists below are the M5 tests by file, from the
+ source at 9da7817; counts are tests defined, not a separate run.)
+
+Accept: staging hunks on a fixture repo (crates/forge-git/tests/repo.rs, 8)
+  staging_hunks_works_on_fixture_repo   <- the ROADMAP accept test
+  status_parses_all_kinds, diff_lists_hunks, stage_single_hunk, unstage_single_hunk,
+  discard_takes_safety_snapshot, commit_refuses_empty_message,
+  branch_create_and_switch_refuses_dirty
+
+Accept: 50k-line file (crates/forge-ui/tests/editor.rs, 10 incl. 1 ignored)
+  open_50k_lines_lays_out_only_visible   (at most 70 lines laid out in one 900 px frame)
+  editor_50k_frame_budget                (ignored, release; numbers in editor-frames.txt)
+  typing_and_undo_redo, find_replace_all, save_detects_external_change,
+  explicit_reload_discards_dirty_conflict_buffer, save_preserves_crlf, binary_file_is_refused,
+  gutter_marks_agent_vs_user_vs_deleted, highlight_is_budgeted_per_frame
+
+Terminals (crates/forge-daemon/tests/terminals.rs, 9 incl. 1 ignored)
+  echo_roundtrip_through_pty, scrollback_survives_ui_reconnect, close_kills_process_tree,
+  idle_shell_does_not_block_daemon_idle_exit, running_command_holds_busy_counter,
+  task_command_runs, terminal_client_methods_round_trip_over_ipc,
+  pty_spawns_shell_without_console_window
+  cargo_build_with_colours   (ignored, manual; runs "cargo --version" through the real PTY and
+                              prints the output; it does NOT run cargo build or check colours)
+  crates/forge-daemon/src/terminals.rs: ring_wrap_trims_to_line, ring_keeps_sequence_positions
+  crates/forge-term/src/lib.rs (6): terminal_answers_cursor_position_query,
+    ansi_colours_parse_into_cells, resize_reflows_grid, scrollback_is_capped_and_readable,
+    model_alt_screen_roundtrip, key_to_bytes_table
+
+IDE UI
+  crates/forge-ui/tests/scm.rs (5): scm_groups_files_by_state, stage_hunk_button_sends_repo_op,
+    commit_disabled_without_message_or_staged, discard_requires_confirm,
+    branch_switch_refusal_is_shown
+  crates/forge-ui/src/ide/terminal_view.rs (5): terminal_view_renders_colours_from_grid,
+    keyboard_input_reaches_port, resize_sends_new_size, reattach_restores_snapshot,
+    terminal_exit_marks_dev_server_exited
+  explorer (crates/forge-ui/src/ide/explorer/): explorer_badges_from_porcelain_v2,
+    explorer_poll_detects_new_file, clicking_file_emits_open_file,
+    explorer_sorts_dirs_first_and_dims_ignored, huge_dirs_are_capped_for_show_more
+  ide/: dev_command_detection, gutter_bases_follow_checkpoints, activity_bar_has_all_canvas_items
+
+Screenshots (sample data, hidden --screenshot path, D74)
+  docs/screens/m5-ide-sample.png, docs/screens/m5-scm-sample.png
+  Real window: docs/evidence/M3/exe-test/run2/05-ide.png (layout only: Explorer, empty editor,
+  bottom tabs, Agent transcript)
+
+Limits (said plainly)
+  - "Terminal runs cargo build with colours" is NOT proven end to end: colour parsing and painting
+    are tested from synthetic input; no real cargo build has run in the terminal.
+  - Terminal frame budget (< 3 ms at 200x50) and idle CPU are targets with no measuring test (D96).
+  - No person has used the editor, terminal or source control in the real window yet.
+  - macOS never compiled.
+  - Independent review of M4 to M6: TODO(Lead): review results
