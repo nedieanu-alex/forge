@@ -594,6 +594,10 @@ async fn handle_request(
             let reply = shared.repo.handle(request).await;
             Ok((Reply::Repo(reply), None))
         }
+        Request::Index(_) => Err(ipc_error(
+            IpcErrorCode::BadRequest,
+            "the index service is not wired yet",
+        )),
         Request::Shutdown => Ok((Reply::ShuttingDown, None)),
         Request::Term { request } => handle_term_request(shared, connection, request).await,
         Request::Heads { cap, lead, call } => {

@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 use crate::agent::{ModelChoice, SessionPatch, SessionRow, StartTurn, TurnId};
 use crate::engine::{Capabilities, EngineKind};
 use crate::hydra::{HeadCall, HeadCap, HeadReply};
+use crate::index::IndexCall;
+use crate::ipc_index::IndexResponse;
 use crate::ipc_repo::{RepoReply, RepoRequest};
 use crate::ipc_term::{TermBytes, TermId, TermReply, TermRequest};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -153,6 +155,8 @@ pub enum Request {
     },
     /// One source-control repository operation.
     Repo(RepoRequest),
+    /// One code-index operation.
+    Index(IndexCall),
     /// Ask the daemon to exit.
     Shutdown,
     /// One Hydra head-service call. `cap` identifies a lead turn through the MCP
@@ -282,6 +286,11 @@ pub enum Reply {
     Rewound,
     /// Answer to `Repo`.
     Repo(RepoReply),
+    /// Answer to `Index`.
+    Index {
+        /// The index reply envelope.
+        reply: IndexResponse,
+    },
     /// Answer to `Shutdown`.
     ShuttingDown,
     /// Answer to `Heads`.
@@ -542,6 +551,13 @@ mod tests {
                     project: ProjectId(1),
                 }),
             },
+            ClientMsg::Request {
+                id: 18,
+                req: Request::Index(IndexCall::Explore {
+                    query: crate::index::ExploreQuery::new("index owner")
+                        .unwrap_or_else(|err| panic!("{err}")),
+                }),
+            },
         ];
         insta::assert_json_snapshot!(msgs);
     }
@@ -665,6 +681,16 @@ mod tests {
                         },
                     )),
                 })),
+            },
+            ServerMsg::Response {
+                id: 15,
+                result: Ok(Reply::Index {
+                    reply: IndexResponse {
+                        result: Ok(crate::index::IndexReply::Explored {
+                            explored: crate::index::Explored::new("answer", false),
+                        }),
+                    },
+                }),
             },
             ServerMsg::Bye {
                 reason: IpcError {

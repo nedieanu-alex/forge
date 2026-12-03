@@ -5,7 +5,7 @@ expression: msgs
 [
   {
     "t": "welcome",
-    "protocol": 5,
+    "protocol": 6,
     "daemon_pid": 42
   },
   {
@@ -260,6 +260,26 @@ expression: msgs
             "ahead": 1,
             "behind": 2,
             "entries": []
+          }
+        }
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 15,
+    "result": {
+      "Ok": {
+        "r": "index",
+        "reply": {
+          "result": {
+            "Ok": {
+              "index_r": "explored",
+              "explored": {
+                "text": "answer",
+                "stale": false
+              }
+            }
           }
         }
       }
