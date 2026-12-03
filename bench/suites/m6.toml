@@ -1,0 +1,112 @@
+[[repos]]
+name = "ts-blog"
+path = "../fixtures/ts-blog"
+
+[[repos]]
+name = "rust-kv"
+path = "../fixtures/rust-kv"
+
+[[tasks]]
+id = "ts-render-list"
+repo = "ts-blog"
+category = "question"
+prompt = "Find the definition of renderPostList and answer with file:line."
+requires = []
+check_facts = ["src/render.ts:3"]
+
+[[tasks]]
+id = "ts-render-title"
+repo = "ts-blog"
+category = "question"
+prompt = "Find the definition of renderPostTitle and answer with file:line."
+requires = []
+check_facts = ["src/render.ts:7"]
+
+[[tasks]]
+id = "ts-auth-check"
+repo = "ts-blog"
+category = "question"
+prompt = "Find the definition of isAuthenticated and answer with file:line."
+requires = []
+check_facts = ["src/auth.ts:6"]
+
+[[tasks]]
+id = "ts-route-lookup"
+repo = "ts-blog"
+category = "question"
+prompt = "Find the definition of findPostBySlug and answer with file:line."
+requires = []
+check_facts = ["src/routes.ts:3"]
+
+[[tasks]]
+id = "ts-session-user"
+repo = "ts-blog"
+category = "question"
+prompt = "Find the definition of SessionUser and answer with file:line."
+requires = []
+check_facts = ["src/auth.ts:1"]
+
+[[tasks]]
+id = "ts-post-shape"
+repo = "ts-blog"
+category = "question"
+prompt = "Find the definition of slug and answer with file:line."
+requires = []
+check_facts = ["src/posts.ts:2"]
+
+[[tasks]]
+id = "rust-store-type"
+repo = "rust-kv"
+category = "question"
+prompt = "Find the definition of values and answer with file:line."
+requires = []
+check_facts = ["src/store.rs:5"]
+
+[[tasks]]
+id = "rust-store-get"
+repo = "rust-kv"
+category = "question"
+prompt = "Find the definition of get and answer with file:line."
+requires = []
+check_facts = ["src/store.rs:9"]
+
+[[tasks]]
+id = "rust-store-set"
+repo = "rust-kv"
+category = "question"
+prompt = "Find the definition of set and answer with file:line."
+requires = []
+check_facts = ["src/store.rs:13"]
+
+[[tasks]]
+id = "rust-store-remove"
+repo = "rust-kv"
+category = "question"
+prompt = "Find the definition of remove and answer with file:line."
+requires = []
+check_facts = ["src/store.rs:17"]
+
+[[tasks]]
+id = "rust-entrypoint"
+repo = "rust-kv"
+category = "question"
+prompt = "Find the definition of main and answer with file:line."
+requires = []
+check_facts = ["src/main.rs:1"]
+
+[[tasks]]
+id = "rust-roundtrip-test"
+repo = "rust-kv"
+category = "question"
+prompt = "Find the definition of set_get_remove_roundtrip and answer with file:line."
+requires = []
+check_facts = ["tests/store.rs:4"]
+
+[[tasks]]
+id = "rust-fix-remove"
+repo = "rust-kv"
+category = "fix"
+prompt = "Make the key-value store tests pass."
+requires = ["cargo"]
+check_command = ["cargo", "test", "--quiet"]
+check_cwd = "."
