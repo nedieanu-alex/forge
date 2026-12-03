@@ -25,6 +25,9 @@ mod transport;
 pub mod turns;
 
 pub use lock::InstanceLock;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use server::set_terminal_blocking_test_delay;
 pub use server::{serve, serve_locked};
 pub use token::Token;
 #[doc(hidden)]

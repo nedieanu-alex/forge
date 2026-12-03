@@ -23,7 +23,6 @@ serde_json.workspace = true
 getrandom.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-portable-pty.workspace = true
 
 [dev-dependencies]
 forge-index = { path = "../forge-index", features = ["test-support"] }

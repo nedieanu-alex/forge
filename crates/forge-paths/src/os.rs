@@ -165,6 +165,121 @@ pub fn adopt_into_job(pid: u32) -> io::Result<TreeGuard> {
     }
 }
 
+/// Terminal dimensions in character cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalPtySize {
+    /// Rows.
+    pub rows: u16,
+    /// Columns.
+    pub cols: u16,
+}
+
+/// A terminal child exit in the shape the terminal monitor reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalExit {
+    /// Process exit code.
+    pub code: u32,
+    /// Signal name on Unix.
+    pub signal: Option<String>,
+}
+
+/// The parent-owned master side of a terminal PTY.
+pub struct TerminalMaster {
+    #[cfg(windows)]
+    inner: wintree::TerminalMaster,
+    #[cfg(unix)]
+    inner: unixtree::TerminalMaster,
+}
+
+impl TerminalMaster {
+    /// Clone the readable output end for a reader thread.
+    pub fn try_clone_reader(&self) -> io::Result<Box<dyn io::Read + Send>> {
+        self.inner.try_clone_reader()
+    }
+
+    /// Take the single writable input end.
+    pub fn take_writer(&mut self) -> io::Result<Box<dyn io::Write + Send>> {
+        self.inner.take_writer()
+    }
+
+    /// Resize the pseudoterminal.
+    pub fn resize(&self, size: TerminalPtySize) -> io::Result<()> {
+        self.inner.resize(size)
+    }
+}
+
+/// The shell process spawned inside a terminal PTY.
+pub struct TerminalChild {
+    #[cfg(windows)]
+    inner: wintree::TerminalChild,
+    #[cfg(unix)]
+    inner: unixtree::TerminalChild,
+}
+
+impl TerminalChild {
+    /// The operating-system process id.
+    pub fn process_id(&self) -> u32 {
+        self.inner.process_id()
+    }
+
+    /// Return the exit status when the shell has exited.
+    pub fn try_wait(&mut self) -> io::Result<Option<TerminalExit>> {
+        self.inner.try_wait()
+    }
+}
+
+/// A terminal shell, its PTY master side, and the tree guard that contains it.
+pub struct SpawnedTerminal {
+    master: TerminalMaster,
+    child: TerminalChild,
+    tree: TreeGuard,
+}
+
+impl SpawnedTerminal {
+    /// Split into the master, child and tree owned by the terminal service.
+    pub fn into_parts(self) -> (TerminalMaster, TerminalChild, TreeGuard) {
+        (self.master, self.child, self.tree)
+    }
+}
+
+/// Spawn a shell inside a terminal PTY and inside its kill tree from process creation.
+/// Windows uses one attribute list carrying both the ConPTY pseudoconsole and the
+/// kill-on-close job. Unix uses the PTY shell's process group. A spawn that cannot be
+/// contained is an error and never falls back to an uncontained child.
+pub fn spawn_in_terminal_pty(
+    spec: &ProcessSpec,
+    size: TerminalPtySize,
+) -> io::Result<SpawnedTerminal> {
+    if size.rows == 0
+        || size.cols == 0
+        || size.rows > i16::MAX as u16
+        || size.cols > i16::MAX as u16
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "terminal size must fit the operating-system console dimensions",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let (master, child, tree) = wintree::spawn_terminal(spec, size)?;
+        Ok(SpawnedTerminal {
+            master: TerminalMaster { inner: master },
+            child: TerminalChild { inner: child },
+            tree: TreeGuard { inner: tree },
+        })
+    }
+    #[cfg(unix)]
+    {
+        let (master, child, tree) = unixtree::spawn_terminal(spec, size)?;
+        Ok(SpawnedTerminal {
+            master: TerminalMaster { inner: master },
+            child: TerminalChild { inner: child },
+            tree: TreeGuard { inner: tree },
+        })
+    }
+}
+
 /// Open one folder in the operating system's file manager and return immediately.
 /// The path is supplied as one argv item; no shell is involved. Windows uses Explorer,
 /// macOS uses `open`, and other Unix systems use `xdg-open`.
@@ -414,6 +529,10 @@ mod wintree {
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
+    use windows_sys::Win32::System::Console::{
+        COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, PSEUDOCONSOLE_INHERIT_CURSOR,
+        ResizePseudoConsole,
+    };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -426,12 +545,12 @@ mod wintree {
         DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
         GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
         LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-        PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SET_QUOTA, PROCESS_TERMINATE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-        UpdateProcThreadAttribute, WaitForSingleObject,
+        PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
     };
 
-    use super::{ProcessExit, ProcessSpec, StdioMode};
+    use super::{ProcessExit, ProcessSpec, StdioMode, TerminalExit, TerminalPtySize};
 
     fn last_error() -> io::Error {
         io::Error::last_os_error()
@@ -1005,6 +1124,218 @@ mod wintree {
         })
     }
 
+    const PSEUDOCONSOLE_RESIZE_QUIRK: u32 = 0x2;
+    const PSEUDOCONSOLE_WIN32_INPUT_MODE: u32 = 0x4;
+
+    struct PseudoCon(HPCON);
+
+    // HPCON is an opaque kernel-owned pseudoconsole handle. Resize and close are process-wide
+    // handle operations; ownership stays unique because PseudoCon is not Clone.
+    unsafe impl Send for PseudoCon {}
+    unsafe impl Sync for PseudoCon {}
+
+    impl PseudoCon {
+        fn raw(&self) -> HPCON {
+            self.0
+        }
+    }
+
+    impl Drop for PseudoCon {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                // SAFETY: `self.0` is a live pseudoconsole handle owned exclusively by this value,
+                // and this is its single close.
+                unsafe {
+                    ClosePseudoConsole(self.0);
+                }
+            }
+        }
+    }
+
+    fn hresult_error(operation: &str, result: i32) -> io::Error {
+        io::Error::other(format!("{operation} failed: HRESULT {result:#x}"))
+    }
+
+    fn create_pseudo_console(
+        size: TerminalPtySize,
+        input: HANDLE,
+        output: HANDLE,
+    ) -> io::Result<PseudoCon> {
+        let mut con = 0;
+        // SAFETY: `input` and `output` are live pipe handles for the call, `con` is a valid
+        // out-pointer, and Windows owns any pseudoconsole references it duplicates before return.
+        let result = unsafe {
+            CreatePseudoConsole(
+                COORD {
+                    X: size.cols as i16,
+                    Y: size.rows as i16,
+                },
+                input,
+                output,
+                PSEUDOCONSOLE_INHERIT_CURSOR
+                    | PSEUDOCONSOLE_RESIZE_QUIRK
+                    | PSEUDOCONSOLE_WIN32_INPUT_MODE,
+                &mut con,
+            )
+        };
+        if result != 0 {
+            return Err(hresult_error("CreatePseudoConsole", result));
+        }
+        Ok(PseudoCon(con))
+    }
+
+    /// Parent-owned master side of a Windows ConPTY terminal.
+    pub struct TerminalMaster {
+        con: PseudoCon,
+        readable: File,
+        writable: Option<File>,
+    }
+
+    impl TerminalMaster {
+        pub fn try_clone_reader(&self) -> io::Result<Box<dyn io::Read + Send>> {
+            Ok(Box::new(self.readable.try_clone()?))
+        }
+
+        pub fn take_writer(&mut self) -> io::Result<Box<dyn io::Write + Send>> {
+            let writer = self.writable.take().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::BrokenPipe, "terminal writer already taken")
+            })?;
+            Ok(Box::new(writer))
+        }
+
+        pub fn resize(&self, size: TerminalPtySize) -> io::Result<()> {
+            // SAFETY: `con` is a live pseudoconsole handle owned by this master; COORD is passed
+            // by value and no memory is kept by Windows.
+            let result = unsafe {
+                ResizePseudoConsole(
+                    self.con.raw(),
+                    COORD {
+                        X: size.cols as i16,
+                        Y: size.rows as i16,
+                    },
+                )
+            };
+            if result != 0 {
+                return Err(hresult_error("ResizePseudoConsole", result));
+            }
+            Ok(())
+        }
+    }
+
+    /// The Windows shell process created inside the pseudoconsole.
+    pub struct TerminalChild {
+        process: OwnedHandle,
+        pid: u32,
+    }
+
+    impl TerminalChild {
+        pub fn process_id(&self) -> u32 {
+            self.pid
+        }
+
+        pub fn try_wait(&mut self) -> io::Result<Option<TerminalExit>> {
+            match wait_for_process(self.process.raw(), 0)? {
+                WAIT_OBJECT_0 => {
+                    let mut code = 0u32;
+                    // SAFETY: `process` is a live process handle and `code` is a valid
+                    // out-pointer for the call.
+                    let ok = unsafe { GetExitCodeProcess(self.process.raw(), &mut code) };
+                    if ok == 0 {
+                        return Err(last_error());
+                    }
+                    Ok(Some(TerminalExit { code, signal: None }))
+                }
+                WAIT_TIMEOUT => Ok(None),
+                other => Err(io::Error::other(format!(
+                    "WaitForSingleObject returned {other}"
+                ))),
+            }
+        }
+    }
+
+    /// Spawn a terminal shell with the pseudoconsole and kill-on-close job in the same process
+    /// attribute list. There is no post-spawn adoption window for a fast child to escape.
+    pub fn spawn_terminal(
+        spec: &ProcessSpec,
+        size: TerminalPtySize,
+    ) -> io::Result<(TerminalMaster, TerminalChild, TreeGuard)> {
+        let job = create_job()?;
+        let (console_input, parent_input) = anonymous_pipe()?;
+        let (parent_output, console_output) = anonymous_pipe()?;
+        let con = create_pseudo_console(size, console_input.raw(), console_output.raw())?;
+        drop(console_input);
+        drop(console_output);
+
+        let mut attributes = AttributeList::new(2)?;
+        attributes.update(
+            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+            con.raw() as usize as *const c_void,
+            size_of::<HPCON>(),
+        )?;
+        let jobs = [job.raw()];
+        attributes.update(
+            PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            jobs.as_ptr().cast::<c_void>(),
+            size_of::<[HANDLE; 1]>(),
+        )?;
+
+        let mut line = command_line(spec)?;
+        let environment = environment_block(spec)?;
+        let cwd = wide_path(&spec.cwd)?;
+        let mut startup = STARTUPINFOEXW::default();
+        startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = INVALID_HANDLE_VALUE;
+        startup.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
+        startup.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
+        startup.lpAttributeList = attributes.ptr();
+        let mut process_info = PROCESS_INFORMATION::default();
+        let flags = CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
+
+        // SAFETY: every pointer is valid for the call. `line` is a mutable NUL-terminated UTF-16
+        // command line because CreateProcessW may write into it. `environment` is a
+        // double-NUL-terminated UTF-16 block because CREATE_UNICODE_ENVIRONMENT is set. `cwd` is
+        // NUL-terminated. `startup` points at an initialized attribute list whose backing buffer
+        // and whose job array outlive this call. The pseudoconsole attribute carries the live
+        // HPCON value documented for PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE. Handle inheritance is
+        // off because a pseudoconsole child receives console handles rather than inherited pipes.
+        let created = unsafe {
+            CreateProcessW(
+                std::ptr::null(),
+                line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                flags,
+                environment.as_ptr().cast::<c_void>(),
+                cwd.as_ptr(),
+                (&mut startup as *mut STARTUPINFOEXW).cast(),
+                &mut process_info,
+            )
+        };
+        if created == 0 {
+            return Err(last_error());
+        }
+
+        let process = OwnedHandle::from_raw(process_info.hProcess);
+        let thread = OwnedHandle::from_raw(process_info.hThread);
+        drop(thread);
+        let pid = process_info.dwProcessId;
+        let master = TerminalMaster {
+            con,
+            readable: file_from_handle(parent_output),
+            writable: Some(file_from_handle(parent_input)),
+        };
+        Ok((
+            master,
+            TerminalChild { process, pid },
+            TreeGuard {
+                job,
+                terminated: false,
+            },
+        ))
+    }
+
     /// A kill-on-close job owning an already-started process and its later descendants.
     pub struct TreeGuard {
         job: OwnedHandle,
@@ -1091,7 +1422,9 @@ mod unixtree {
     use std::thread::sleep;
     use std::time::{Duration, Instant};
 
-    use super::{ProcessExit, ProcessSpec, StdioMode};
+    use portable_pty::native_pty_system;
+
+    use super::{ProcessExit, ProcessSpec, StdioMode, TerminalExit, TerminalPtySize};
 
     pub struct ContainedChild {
         child: Child,
@@ -1266,6 +1599,98 @@ mod unixtree {
             stderr,
             terminated: false,
         })
+    }
+
+    /// Parent-owned master side of a Unix terminal PTY.
+    pub struct TerminalMaster {
+        inner: Box<dyn portable_pty::MasterPty + Send>,
+    }
+
+    impl TerminalMaster {
+        pub fn try_clone_reader(&self) -> io::Result<Box<dyn io::Read + Send>> {
+            self.inner
+                .try_clone_reader()
+                .map_err(|err| io::Error::other(err.to_string()))
+        }
+
+        pub fn take_writer(&mut self) -> io::Result<Box<dyn io::Write + Send>> {
+            self.inner
+                .take_writer()
+                .map_err(|err| io::Error::other(err.to_string()))
+        }
+
+        pub fn resize(&self, size: TerminalPtySize) -> io::Result<()> {
+            self.inner
+                .resize(portable_pty::PtySize {
+                    rows: size.rows,
+                    cols: size.cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(|err| io::Error::other(err.to_string()))
+        }
+    }
+
+    /// The Unix shell process created as the PTY session and process-group leader.
+    pub struct TerminalChild {
+        inner: Box<dyn portable_pty::Child + Send + Sync>,
+        pid: u32,
+    }
+
+    impl TerminalChild {
+        pub fn process_id(&self) -> u32 {
+            self.pid
+        }
+
+        pub fn try_wait(&mut self) -> io::Result<Option<TerminalExit>> {
+            self.inner.try_wait().map(|status| {
+                status.map(|status| TerminalExit {
+                    code: status.exit_code(),
+                    signal: status.signal().map(str::to_owned),
+                })
+            })
+        }
+    }
+
+    /// Spawn a Unix terminal shell. `portable-pty` makes it a session and process-group leader
+    /// as part of creation, so descendants are in the guard's group from their first instruction.
+    pub fn spawn_terminal(
+        spec: &ProcessSpec,
+        size: TerminalPtySize,
+    ) -> io::Result<(TerminalMaster, TerminalChild, TreeGuard)> {
+        validate_spec(spec)?;
+        let pair = native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: size.rows,
+                cols: size.cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|err| io::Error::other(err.to_string()))?;
+        let mut command = portable_pty::CommandBuilder::new(&spec.program);
+        for arg in &spec.args {
+            command.arg(arg);
+        }
+        command.cwd(&spec.cwd);
+        for (key, value) in &spec.env_overrides {
+            command.env(key, value);
+        }
+        command.env("PWD", &spec.cwd);
+        command.env_remove("OLDPWD");
+        let child = pair
+            .slave
+            .spawn_command(command)
+            .map_err(|err| io::Error::other(err.to_string()))?;
+        drop(pair.slave);
+        let pid = child
+            .process_id()
+            .ok_or_else(|| io::Error::other("PTY child has no process id"))?;
+        let tree = adopt(pid)?;
+        Ok((
+            TerminalMaster { inner: pair.master },
+            TerminalChild { inner: child, pid },
+            tree,
+        ))
     }
 
     /// A process-group guard for an already-started PTY shell.

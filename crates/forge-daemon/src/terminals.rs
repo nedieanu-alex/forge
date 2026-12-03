@@ -13,9 +13,11 @@ use forge_core::ipc_term::{TermExit, TermId, TermInfo, TermKind, TermSize, TermS
 use forge_core::{NewEvent, Topic};
 use forge_paths::PathsError;
 use forge_paths::fence::ProcessFence;
-use forge_paths::os::{TreeGuard, adopt_into_job};
+use forge_paths::os::{
+    ProcessSpec, StdioMode, TerminalChild, TerminalMaster, TerminalPtySize, TreeGuard,
+    spawn_in_terminal_pty,
+};
 use forge_paths::project::ProjectDirs;
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use tokio::sync::mpsc;
 
 use crate::BusyCounter;
@@ -132,7 +134,7 @@ struct TerminalEntry {
     shell: PathBuf,
     size: TermSize,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    master: Box<dyn portable_pty::MasterPty + Send>,
+    master: TerminalMaster,
     tree: Arc<Mutex<TreeGuard>>,
     ring: ByteRing,
     subscribers: Vec<mpsc::Sender<TermChunk>>,
@@ -172,7 +174,7 @@ impl Terminals {
         }
     }
 
-    /// Open a shell or shell command through the project fence and adopt it into a kill tree.
+    /// Open a shell or shell command through the project fence inside its kill tree.
     pub fn open(
         &self,
         spec: TermSpec,
@@ -189,61 +191,49 @@ impl Terminals {
         let fence = ProcessFence::for_project(&project)?;
         let shell = resolve_shell(shell_override)?;
 
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: size.rows,
-                cols: size.cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|err| TerminalError::Pty(err.to_string()))?;
-        let mut command = CommandBuilder::new(&shell);
-        if let Some(line) = &spec.command {
-            for arg in shell_command_args(&shell, line) {
-                command.arg(arg);
-            }
+        let args = if let Some(line) = &spec.command {
+            shell_command_args(&shell, line)
         } else if cfg!(target_os = "macos")
             && shell.file_name().and_then(OsStr::to_str) == Some("zsh")
         {
-            command.arg("-l");
-        }
-        command.cwd(&spec.cwd);
-        command.env("TERM", "xterm-256color");
-        command.env("COLORTERM", "truecolor");
-        for (name, dir) in fence.vars() {
-            command.env(name, dir.as_os_str());
-        }
-        command.env_remove("OLDPWD");
-        #[cfg(windows)]
-        command.env_remove("PWD");
-        #[cfg(unix)]
-        command.env("PWD", &spec.cwd);
-
-        let mut child = pair
-            .slave
-            .spawn_command(command)
-            .map_err(|err| TerminalError::Pty(err.to_string()))?;
-        let pid = child
-            .process_id()
-            .ok_or_else(|| TerminalError::Pty("PTY child has no process id".into()))?;
-        let tree = match adopt_into_job(pid) {
-            Ok(tree) => tree,
-            Err(err) => {
-                let _ = child.kill();
-                return Err(TerminalError::Pty(format!(
-                    "process tree adoption failed: {err}"
-                )));
-            }
+            vec![OsString::from("-l")]
+        } else {
+            Vec::new()
         };
-        let reader = pair
-            .master
+        let mut env_overrides = vec![
+            (OsString::from("TERM"), OsString::from("xterm-256color")),
+            (OsString::from("COLORTERM"), OsString::from("truecolor")),
+        ];
+        env_overrides.extend(
+            fence
+                .vars()
+                .iter()
+                .map(|(name, dir)| (OsString::from(*name), dir.as_os_str().to_os_string())),
+        );
+        let process = ProcessSpec {
+            program: shell.as_os_str().to_os_string(),
+            args,
+            env_overrides,
+            cwd: spec.cwd.clone(),
+            stdin: StdioMode::Null,
+            stdout: StdioMode::Null,
+            stderr: StdioMode::Null,
+        };
+        let spawned = spawn_in_terminal_pty(
+            &process,
+            TerminalPtySize {
+                rows: size.rows,
+                cols: size.cols,
+            },
+        )
+        .map_err(|err| TerminalError::Pty(err.to_string()))?;
+        let (mut master, child, tree) = spawned.into_parts();
+        let reader = master
             .try_clone_reader()
             .map_err(|err| TerminalError::Pty(err.to_string()))?;
-        let writer = pair
-            .master
+        let writer = master
             .take_writer()
             .map_err(|err| TerminalError::Pty(err.to_string()))?;
-        drop(pair.slave);
 
         let mut inner = lock(&self.inner);
         let id = TermId(inner.next_id);
@@ -255,7 +245,7 @@ impl Terminals {
             shell: shell.clone(),
             size,
             writer: Arc::new(Mutex::new(writer)),
-            master: pair.master,
+            master,
             tree: Arc::new(Mutex::new(tree)),
             ring: ByteRing::new(TERMINAL_RING_BYTES),
             subscribers: Vec::new(),
@@ -348,11 +338,9 @@ impl Terminals {
             .ok_or(TerminalError::NoSuchTerminal)?;
         entry
             .master
-            .resize(PtySize {
+            .resize(TerminalPtySize {
                 rows: size.rows,
                 cols: size.cols,
-                pixel_width: 0,
-                pixel_height: 0,
             })
             .map_err(|err| TerminalError::Pty(err.to_string()))?;
         entry.size = size;
@@ -453,7 +441,7 @@ fn spawn_reader(id: TermId, inner: Arc<Mutex<Inner>>, mut reader: Box<dyn Read +
 fn spawn_monitor(
     id: TermId,
     inner: Arc<Mutex<Inner>>,
-    mut child: Box<dyn portable_pty::Child + Send + Sync>,
+    mut child: TerminalChild,
     busy: BusyCounter,
     hub: Arc<EventHub>,
 ) {
@@ -488,8 +476,8 @@ fn spawn_monitor(
                 match child.try_wait() {
                     Ok(Some(status)) => {
                         let exit = TermExit {
-                            code: Some(status.exit_code()),
-                            signal: status.signal().map(str::to_owned),
+                            code: Some(status.code),
+                            signal: status.signal,
                         };
                         break Some(exit);
                     }

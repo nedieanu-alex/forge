@@ -709,21 +709,43 @@ fn terminal_error(err: &TerminalError) -> IpcError {
     }
 }
 
+#[cfg(debug_assertions)]
+static TEST_TERMINAL_BLOCKING_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Test-only deterministic delay for terminal blocking work. Compiled out of release builds.
+#[cfg(debug_assertions)]
+pub fn set_terminal_blocking_test_delay(delay: Option<Duration>) {
+    let millis = delay.map_or(0, |delay| {
+        delay.as_millis().min(u128::from(u64::MAX)) as u64
+    });
+    TEST_TERMINAL_BLOCKING_DELAY_MS.store(millis, Ordering::SeqCst);
+}
+
 async fn terminal_blocking<T>(
     op: impl FnOnce() -> Result<T, TerminalError> + Send + 'static,
 ) -> Result<T, IpcError>
 where
     T: Send + 'static,
 {
-    tokio::task::spawn_blocking(op)
-        .await
-        .map_err(|err| {
-            ipc_error(
-                IpcErrorCode::Internal,
-                format!("terminal task failed: {err}"),
-            )
-        })?
-        .map_err(|err| terminal_error(&err))
+    tokio::task::spawn_blocking(move || {
+        let result = op();
+        #[cfg(debug_assertions)]
+        {
+            let millis = TEST_TERMINAL_BLOCKING_DELAY_MS.load(Ordering::SeqCst);
+            if millis != 0 {
+                std::thread::sleep(Duration::from_millis(millis));
+            }
+        }
+        result
+    })
+    .await
+    .map_err(|err| {
+        ipc_error(
+            IpcErrorCode::Internal,
+            format!("terminal task failed: {err}"),
+        )
+    })?
+    .map_err(|err| terminal_error(&err))
 }
 
 async fn handle_term_request(

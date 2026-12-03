@@ -27,6 +27,37 @@ fn project(name: &str) -> PathBuf {
     root
 }
 
+struct SpinnerPool {
+    stop: Arc<AtomicU32>,
+    handles: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl SpinnerPool {
+    fn start() -> Self {
+        let stop = Arc::new(AtomicU32::new(0));
+        let handles = (0..std::thread::available_parallelism().map_or(8, |n| n.get() * 2))
+            .map(|_| {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    while stop.load(Ordering::SeqCst) == 0 {
+                        std::hint::spin_loop();
+                    }
+                })
+            })
+            .collect();
+        Self { stop, handles }
+    }
+}
+
+impl Drop for SpinnerPool {
+    fn drop(&mut self) {
+        self.stop.store(1, Ordering::SeqCst);
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
 fn service() -> (Terminals, BusyCounter) {
     let store: Arc<dyn forge_store::Store> = Arc::new(common::MemStore::default());
     let hub = Arc::new(EventHub::new(store, 16));
@@ -206,6 +237,33 @@ async fn close_kills_process_tree() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pty_grandchild_spawned_immediately_is_killed_on_close() {
+    let shell = env!("CARGO_BIN_EXE_forge-term-grandchild-shell");
+    let (terminals, _busy) = service();
+    let _spinners = SpinnerPool::start();
+    for round in 0..12 {
+        let root = project(&format!("grandchild-{round}"));
+        let pid_file = root.join("grandchild.pid");
+        let term = terminals
+            .open(spec(&root, None), Some(shell))
+            .expect("open grandchild shell");
+        answer_conpty_probe(&terminals, term.id).await;
+        wait_for_file(&pid_file, "grandchild pid file", &terminals, term.id).await;
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("pid file")
+            .trim()
+            .parse()
+            .expect("pid");
+        terminals.close(term.id).expect("close");
+        wait_until("grandchild process exit", || {
+            !forge_paths::os::process_alive(pid)
+        })
+        .await;
+    }
+    terminals.close_all();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_shell_does_not_block_daemon_idle_exit() {
     let root = project("idle");
     let (terminals, busy) = service();
@@ -362,6 +420,7 @@ async fn term_open_does_not_block_other_requests() {
         let _ = started_tx.send(false);
     });
 
+    forge_daemon::set_terminal_blocking_test_delay(Some(Duration::from_millis(300)));
     let open_root = root.clone();
     let open_task = tokio::spawn(async move { opener.term_open(spec(&open_root, None)).await });
     let started = tokio::time::timeout(Duration::from_secs(5), started_rx)
@@ -382,6 +441,7 @@ async fn term_open_does_not_block_other_requests() {
         .expect("terminal open timed out")
         .expect("open task panicked")
         .expect("open terminal");
+    forge_daemon::set_terminal_blocking_test_delay(None);
     pinger.term_close(term.id).await.expect("close terminal");
     drop(pinger);
     running.stop().await.expect("daemon stop");

@@ -1378,6 +1378,7 @@ dependencies = [
  "forge-core",
  "forge-daemon",
  "forge-engines",
+ "forge-index",
  "forge-mcp",
  "forge-paths",
  "forge-store",
@@ -1448,7 +1449,6 @@ dependencies = [
  "forge-paths",
  "forge-store",
  "getrandom 0.4.3",
- "portable-pty",
  "serde",
  "serde_json",
  "tempfile",
@@ -1535,6 +1535,7 @@ name = "forge-paths"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "portable-pty",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
