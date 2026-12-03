@@ -1,0 +1,9 @@
+---
+source: crates/forge-ui/tests/transcript.rs
+expression: "fold_fixture_snapshot(EngineKind::Claude, \"claude/read-tool.ndjson\")"
+---
+user: prompt 1
+tools: Explored the code · 1 file read · 0.0 s
+  tool Read [file read] error=false
+assistant: The first word in hello.txt is **hello**.
+checkpoint: n=1 tracked=true
