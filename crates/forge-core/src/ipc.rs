@@ -12,7 +12,7 @@ use crate::ipc_term::{TermBytes, TermId, TermReply, TermRequest};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -285,7 +285,11 @@ pub enum Reply {
     /// Answer to `Shutdown`.
     ShuttingDown,
     /// Answer to `Heads`.
-    Heads(HeadReply),
+    Heads {
+        /// The head-service reply. It is nested under a field because both enums use the
+        /// same internal `r` tag; tuple embedding would write two colliding tags.
+        reply: HeadReply,
+    },
     /// Answer to `Term`.
     Term {
         /// The terminal reply.
@@ -644,7 +648,9 @@ mod tests {
             },
             ServerMsg::Response {
                 id: 13,
-                result: Ok(Reply::Heads(HeadReply::Opened)),
+                result: Ok(Reply::Heads {
+                    reply: HeadReply::Opened,
+                }),
             },
             ServerMsg::Response {
                 id: 14,
@@ -709,5 +715,14 @@ mod tests {
         };
         let line = serde_json::to_string(&reply).unwrap();
         assert_eq!(serde_json::from_str::<ServerMsg>(&line).unwrap(), reply);
+
+        let heads = ServerMsg::Response {
+            id: 2,
+            result: Ok(Reply::Heads {
+                reply: HeadReply::Opened,
+            }),
+        };
+        let line = serde_json::to_string(&heads).unwrap();
+        assert_eq!(serde_json::from_str::<ServerMsg>(&line).unwrap(), heads);
     }
 }

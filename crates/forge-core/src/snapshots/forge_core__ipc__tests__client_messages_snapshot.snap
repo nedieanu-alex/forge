@@ -6,7 +6,7 @@ expression: msgs
   {
     "t": "hello",
     "token": "sample-token",
-    "protocol": 4,
+    "protocol": 5,
     "client": "test"
   },
   {

@@ -394,7 +394,7 @@ impl Client {
             .request_with_timeout(Request::Heads { cap, lead, call }, timeout)
             .await?
         {
-            Reply::Heads(reply) => Ok(reply),
+            Reply::Heads { reply } => Ok(reply),
             other => unexpected(other),
         }
     }
