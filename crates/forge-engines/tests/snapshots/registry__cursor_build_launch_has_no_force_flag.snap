@@ -1,0 +1,10 @@
+---
+source: crates/forge-engines/tests/registry.rs
+expression: argv
+---
+[
+  "-p",
+  "--output-format",
+  "stream-json",
+  "say pong"
+]

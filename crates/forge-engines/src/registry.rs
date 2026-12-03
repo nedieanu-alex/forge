@@ -152,9 +152,9 @@ pub struct CliSpec {
 // cursor-agent: UNVERIFIED (not installed). Vendor docs: `-p` print mode,
 //   `--output-format stream-json`, `--resume [chatId]`, `--model`. Mode: `--mode plan`
 //   is documented read-only (plan/ask are the read-only modes; plan matches the
-//   cross-engine intent). Build uses the default agent mode plus `--force`, which the
-//   docs say is required for file edits in print mode; both unprobed. Effort: no flag,
-//   the effort is baked into the model id per the docs, so effort is ignored.
+//   cross-engine intent). Build uses the default agent mode with no extra flags: the
+//   docs say `--force` also allows shell commands, so Forge does not pass it. Effort:
+//   no flag, the effort is baked into the model id per the docs, so effort is ignored.
 fn builtin_specs() -> Vec<CliSpec> {
     vec![
         CliSpec {
@@ -267,9 +267,7 @@ fn builtin_specs() -> Vec<CliSpec> {
             stream: StreamFormat::Ndjson,
             mode_args: ModeArgs {
                 read_only: &["--mode", "plan"],
-                // `--force` is documented as required for file edits in print mode.
-                // Unverified: the CLI is not installed on the dev PC.
-                build: &["--force"],
+                build: &[],
             },
             model_args: &["--model", MODEL_PLACEHOLDER],
             effort_args: &[],
