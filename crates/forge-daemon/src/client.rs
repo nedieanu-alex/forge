@@ -8,12 +8,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use forge_core::agent::{SessionPatch, SessionRow, StartTurn, TurnId};
+use forge_core::browser::{BrowserPush, TabId};
 use forge_core::hydra::{HeadCall, HeadReply, McpCap};
 use forge_core::index::IndexCall;
 use forge_core::ipc::{
     ClientMsg, DaemonStatus, IpcError, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request,
     RequestId, ServerMsg, SubId,
 };
+use forge_core::ipc_browser::{BrowserRequest, BrowserResponse, BrowserServiceReply, ViewportHint};
 use forge_core::ipc_index::IndexResponse;
 use forge_core::ipc_term::{TermId, TermInfo, TermReply, TermRequest, TermSize, TermSpec};
 use forge_core::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic};
@@ -91,6 +93,7 @@ pub struct Client {
     pending: Pending,
     events: mpsc::UnboundedReceiver<(SubId, Event)>,
     term_events: mpsc::UnboundedReceiver<(SubId, TermStream)>,
+    browser_events: mpsc::UnboundedReceiver<(SubId, TabId, BrowserPush)>,
     next_id: AtomicU64,
     pid: u32,
     reader: JoinHandle<()>,
@@ -166,10 +169,11 @@ impl Client {
         let pending: Pending = Arc::default();
         let (events_tx, events) = mpsc::unbounded_channel();
         let (term_events_tx, term_events) = mpsc::unbounded_channel();
+        let (browser_events_tx, browser_events) = mpsc::unbounded_channel();
         let (closed_tx, closed) = watch::channel(false);
         let loop_pending = Arc::clone(&pending);
         let reader_task = tokio::spawn(async move {
-            read_loop(reader, loop_pending, events_tx, term_events_tx).await;
+            read_loop(reader, loop_pending, events_tx, term_events_tx, browser_events_tx).await;
             closed_tx.send_replace(true);
         });
         Ok(Client {
@@ -177,6 +181,7 @@ impl Client {
             pending,
             events,
             term_events,
+            browser_events,
             next_id: AtomicU64::new(1),
             pid,
             reader: reader_task,
@@ -418,6 +423,70 @@ impl Client {
         }
     }
 
+    /// Run one browser request. Agent calls pass the turn capability; UI calls pass none.
+    pub async fn browser(
+        &self,
+        cap: Option<McpCap>,
+        request: BrowserRequest,
+    ) -> Result<BrowserResponse, ClientError> {
+        let timeout = if matches!(
+            request,
+            BrowserRequest::Admin(forge_core::ipc_browser::BrowserAdmin::Install { .. })
+        ) {
+            Duration::from_secs(10 * 60)
+        } else {
+            REQUEST_TIMEOUT
+        };
+        match self
+            .request_with_timeout(Request::Browser { cap, request }, timeout)
+            .await?
+        {
+            Reply::Browser { reply } => Ok(reply),
+            other => unexpected(other),
+        }
+    }
+
+    /// Current browser view for one project.
+    pub async fn browser_view(
+        &self,
+        project: ProjectId,
+    ) -> Result<forge_core::browser::BrowserView, ClientError> {
+        let reply = self
+            .browser(None, BrowserRequest::View { project })
+            .await?;
+        match reply.result {
+            Ok(BrowserServiceReply::View { view }) => Ok(view),
+            Ok(other) => unexpected(other),
+            Err(err) => Err(ClientError::Protocol(err.to_string())),
+        }
+    }
+
+    /// Subscribe to one browser tab; pushes arrive through [`Client::next_browser_event`].
+    pub async fn browser_subscribe(
+        &self,
+        tab: TabId,
+        hint: ViewportHint,
+    ) -> Result<SubId, ClientError> {
+        let reply = self
+            .browser(None, BrowserRequest::Subscribe { tab, hint })
+            .await?;
+        match reply.result {
+            Ok(BrowserServiceReply::Subscribed { sub }) => Ok(sub),
+            Ok(other) => unexpected(other),
+            Err(err) => Err(ClientError::Protocol(err.to_string())),
+        }
+    }
+
+    /// The next ephemeral browser push of any browser subscription.
+    pub async fn next_browser_event(
+        &mut self,
+    ) -> Result<(SubId, TabId, BrowserPush), ClientError> {
+        self.browser_events
+            .recv()
+            .await
+            .ok_or_else(|| ClientError::Protocol("connection closed".into()))
+    }
+
     async fn term_request(&self, request: TermRequest) -> Result<TermReply, ClientError> {
         match self.request(Request::Term { request }).await? {
             Reply::Term { reply } => Ok(reply),
@@ -576,6 +645,7 @@ async fn read_loop(
     pending: Pending,
     events: mpsc::UnboundedSender<(SubId, Event)>,
     term_events: mpsc::UnboundedSender<(SubId, TermStream)>,
+    browser_events: mpsc::UnboundedSender<(SubId, TabId, BrowserPush)>,
 ) {
     let mut buf = Vec::new();
     loop {
@@ -620,6 +690,11 @@ async fn read_loop(
                     .send((sub, TermStream::Dropped { terminal }))
                     .is_err()
                 {
+                    break;
+                }
+            }
+            Ok(ServerMsg::Browser { sub, tab, push }) => {
+                if browser_events.send((sub, tab, push)).is_err() {
                     break;
                 }
             }

@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 forge-core.workspace = true
+forge-browser = { path = "../forge-browser" }
 forge-paths.workspace = true
 forge-store.workspace = true
 forge-engines = { path = "../forge-engines" }

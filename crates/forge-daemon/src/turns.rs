@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use forge_core::browser::BrowserAccess;
 use forge_core::agent::{
     AgentEvent, AgentMode, SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow,
 };
@@ -693,11 +694,16 @@ impl TurnService {
         }
 
         let pair_lead_build = pair.is_some() && start.mode == AgentMode::Build;
-        let scope = if pair_lead_build {
-            McpScope::HeadsAndIndex
-        } else {
-            McpScope::IndexOnly
+        let browser_access = match start.mode {
+            AgentMode::Build => BrowserAccess::Full,
+            AgentMode::Plan | AgentMode::Ask => BrowserAccess::ReadOnly,
         };
+        let scope = if pair_lead_build {
+            McpScope::heads_and_index()
+        } else {
+            McpScope::index_only()
+        }
+        .with_browser(browser_access);
         let engine_mcp = CliRegistry::builtin()
             .spec(start.engine)
             .map(|spec| spec.mcp)

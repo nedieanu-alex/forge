@@ -1498,6 +1498,7 @@ dependencies = [
 name = "forge-daemon"
 version = "0.1.0"
 dependencies = [
+ "forge-browser",
  "forge-core",
  "forge-engines",
  "forge-git",
@@ -1592,6 +1593,7 @@ dependencies = [
 name = "forge-mcp"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "forge-core",
  "serde",
  "serde_json",
