@@ -205,19 +205,37 @@ fn start_build(lead: SessionId, prompt: &str) -> StartTurn {
     }
 }
 
-async fn wait_lead_turn_end(store: &Arc<SqliteStore>, lead: SessionId) -> TurnRow {
-    for _ in 0..240 {
-        if let Some(row) = store
-            .turns(lead)
-            .expect("read lead turns")
-            .into_iter()
-            .find(|row| row.ended_ms.is_some())
-        {
-            return row;
+async fn wait_lead_turn_end(h: &Harness) -> TurnRow {
+    let data = DataDir::from_flag(&h.case.join("data")).expect("data dir");
+    let mut events = Client::connect(&data, "hydra-e2e-turn-wait")
+        .await
+        .expect("connect event client");
+    let sub = events
+        .subscribe(None, Some(Topic::session(h.lead)))
+        .await
+        .expect("subscribe to lead events");
+    let wait = async {
+        loop {
+            let (event_sub, event) = events.next_event().await.expect("read lead event");
+            if event_sub == sub && event.kind == "turn.ended" {
+                return h
+                    .store
+                    .turns(h.lead)
+                    .expect("read lead turns")
+                    .into_iter()
+                    .find(|row| row.ended_ms.is_some())
+                    .expect("turn end event without an ended turn row");
+            }
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    match tokio::time::timeout(Duration::from_secs(60), wait).await {
+        Ok(row) => row,
+        Err(_) => panic!(
+            "lead turn did not end within 60s; turns: {:?}; lead script logs: {:?}",
+            h.store.turns(h.lead),
+            h.driver.lead_logs()
+        ),
     }
-    panic!("lead turn did not end");
 }
 
 async fn list_heads(h: &Harness) -> forge_core::hydra::HeadsView {
@@ -845,7 +863,7 @@ async fn lead_spawns_two_heads_both_edit_and_merge_lands_both_diffs() {
         .start_turn(start_build(h.lead, "E2E_LEAD_MERGE"))
         .await
         .expect("start lead turn");
-    let turn = wait_lead_turn_end(&h.store, h.lead).await;
+    let turn = wait_lead_turn_end(&h).await;
     assert!(matches!(turn.outcome, Some(TurnEnd::Completed { .. })));
     let logs = h.driver.lead_logs();
     assert!(
@@ -955,7 +973,7 @@ async fn interrupting_a_head_pauses_it_and_lead_gets_notice() {
         .start_turn(start_build(h.lead, "E2E_LEAD_INTERRUPT"))
         .await
         .expect("start lead turn");
-    let turn = wait_lead_turn_end(&h.store, h.lead).await;
+    let turn = wait_lead_turn_end(&h).await;
     assert!(matches!(turn.outcome, Some(TurnEnd::Completed { .. })));
     let logs = h.driver.lead_logs();
     assert!(
@@ -976,7 +994,7 @@ async fn head_cannot_write_outside_its_worktree() {
         .start_turn(start_build(h.lead, "E2E_LEAD_ESCAPE"))
         .await
         .expect("start lead turn");
-    let turn = wait_lead_turn_end(&h.store, h.lead).await;
+    let turn = wait_lead_turn_end(&h).await;
     assert!(matches!(turn.outcome, Some(TurnEnd::Completed { .. })));
     let logs = h.driver.lead_logs();
     assert!(
