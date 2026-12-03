@@ -15,6 +15,7 @@ forge-paths.workspace = true
 forge-store.workspace = true
 forge-engines = { path = "../forge-engines" }
 forge-git = { path = "../forge-git" }
+forge-hydra = { path = "../forge-hydra" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

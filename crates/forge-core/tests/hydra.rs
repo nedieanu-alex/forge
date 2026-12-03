@@ -104,7 +104,7 @@ fn pair_binding_resolves_engine_from_role() {
     let worker = RoleId::try_from("worker").unwrap();
     let spec = recipes[0].engine_for(&worker).unwrap();
     assert_eq!(spec.engine, EngineKind::Codex);
-    assert_eq!(spec.model.as_ref().map(ModelId::as_str), Some("gpt-5.5"));
+    assert_eq!(spec.model, None);
     assert_eq!(
         spec.effort.as_ref().map(EffortLevel::as_str),
         Some("medium")

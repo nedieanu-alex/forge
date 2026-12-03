@@ -163,5 +163,14 @@ expression: msgs
         "head": 2
       }
     }
+  },
+  {
+    "t": "request",
+    "id": 17,
+    "req": {
+      "op": "repo",
+      "repo_op": "status",
+      "project": 1
+    }
   }
 ]

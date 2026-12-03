@@ -4,13 +4,18 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use forge_core::{SessionId, now_ms};
 use forge_paths::fence::ProcessFence;
 
 mod audit;
+mod branch;
+mod diff;
 mod merge;
 mod runner;
+mod stage;
+mod status;
 mod worktree;
 
 pub use audit::{EscapeAudit, EscapeReport};
@@ -52,6 +57,24 @@ pub enum GitError {
     /// The requested hidden ref does not exist.
     #[error("checkpoint ref does not exist: {0}")]
     MissingRef(String),
+    /// The folder is not the root of a git work tree.
+    #[error("not a git repository")]
+    NotARepo,
+    /// Another git process holds the index lock.
+    #[error("git index is locked by another process")]
+    IndexLocked,
+    /// A hunk no longer matches the current diff.
+    #[error("hunk is stale")]
+    StaleHunk,
+    /// The commit message was empty.
+    #[error("commit message is empty")]
+    EmptyCommitMessage,
+    /// Branch switching was refused because the tree is dirty.
+    #[error("working tree has uncommitted changes")]
+    DirtyTree,
+    /// A source-control request was internally inconsistent.
+    #[error("invalid git request: {0}")]
+    InvalidInput(String),
 }
 
 /// A checkpoint ref for one session and number.
@@ -83,6 +106,92 @@ pub struct Restored {
     /// Hidden ref that snapshots the pre-rewind state.
     pub pre_rewind_ref: String,
 }
+
+/// Source-control operations for one repository. All git subprocesses go through the fence.
+#[derive(Clone)]
+pub struct Repo {
+    runner: runner::GitRunner,
+    checkpointer: Checkpointer,
+}
+
+impl Repo {
+    /// Build the source-control facade. `scratch` lives inside Forge's data folder or project.
+    pub fn new(fence: ProcessFence, scratch: PathBuf) -> Result<Self, GitError> {
+        let checkpointer = Checkpointer::new(fence, scratch)?;
+        let runner = checkpointer.runner.clone();
+        Ok(Repo {
+            runner,
+            checkpointer,
+        })
+    }
+
+    async fn is_repo(&self, repo: &Path) -> Result<bool, GitError> {
+        if !repo.join(".git").exists() {
+            return Ok(false);
+        }
+        let out = self
+            .runner
+            .raw(
+                repo,
+                &[OsString::from("rev-parse"), OsString::from("--git-dir")],
+                None,
+            )
+            .await?;
+        Ok(out.status.success())
+    }
+
+    async fn require_repo(&self, repo: &Path) -> Result<(), GitError> {
+        if self.is_repo(repo).await? {
+            Ok(())
+        } else {
+            Err(GitError::NotARepo)
+        }
+    }
+
+    async fn run_mutating(
+        &self,
+        repo: &Path,
+        args: &[OsString],
+        input: Option<Vec<u8>>,
+    ) -> Result<std::process::Output, GitError> {
+        let mut attempt = 0_u8;
+        loop {
+            let out = self
+                .runner
+                .raw_stdin(repo, args, None, input.clone())
+                .await?;
+            if out.status.success() {
+                return Ok(out);
+            }
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.contains("index.lock") && attempt < 3 {
+                attempt = attempt.saturating_add(1);
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                continue;
+            }
+            if stderr.contains("index.lock") {
+                return Err(GitError::IndexLocked);
+            }
+            return Err(crate::runner::git_failure(args, &out));
+        }
+    }
+}
+
+pub(crate) fn repo_path_arg(path: &str) -> Result<OsString, GitError> {
+    let rel = PathBuf::from(path);
+    let valid = !path.is_empty()
+        && !rel.is_absolute()
+        && rel
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+    if valid {
+        Ok(OsString::from(path))
+    } else {
+        Err(GitError::UnsafePath(path.to_owned()))
+    }
+}
+
+static NEXT_SNAPSHOT_SALT: AtomicU32 = AtomicU32::new(0);
 
 fn child_ref(session: SessionId, leaf: &str) -> String {
     format!("refs/forge/checkpoints/{}/{leaf}", session.0)
@@ -132,6 +241,32 @@ impl Checkpointer {
         self.write_snapshot(repo, session, &name, parent.as_deref(), &message, n)
             .await?;
         Ok(Some(checkpoint))
+    }
+
+    pub(crate) async fn snapshot_reference(
+        &self,
+        repo: &Path,
+        reference: &str,
+        message: &str,
+    ) -> Result<bool, GitError> {
+        if !self.is_repo(repo).await? {
+            return Ok(false);
+        }
+        if self.ref_exists(repo, reference).await? {
+            return Ok(true);
+        }
+        let parent = self.rev_parse(repo, "HEAD").await?;
+        let salt = NEXT_SNAPSHOT_SALT.fetch_add(1, Ordering::Relaxed);
+        self.write_snapshot(
+            repo,
+            SessionId(0),
+            reference,
+            parent.as_deref(),
+            message,
+            salt,
+        )
+        .await?;
+        Ok(true)
     }
 
     /// Restore files to `to`, first saving the current tree in a pre-rewind ref. Files added

@@ -8,15 +8,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use forge_core::agent::{
-    AgentEvent, SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow,
+    AgentEvent, AgentMode, SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow,
 };
 use forge_core::engine::{
     EngineErrorKind, EngineEvent, EngineKind, ResumeToken, TokenUsage, TurnEnd,
 };
+use forge_core::hydra::{HeadSlug, builtin_recipe};
 use forge_core::ipc::EngineInfo;
 use forge_core::{NewEvent, Project, ProjectId, SessionId, Topic, now_ms};
 use forge_engines::backend::{
-    BoxFuture, Effort, EngineBackend, TimeoutPolicy, TurnControl, TurnRequest,
+    BoxFuture, Effort, EngineBackend, McpAttach, TimeoutPolicy, TurnControl, TurnRequest,
 };
 use forge_engines::cli_backend::CliBackend;
 use forge_engines::detect::{CliDetector, DetectedCli};
@@ -28,7 +29,7 @@ use forge_paths::fence::ProcessFence;
 use forge_paths::project::ProjectDirs;
 use forge_paths::{DataDir, PathsError};
 use forge_store::{Store, StoreError};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::BusyCounter;
 use crate::hub::{EventHub, blocking};
@@ -103,6 +104,19 @@ pub trait TurnDriver: fmt::Debug + Send + Sync {
         engine: EngineKind,
         req: TurnRequest,
     ) -> BoxFuture<'a, Result<DrivenTurn, TurnDriverError>>;
+
+    /// Start one turn with an already built process fence. Drivers that do not care about
+    /// fences may use the default, which behaves exactly like [`TurnDriver::start_turn`].
+    fn start_turn_fenced<'a>(
+        &'a self,
+        project: &'a Path,
+        engine: EngineKind,
+        req: TurnRequest,
+        fence: Option<&'a ProcessFence>,
+    ) -> BoxFuture<'a, Result<DrivenTurn, TurnDriverError>> {
+        let _ = fence;
+        self.start_turn(project, engine, req)
+    }
 }
 
 struct ControlInterrupt(TurnControl);
@@ -185,6 +199,16 @@ impl TurnDriver for CliTurnDriver {
         engine: EngineKind,
         req: TurnRequest,
     ) -> BoxFuture<'a, Result<DrivenTurn, TurnDriverError>> {
+        self.start_turn_fenced(project, engine, req, None)
+    }
+
+    fn start_turn_fenced<'a>(
+        &'a self,
+        project: &'a Path,
+        engine: EngineKind,
+        req: TurnRequest,
+        fence: Option<&'a ProcessFence>,
+    ) -> BoxFuture<'a, Result<DrivenTurn, TurnDriverError>> {
         Box::pin(async move {
             let kind = engine;
             let detection = self.detection().await?;
@@ -193,8 +217,13 @@ impl TurnDriver for CliTurnDriver {
                 .get(&kind)
                 .cloned()
                 .ok_or(TurnDriverError::NoEngine)?;
-            let dirs = ProjectDirs::open(project)?;
-            let fence = ProcessFence::for_project(&dirs)?;
+            let fence = match fence {
+                Some(fence) => fence.clone(),
+                None => {
+                    let dirs = ProjectDirs::open(project)?;
+                    ProcessFence::for_project(&dirs)?
+                }
+            };
             let backend = CliBackend::new(detected, fence)?;
             let mut turn = backend.start_turn(req).await?;
             let interrupt: Arc<dyn TurnInterrupt> = Arc::new(ControlInterrupt(turn.control()));
@@ -277,6 +306,17 @@ impl TurnsState {
     }
 }
 
+/// Static parts needed to attach Forge's per-turn MCP server to a pair lead Build turn.
+#[derive(Debug, Clone)]
+pub struct LeadMcp {
+    /// Forge executable that serves MCP.
+    pub exe: PathBuf,
+    /// Forge data folder.
+    pub data_dir: PathBuf,
+    /// Maximum subagent wait budget accepted by the MCP server.
+    pub max_wait_s: u32,
+}
+
 struct Inner {
     store: Arc<dyn Store>,
     hub: Arc<EventHub>,
@@ -284,6 +324,9 @@ struct Inner {
     checkpointer: Checkpointer,
     busy: BusyCounter,
     state: Mutex<TurnsState>,
+    ended: watch::Sender<u64>,
+    caps: Arc<crate::hydra_wire::HeadCaps>,
+    lead_mcp: std::sync::Mutex<Option<LeadMcp>>,
 }
 
 /// Daemon-owned agentic operations. The session map is the single serialized write owner
@@ -302,6 +345,7 @@ impl TurnService {
         checkpointer: Checkpointer,
         busy: BusyCounter,
     ) -> Self {
+        let (ended, _) = watch::channel(0_u64);
         TurnService {
             inner: Arc::new(Inner {
                 store,
@@ -310,8 +354,35 @@ impl TurnService {
                 checkpointer,
                 busy,
                 state: Mutex::new(TurnsState::default()),
+                ended,
+                caps: Arc::new(crate::hydra_wire::HeadCaps::default()),
+                lead_mcp: std::sync::Mutex::new(None),
             }),
         }
+    }
+
+    /// A counter bumped whenever a turn's terminal bookkeeping finishes.
+    pub fn turn_endings(&self) -> watch::Receiver<u64> {
+        self.inner.ended.subscribe()
+    }
+
+    /// Whether this session currently owns a running turn.
+    pub async fn session_running(&self, session: SessionId) -> bool {
+        self.inner.state.lock().await.running.contains_key(&session)
+    }
+
+    /// The in-memory Hydra capability registry used by IPC dispatch.
+    pub fn head_caps(&self) -> Arc<crate::hydra_wire::HeadCaps> {
+        Arc::clone(&self.inner.caps)
+    }
+
+    /// Configure MCP attachment for subsequent pair lead Build turns.
+    pub fn configure_lead_mcp(&self, config: LeadMcp) {
+        *self
+            .inner
+            .lead_mcp
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(config);
     }
 
     /// Close rows left open by a daemon that exited before terminal bookkeeping ran.
@@ -468,6 +539,31 @@ impl TurnService {
     pub async fn start_turn(&self, start: StartTurn) -> Result<TurnId, TurnError> {
         let row = self.session_row(start.session).await?;
         let project_root = self.project_root(row.session.project).await?;
+        self.start_turn_placed(start, project_root.clone(), project_root, None)
+            .await
+    }
+
+    /// Start a daemon-owned turn at an explicit working tree. Editing heads pass their own
+    /// slug so the engine process receives the per-head fence; ordinary turns use `start_turn`.
+    pub async fn start_turn_in(
+        &self,
+        start: StartTurn,
+        project_root: PathBuf,
+        cwd: PathBuf,
+        fence_slug: Option<&HeadSlug>,
+    ) -> Result<TurnId, TurnError> {
+        self.start_turn_placed(start, project_root, cwd, fence_slug)
+            .await
+    }
+
+    async fn start_turn_placed(
+        &self,
+        start: StartTurn,
+        project_root: PathBuf,
+        cwd: PathBuf,
+        fence_slug: Option<&HeadSlug>,
+    ) -> Result<TurnId, TurnError> {
+        let row = self.session_row(start.session).await?;
         validate_attachments(&project_root, &start.attachments)?;
         if !self
             .inner
@@ -497,6 +593,26 @@ impl TurnService {
         if let Some(checkpoint) = rewind_note {
             prompt =
                 format!("forge note: files were rewound to checkpoint {checkpoint}.\n\n{prompt}");
+        }
+        let pair = row.settings.pair.as_ref().and_then(|id| builtin_recipe(id));
+        if let Some(pair) = pair {
+            let notices = blocking(&self.inner.store, move |s| {
+                s.undelivered_notices(start.session)
+            })
+            .await?;
+            if !notices.is_empty() {
+                let ids: Vec<_> = notices.iter().map(|notice| notice.id).collect();
+                blocking(&self.inner.store, move |s| s.mark_delivered(&ids, now_ms())).await?;
+                let text = notices
+                    .iter()
+                    .map(|notice| format!("- {}", notice.text))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                prompt = format!("Hydra head notices:\n{text}\n\n{prompt}");
+            }
+            if start.mode == AgentMode::Build {
+                prompt = format!("{}\n\n{prompt}", forge_hydra::lead_prefix(pair));
+            }
         }
         let requested_effort = start
             .effort
@@ -562,13 +678,34 @@ impl TurnService {
             }
         }
 
+        let lead_mcp = if pair.is_some() && start.mode == AgentMode::Build {
+            self.inner
+                .lead_mcp
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        } else {
+            None
+        };
+        let lead_cap = lead_mcp
+            .is_some()
+            .then(|| self.inner.caps.mint(start.session));
+        let mcp = lead_cap
+            .clone()
+            .zip(lead_mcp)
+            .map(|(cap, config)| McpAttach {
+                exe: config.exe,
+                data_dir: config.data_dir,
+                cap,
+                max_wait_s: config.max_wait_s,
+            });
         let request = TurnRequest {
             prompt,
             model: policy.model.as_ref().map(|m| m.as_str().to_owned()),
             resume,
             mode: policy.turn_mode,
             effort: requested_effort,
-            mcp: None,
+            mcp,
             timeouts: row
                 .settings
                 .idle_timeout_s
@@ -578,14 +715,28 @@ impl TurnService {
                 })
                 .unwrap_or_default(),
         };
+        let fence = match fence_slug {
+            Some(slug) => {
+                let dirs = ProjectDirs::open(&project_root)
+                    .map_err(|err| TurnError::BadInput(err.to_string()))?;
+                Some(
+                    ProcessFence::for_head(&dirs, slug.as_str())
+                        .map_err(|err| TurnError::BadInput(err.to_string()))?,
+                )
+            }
+            None => None,
+        };
         let driven = match self
             .inner
             .driver
-            .start_turn(&project_root, start.engine, request)
+            .start_turn_fenced(&cwd, start.engine, request, fence.as_ref())
             .await
         {
             Ok(turn) => turn,
             Err(err) => {
+                if let Some(cap) = &lead_cap {
+                    self.inner.caps.revoke_cap(cap);
+                }
                 drop(guard);
                 return Err(self.finish_claim_error(cleanup_claim, err).await);
             }
@@ -601,11 +752,17 @@ impl TurnService {
         {
             Ok(row) => row,
             Err(err) => {
+                if let Some(cap) = &lead_cap {
+                    self.inner.caps.revoke_cap(cap);
+                }
                 driven.interrupt.interrupt();
                 drop(guard);
                 return Err(self.finish_claim_error(cleanup_claim, err).await);
             }
         };
+        if let Some(cap) = &lead_cap {
+            self.inner.caps.attach(cap, turn_row.id);
+        }
 
         {
             let mut state = self.inner.state.lock().await;
@@ -803,7 +960,8 @@ impl TurnService {
             })
     }
 
-    async fn project_root(&self, project: ProjectId) -> Result<PathBuf, TurnError> {
+    /// The root folder of a known project.
+    pub async fn project_root(&self, project: ProjectId) -> Result<PathBuf, TurnError> {
         let root = blocking(&self.inner.store, move |s| {
             s.projects().and_then(|projects| {
                 projects
@@ -815,6 +973,12 @@ impl TurnService {
         })
         .await?;
         Ok(root)
+    }
+
+    /// Whether any running turn or rewind currently owns writes in this project's work tree.
+    pub async fn project_busy(&self, project: ProjectId) -> bool {
+        let state = self.inner.state.lock().await;
+        state.project_turns.contains_key(&project) || state.rewinding_projects.contains(&project)
     }
 
     async fn read_rewind_note(&self, session: SessionId) -> Result<Option<u32>, TurnError> {
@@ -960,6 +1124,10 @@ impl TurnService {
             state.remove_session(session);
         }
         drop(state);
+        self.inner.caps.revoke_turn(turn);
+        self.inner
+            .ended
+            .send_modify(|value| *value = value.wrapping_add(1));
         drop(run.busy);
     }
 }

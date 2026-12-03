@@ -126,6 +126,55 @@ impl Worktrees {
         Err(git_failure(&args, &out))
     }
 
+    /// Count commits in `base..tip`.
+    pub async fn commit_count(&self, repo: &Path, base: &str, tip: &str) -> Result<u32, GitError> {
+        let text = self
+            .runner()
+            .stdout(
+                repo,
+                &[
+                    OsString::from("rev-list"),
+                    OsString::from("--count"),
+                    OsString::from(format!("{base}..{tip}")),
+                ],
+                None,
+            )
+            .await?;
+        text.parse::<u32>().map_err(|_| GitError::NonUtf8Path)
+    }
+
+    /// Per-file numstat for `base..tip`; binary files count as zero, matching `Patch::numstat`.
+    pub async fn diff_numstat(
+        &self,
+        repo: &Path,
+        base: &str,
+        tip: &str,
+    ) -> Result<Vec<(String, u32, u32)>, GitError> {
+        let text = self
+            .runner()
+            .stdout(
+                repo,
+                &[
+                    OsString::from("diff"),
+                    OsString::from("--numstat"),
+                    OsString::from(format!("{base}..{tip}")),
+                    OsString::from("--"),
+                ],
+                None,
+            )
+            .await?;
+        let mut files = Vec::new();
+        for line in text.lines().filter(|line| !line.is_empty()) {
+            let mut parts = line.splitn(3, '\t');
+            let added = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let removed = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            if let Some(path) = parts.next() {
+                files.push((path.to_owned(), added, removed));
+            }
+        }
+        Ok(files)
+    }
+
     /// Produce the binary patch and validated path list for `base..tip`.
     pub async fn diff_patch(&self, repo: &Path, base: &str, tip: &str) -> Result<Patch, GitError> {
         let diff = self

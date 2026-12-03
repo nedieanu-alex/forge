@@ -1424,6 +1424,7 @@ dependencies = [
  "forge-core",
  "forge-engines",
  "forge-git",
+ "forge-hydra",
  "forge-paths",
  "forge-store",
  "getrandom 0.4.3",
@@ -1468,6 +1469,17 @@ dependencies = [
 [[package]]
 name = "forge-hydra"
 version = "0.1.0"
+dependencies = [
+ "forge-core",
+ "forge-git",
+ "forge-paths",
+ "forge-store",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "forge-index"

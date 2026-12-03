@@ -7,13 +7,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use forge_core::hydra::{Actor, HeadError};
 use forge_core::ipc::{
     ClientMsg, DaemonStatus, IpcError, IpcErrorCode, PROTOCOL_VERSION, Reply, Request, ServerMsg,
     SubId,
 };
 use forge_core::ipc_term::{TermReply, TermRequest};
 use forge_core::now_ms;
-use forge_git::Checkpointer;
+use forge_git::{Checkpointer, Worktrees};
 use forge_paths::fence::ProcessFence;
 use forge_store::{Store, StoreError};
 use tokio::io::{BufReader, split};
@@ -22,11 +23,13 @@ use tokio::task::AbortHandle;
 
 use crate::frame::{FrameRead, read_frame, write_frame};
 use crate::hub::{EventHub, blocking};
+use crate::hydra_wire::{DaemonHeadTurns, HeadCaps, HubHeadEvents};
 use crate::lock::InstanceLock;
+use crate::repo::RepoService;
 use crate::terminals::{TerminalError, Terminals};
 use crate::token::Token;
 use crate::transport::{BoxIo, Listener};
-use crate::turns::{CliTurnDriver, TurnDriverError, TurnError, TurnService};
+use crate::turns::{CliTurnDriver, LeadMcp, TurnDriverError, TurnError, TurnService};
 use crate::{BusyCounter, DaemonConfig, DaemonError};
 
 const HUB_CAPACITY: usize = 1024;
@@ -39,6 +42,9 @@ const MAX_PRE_HELLO: u32 = 32;
 struct Shared {
     hub: Arc<EventHub>,
     turns: TurnService,
+    heads: forge_hydra::HeadService,
+    caps: Arc<HeadCaps>,
+    repo: RepoService,
     terminals: Terminals,
     store: Arc<dyn Store>,
     token: Token,
@@ -124,7 +130,9 @@ pub async fn serve_locked(
         .clone()
         .unwrap_or_else(|| Arc::new(CliTurnDriver::new(config.data.clone())));
     let git_fence = ProcessFence::for_data(&config.data)?;
-    let checkpointer = Checkpointer::new(git_fence, config.data.tmp_dir()?.join("git"))?;
+    let git_scratch = config.data.tmp_dir()?.join("git");
+    let checkpointer = Checkpointer::new(git_fence.clone(), git_scratch.clone())?;
+    let repo_git = forge_git::Repo::new(git_fence, git_scratch)?;
     let turns = TurnService::new(
         Arc::clone(&store),
         Arc::clone(&hub),
@@ -132,11 +140,30 @@ pub async fn serve_locked(
         checkpointer,
         config.busy.clone(),
     );
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("forge"));
+    turns.configure_lead_mcp(LeadMcp {
+        exe,
+        data_dir: config.data.root().to_path_buf(),
+        max_wait_s: 55,
+    });
     turns.close_open_turns().await?;
+    let head_fence = ProcessFence::for_data(&config.data)?;
+    let worktrees = Worktrees::new(head_fence, config.data.tmp_dir()?.join("head-git"))?;
+    let caps = turns.head_caps();
+    let heads = forge_hydra::HeadService::new(
+        Arc::clone(&store),
+        worktrees,
+        Arc::new(DaemonHeadTurns::new(turns.clone())),
+        Arc::new(HubHeadEvents::new(Arc::clone(&hub))),
+    );
+    let repo = RepoService::new(repo_git, turns.clone());
     let terminals = Terminals::new(config.busy.clone(), Arc::clone(&hub));
     let shared = Arc::new(Shared {
         hub,
         turns,
+        heads,
+        caps,
+        repo,
         terminals,
         store,
         token,
@@ -235,6 +262,30 @@ fn turn_error(err: &TurnError) -> IpcError {
         TurnError::BadInput(_) => ipc_error(IpcErrorCode::BadInput, err.to_string()),
         TurnError::Store(store) => store_error(store),
         TurnError::Driver(_) | TurnError::Git(_) => {
+            ipc_error(IpcErrorCode::Internal, err.to_string())
+        }
+    }
+}
+
+fn head_error(err: &forge_hydra::HeadServiceError) -> IpcError {
+    use forge_hydra::HeadServiceError as E;
+    match err {
+        E::Domain(HeadError::NoSuchHead) => ipc_error(IpcErrorCode::NoSuchHead, err.to_string()),
+        E::Domain(HeadError::Pair(_)) => ipc_error(IpcErrorCode::PairError, err.to_string()),
+        E::Domain(HeadError::NotAuthorized { .. }) | E::Refused(_) | E::MergeRefused(_) => {
+            ipc_error(IpcErrorCode::HeadRefused, err.to_string())
+        }
+        E::Store(store) => store_error(store),
+        E::Turn(forge_hydra::HeadTurnError::NoEngine) => {
+            ipc_error(IpcErrorCode::NoEngine, err.to_string())
+        }
+        E::Turn(forge_hydra::HeadTurnError::BadInput(_)) => {
+            ipc_error(IpcErrorCode::BadInput, err.to_string())
+        }
+        E::Turn(forge_hydra::HeadTurnError::Busy(_)) => {
+            ipc_error(IpcErrorCode::SessionBusy, err.to_string())
+        }
+        E::Git(_) | E::Paths(_) | E::Io(_) | E::Turn(_) => {
             ipc_error(IpcErrorCode::Internal, err.to_string())
         }
     }
@@ -539,13 +590,39 @@ async fn handle_request(
             .await
             .map(|()| (Reply::Rewound, None))
             .map_err(|err| turn_error(&err)),
+        Request::Repo(request) => {
+            let reply = shared.repo.handle(request).await;
+            Ok((Reply::Repo(reply), None))
+        }
         Request::Shutdown => Ok((Reply::ShuttingDown, None)),
         Request::Term { request } => handle_term_request(shared, connection, request).await,
-        // S1 ships the wire contract only; S3 wires HeadService here.
-        Request::Heads { .. } => Err(ipc_error(
-            IpcErrorCode::HeadRefused,
-            "head service is not wired in this build",
-        )),
+        Request::Heads { cap, lead, call } => {
+            let reply = match (cap, lead) {
+                (Some(cap), None) => {
+                    let lead = shared.caps.lead(&cap).ok_or_else(|| {
+                        ipc_error(
+                            IpcErrorCode::HeadRefused,
+                            "unknown or expired head capability",
+                        )
+                    })?;
+                    shared
+                        .heads
+                        .call(Actor::Lead(lead), call)
+                        .await
+                        .map_err(|err| head_error(&err))
+                }
+                (None, Some(lead)) => shared
+                    .heads
+                    .call_for_user(lead, call)
+                    .await
+                    .map_err(|err| head_error(&err)),
+                _ => Err(ipc_error(
+                    IpcErrorCode::BadInput,
+                    "exactly one of cap or lead is required",
+                )),
+            }?;
+            Ok((Reply::Heads(reply), None))
+        }
     }
 }
 

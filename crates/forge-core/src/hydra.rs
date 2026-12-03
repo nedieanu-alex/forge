@@ -383,13 +383,7 @@ static RECIPES: LazyLock<Vec<HydraPair>> = LazyLock::new(|| {
             id: RecipeId::borrowed("opus-codex"),
             label: "Opus leads Codex ×2".to_owned(),
             lead: lead.clone(),
-            heads: HeadsConfig::Uniform(spec(
-                EngineKind::Codex,
-                // gpt-5.5 is the recipe documented in the M4 plan. It is not listed by
-                // `codex debug models` on the dev PC; see docs/plans/M2-engine-cli-notes.md.
-                model("gpt-5.5"),
-                effort("medium"),
-            )),
+            heads: HeadsConfig::Uniform(spec(EngineKind::Codex, None, effort("medium"))),
             max_heads: 2,
         },
         HydraPair {
