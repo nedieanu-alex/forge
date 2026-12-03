@@ -177,7 +177,7 @@ fn mcp_serve_exe_speaks_stdio_with_piped_handles_and_exits_on_eof() {
 
 #[test]
 #[cfg(windows)]
-fn mcp_serve_is_gui_subsystem_and_never_attaches() {
+fn mcp_serve_browser_never_opens_a_console() {
     let bytes = std::fs::read(forge()).expect("read built forge.exe");
     let word = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
     let pe = u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;

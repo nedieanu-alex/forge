@@ -35,6 +35,7 @@ rfd.workspace = true
 [dev-dependencies]
 insta.workspace = true
 forge-engines = { path = "../forge-engines" }
+forge-browser = { path = "../forge-browser" }
 forge-index = { path = "../forge-index", features = ["test-support"] }
 forge-term.workspace = true
 ring = "=0.17.14"
