@@ -1500,7 +1500,13 @@ impl ServiceInner {
         }
     }
 
-    fn handle_page_event(&self, tab: &Arc<TabHandle>, method: &str, params: &serde_json::Value) {
+    async fn handle_page_event(
+        &self,
+        cdp: &dyn CdpLink,
+        tab: &Arc<TabHandle>,
+        method: &str,
+        params: &serde_json::Value,
+    ) {
         let mut changed = false;
         match method {
             "Page.frameStartedLoading" => {
@@ -1523,11 +1529,29 @@ impl ServiceInner {
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("")
                         .to_owned();
-                    let mut state = lock(&tab.state);
-                    state.url = url;
-                    state.loading = false;
-                    state.refs.invalidate();
-                    state.snapshot_targets.clear();
+                    {
+                        let mut state = lock(&tab.state);
+                        state.url = url;
+                        state.loading = false;
+                        state.refs.invalidate();
+                        state.snapshot_targets.clear();
+                    }
+                    let can_back = crate::actions::send(
+                        cdp,
+                        &tab.cdp_session,
+                        "Page.getNavigationHistory",
+                        json!({}),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|history| {
+                        history
+                            .get("currentIndex")
+                            .and_then(serde_json::Value::as_i64)
+                    })
+                    .unwrap_or(0)
+                        > 0;
+                    lock(&tab.state).can_back = can_back;
                     changed = true;
                 }
             }
@@ -1628,7 +1652,8 @@ impl ServiceInner {
                 self.handle_network(&tab, event.method.as_str(), &event.params);
             }
             "Page.frameStartedLoading" | "Page.loadEventFired" | "Page.frameNavigated" => {
-                self.handle_page_event(&tab, event.method.as_str(), &event.params);
+                self.handle_page_event(cdp, &tab, event.method.as_str(), &event.params)
+                    .await;
             }
             "Page.javascriptDialogOpening" => {
                 let message = event
