@@ -1,0 +1,461 @@
+//! Daemon-side wiring for the browser service: per-project service construction from the
+//! install map, capability-derived agent callers, ephemeral subscription streams and durable
+//! browser facts on the hub.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use forge_browser::NoSignIns;
+use forge_browser::install::{install_chrome, install_plan};
+use forge_browser::service::{BrowserService, BrowserServiceConfig, Caller};
+use forge_core::browser::{
+    BrowserAccess, BrowserCall, BrowserError, BrowserInput, BrowserView, ControlCmd, HttpUrl, TabId,
+};
+use forge_core::ipc_browser::{
+    BrowserAdmin, BrowserAdminReply, BrowserEvent, TabLifecycle, ViewportHint,
+};
+use forge_core::{NewEvent, ProjectId, SessionId, Topic};
+use forge_paths::DataDir;
+use forge_paths::install_map::{InstallMap, InstalledBy};
+use forge_store::Store;
+use tokio::sync::Mutex as AsyncMutex;
+
+use crate::hub::{EventHub, blocking};
+use crate::hydra_wire::McpCaps;
+
+/// Builds one project browser service. Tests inject a factory backed by `FakeCdp`.
+pub trait BrowserFactory: std::fmt::Debug + Send + Sync + 'static {
+    /// Build the service for one already-populated configuration.
+    fn build(&self, config: BrowserServiceConfig) -> BrowserService;
+}
+
+/// Production factory. Chrome is still lazy: building the service performs no process or
+/// network work.
+#[derive(Debug, Default)]
+pub struct DefaultBrowserFactory;
+
+impl BrowserFactory for DefaultBrowserFactory {
+    fn build(&self, config: BrowserServiceConfig) -> BrowserService {
+        BrowserService::new(config, Arc::new(NoSignIns))
+    }
+}
+
+struct ServicesInner {
+    data: DataDir,
+    store: Arc<dyn Store>,
+    hub: Arc<EventHub>,
+    factory: Arc<dyn BrowserFactory>,
+    services: AsyncMutex<HashMap<ProjectId, BrowserService>>,
+    tabs: Mutex<HashMap<TabId, ProjectId>>,
+    published_steps: Mutex<HashMap<ProjectId, u64>>,
+    event_order: AsyncMutex<()>,
+}
+
+/// One daemon-owned collection of lazy per-project browser services.
+#[derive(Clone)]
+pub struct BrowserServices {
+    inner: Arc<ServicesInner>,
+}
+
+impl std::fmt::Debug for BrowserServices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BrowserServices").finish_non_exhaustive()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl BrowserServices {
+    /// Construct the collection. No Chrome process starts here.
+    pub fn new(
+        data: DataDir,
+        store: Arc<dyn Store>,
+        hub: Arc<EventHub>,
+        factory: Option<Arc<dyn BrowserFactory>>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(ServicesInner {
+                data,
+                store,
+                hub,
+                factory: factory.unwrap_or_else(|| Arc::new(DefaultBrowserFactory)),
+                services: AsyncMutex::new(HashMap::new()),
+                tabs: Mutex::new(HashMap::new()),
+                published_steps: Mutex::new(HashMap::new()),
+                event_order: AsyncMutex::new(()),
+            }),
+        }
+    }
+
+    async fn project_root(&self, project: ProjectId) -> Result<PathBuf, BrowserError> {
+        let projects = blocking(&self.inner.store, move |store| store.projects())
+            .await
+            .map_err(|err| BrowserError::Backend(format!("store: {err}")))?;
+        projects
+            .into_iter()
+            .find(|row| row.id == project)
+            .map(|row| row.root)
+            .ok_or_else(|| BrowserError::Refused("browser project not found".into()))
+    }
+
+    fn installed_chrome(&self) -> (Option<PathBuf>, Option<String>) {
+        let Ok(map) = InstallMap::open(&self.inner.data) else {
+            return (None, None);
+        };
+        let Some(record) = map
+            .list()
+            .iter()
+            .rev()
+            .find(|entry| entry.name == "chrome-for-testing")
+        else {
+            return (None, None);
+        };
+        let Some(pin) = forge_browser::pins::current_pin() else {
+            return (None, record.version.clone());
+        };
+        let binary = record.path.join(pin.binary_rel);
+        if binary.is_file() {
+            (Some(binary), record.version.clone())
+        } else {
+            (None, record.version.clone())
+        }
+    }
+
+    /// Get or lazily construct the service for one project. Construction itself is local-only.
+    pub async fn service(&self, project: ProjectId) -> Result<BrowserService, BrowserError> {
+        if let Some(service) = self.inner.services.lock().await.get(&project).cloned() {
+            return Ok(service);
+        }
+        let root = self.project_root(project).await?;
+        let mut services = self.inner.services.lock().await;
+        if let Some(service) = services.get(&project) {
+            return Ok(service.clone());
+        }
+        let (chrome_binary, installed_version) = self.installed_chrome();
+        let tab_base = (project.0.max(0) as u64).saturating_mul(1_u64 << 32);
+        let mut config = BrowserServiceConfig::new(project, root.clone(), chrome_binary)
+            .with_data_dir(self.inner.data.root().to_path_buf())
+            .with_tab_base(tab_base);
+        if let Some(version) = installed_version {
+            config = config.with_installed_version(version);
+        }
+        let service = self.inner.factory.build(config);
+        services.insert(project, service.clone());
+        Ok(service)
+    }
+
+    fn remember_tabs(&self, project: ProjectId, view: &BrowserView) {
+        let mut tabs = lock(&self.inner.tabs);
+        for row in &view.tabs {
+            tabs.insert(row.id, project);
+        }
+    }
+
+    fn project_for_tab(&self, tab: TabId) -> Result<ProjectId, BrowserError> {
+        lock(&self.inner.tabs)
+            .get(&tab)
+            .copied()
+            .ok_or_else(|| BrowserError::Refused("browser tab not found".into()))
+    }
+
+    /// Daemon-wide install status used by the CLI.
+    pub fn status(&self) -> (Option<String>, Option<PathBuf>) {
+        let (binary, version) = self.installed_chrome();
+        (version, binary)
+    }
+
+    /// Current view, also refreshing the daemon's tab-to-project index.
+    pub async fn view(&self, project: ProjectId) -> Result<BrowserView, BrowserError> {
+        let service = self.service(project).await?;
+        let view = service.view();
+        self.remember_tabs(project, &view);
+        Ok(view)
+    }
+
+    /// Browser administration. Install is explicit and global; feature and tab mutations are
+    /// routed to the owning project service.
+    pub async fn admin(&self, admin: BrowserAdmin) -> Result<BrowserAdminReply, BrowserError> {
+        match admin {
+            BrowserAdmin::InstallPlan { dest } => install_plan(dest),
+            BrowserAdmin::Install {
+                dest,
+                version,
+                c_confirmed,
+                session,
+            } => {
+                if version != forge_browser::pins::CFT_VERSION {
+                    return Err(BrowserError::Refused(format!(
+                        "install version {version} does not match pinned {}",
+                        forge_browser::pins::CFT_VERSION
+                    )));
+                }
+                let installed_by = match session {
+                    Some(session) => InstalledBy::Agent {
+                        session: session.0.to_string(),
+                    },
+                    None => InstalledBy::User,
+                };
+                let reply =
+                    install_chrome(&self.inner.data, dest, c_confirmed, installed_by).await?;
+                self.reset_after_install().await;
+                Ok(reply)
+            }
+            BrowserAdmin::SetEnabled { project, enabled } => {
+                let service = self.service(project).await?;
+                service
+                    .admin(BrowserAdmin::SetEnabled { project, enabled })
+                    .await
+            }
+            BrowserAdmin::CloseTab { tab } => {
+                self.close_tab(tab).await?;
+                Ok(BrowserAdminReply::Ok)
+            }
+        }
+    }
+
+    async fn reset_after_install(&self) {
+        let services = {
+            let mut guard = self.inner.services.lock().await;
+            guard
+                .drain()
+                .map(|(_, service)| service)
+                .collect::<Vec<_>>()
+        };
+        lock(&self.inner.tabs).clear();
+        for service in services {
+            let _ = service.shutdown().await;
+        }
+    }
+
+    /// Resolve an MCP capability to the caller the service expects. The session and access
+    /// never come from tool parameters.
+    pub fn caller(
+        &self,
+        caps: &McpCaps,
+        cap: &forge_core::hydra::McpCap,
+    ) -> Result<(Caller, SessionId, BrowserAccess), BrowserError> {
+        let scope = caps.scope(cap).ok_or_else(|| {
+            BrowserError::Refused("unknown or expired browser MCP capability".into())
+        })?;
+        let access = scope.browser_access();
+        if access == BrowserAccess::None {
+            return Err(BrowserError::Refused(
+                "browser access does not permit this call".into(),
+            ));
+        }
+        let session = caps.index_lead(cap).ok_or_else(|| {
+            BrowserError::Refused("unknown or expired browser MCP capability".into())
+        })?;
+        Ok((Caller::Agent { session, access }, session, access))
+    }
+
+    /// One capability-derived agent browser call.
+    pub async fn agent_call(
+        &self,
+        project: ProjectId,
+        caller: Caller,
+        call: BrowserCall,
+    ) -> Result<forge_core::browser::BrowserReply, BrowserError> {
+        let service = self.service(project).await?;
+        let before = service.view();
+        let result = service.call(caller, call).await;
+        let after = service.view();
+        self.remember_tabs(project, &after);
+        self.publish_diff(project, &before, &after).await;
+        result
+    }
+
+    /// Open a user tab in the project profile.
+    pub async fn open_user_tab(
+        &self,
+        project: ProjectId,
+        url: Option<HttpUrl>,
+    ) -> Result<TabId, BrowserError> {
+        let service = self.service(project).await?;
+        let before = service.view();
+        let result = service.open_user_tab(project, url).await;
+        let after = service.view();
+        self.remember_tabs(project, &after);
+        self.publish_diff(project, &before, &after).await;
+        result
+    }
+
+    /// Apply a user control command and publish the durable transition.
+    pub async fn control(
+        &self,
+        tab: TabId,
+        cmd: ControlCmd,
+    ) -> Result<forge_core::browser::Control, BrowserError> {
+        let project = self.project_for_tab(tab)?;
+        let service = self.service(project).await?;
+        let before = service.view();
+        let result = service.control(tab, cmd);
+        let after = service.view();
+        self.remember_tabs(project, &after);
+        self.publish_diff(project, &before, &after).await;
+        result
+    }
+
+    /// Forward user input while the user owns the tab.
+    pub async fn input(&self, tab: TabId, input: BrowserInput) -> Result<(), BrowserError> {
+        let project = self.project_for_tab(tab)?;
+        let service = self.service(project).await?;
+        service.input(tab, input).await
+    }
+
+    /// Queue trusted steer text for a session.
+    pub async fn steer(&self, session: SessionId, text: String) -> Result<(), BrowserError> {
+        let row = blocking(&self.inner.store, move |store| store.session_row(session))
+            .await
+            .map_err(|err| BrowserError::Backend(format!("store: {err}")))?;
+        let project = row.session.project;
+        let service = self.service(project).await?;
+        let before = service.view();
+        service.steer(session, text);
+        let after = service.view();
+        self.publish_diff(project, &before, &after).await;
+        Ok(())
+    }
+
+    /// Close one tab and publish its durable lifecycle event.
+    pub async fn close_tab(&self, tab: TabId) -> Result<(), BrowserError> {
+        let project = self.project_for_tab(tab)?;
+        let service = self.service(project).await?;
+        let before = service.view();
+        let result = service.close_tab(tab).await;
+        let after = service.view();
+        self.publish_diff(project, &before, &after).await;
+        if result.is_ok() {
+            lock(&self.inner.tabs).remove(&tab);
+        }
+        result
+    }
+
+    /// Subscribe to one tab's ephemeral pushes.
+    pub async fn subscribe(
+        &self,
+        tab: TabId,
+        hint: ViewportHint,
+    ) -> Result<forge_browser::BrowserSub, BrowserError> {
+        let project = self.project_for_tab(tab)?;
+        let service = self.service(project).await?;
+        service.subscribe(tab, hint).await
+    }
+
+    /// Stop every project browser. Agent turns are independent and are not interrupted.
+    pub async fn shutdown(&self) {
+        let services = {
+            let mut guard = self.inner.services.lock().await;
+            guard
+                .drain()
+                .map(|(_, service)| service)
+                .collect::<Vec<_>>()
+        };
+        for service in services {
+            if let Err(err) = service.shutdown().await {
+                tracing::warn!(%err, "browser service shutdown failed");
+            }
+        }
+    }
+
+    async fn publish_diff(&self, project: ProjectId, before: &BrowserView, after: &BrowserView) {
+        let _ordered = self.inner.event_order.lock().await;
+        let before_rows = before
+            .tabs
+            .iter()
+            .map(|row| (row.id, row))
+            .collect::<HashMap<_, _>>();
+        let after_rows = after
+            .tabs
+            .iter()
+            .map(|row| (row.id, row))
+            .collect::<HashMap<_, _>>();
+        for row in &after.tabs {
+            let lifecycle = match before_rows.get(&row.id) {
+                None => Some(TabLifecycle::Opened),
+                Some(old) if *old != row => Some(TabLifecycle::Changed),
+                _ => None,
+            };
+            if let Some(lifecycle) = lifecycle {
+                self.publish(
+                    project,
+                    "browser.tab",
+                    BrowserEvent::Tab {
+                        tab: row.id,
+                        lifecycle,
+                        row: row.clone(),
+                    },
+                )
+                .await;
+            }
+            if before_rows
+                .get(&row.id)
+                .is_some_and(|old| old.control != row.control)
+            {
+                self.publish(
+                    project,
+                    "browser.control",
+                    BrowserEvent::Control {
+                        tab: row.id,
+                        control: row.control,
+                    },
+                )
+                .await;
+            }
+        }
+        for row in &before.tabs {
+            if !after_rows.contains_key(&row.id) {
+                self.publish(
+                    project,
+                    "browser.tab",
+                    BrowserEvent::Tab {
+                        tab: row.id,
+                        lifecycle: TabLifecycle::Closed,
+                        row: row.clone(),
+                    },
+                )
+                .await;
+            }
+        }
+        let published = lock(&self.inner.published_steps)
+            .get(&project)
+            .copied()
+            .unwrap_or(0);
+        let mut high_water = published;
+        for step in after
+            .steps
+            .iter()
+            .filter(|step| step.seq > published)
+            .cloned()
+        {
+            self.publish(
+                project,
+                "browser.step",
+                BrowserEvent::Step { step: step.clone() },
+            )
+            .await;
+            high_water = high_water.max(step.seq);
+        }
+        if high_water != published {
+            lock(&self.inner.published_steps).insert(project, high_water);
+        }
+    }
+
+    async fn publish(&self, project: ProjectId, kind: &str, event: BrowserEvent) {
+        let payload = serde_json::to_value(event)
+            .unwrap_or_else(|_| serde_json::json!({"browser_event":"serialization_failed"}));
+        let new = NewEvent {
+            topic: Topic::project(project),
+            kind: kind.to_owned(),
+            payload,
+        };
+        if let Err(err) = self.inner.hub.publish(new).await {
+            tracing::warn!(%err, %kind, "browser event could not be published");
+        }
+    }
+}

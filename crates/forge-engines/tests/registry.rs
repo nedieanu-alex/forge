@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use forge_core::browser::BrowserAccess;
 use forge_core::engine::EngineKind;
 use forge_core::hydra::{McpCap, McpScope};
 use forge_engines::backend::{Effort, McpAttach, TimeoutPolicy, TurnMode, TurnRequest};
@@ -46,7 +47,7 @@ fn native() -> ResolvedProgram {
 }
 
 fn mcp_attach() -> McpAttach {
-    mcp_attach_with_scope(McpScope::HeadsAndIndex)
+    mcp_attach_with_scope(McpScope::heads_and_index())
 }
 
 fn mcp_attach_with_scope(scope: McpScope) -> McpAttach {
@@ -609,7 +610,7 @@ const HEAD_TOOLS: [&str; 7] = [
 
 fn scoped_tools(scope: McpScope) -> Vec<&'static str> {
     let mut tools = Vec::new();
-    if scope == McpScope::HeadsAndIndex {
+    if scope == McpScope::heads_and_index() {
         tools.extend(HEAD_TOOLS);
     }
     tools.push("codegraph_explore");
@@ -619,9 +620,9 @@ fn scoped_tools(scope: McpScope) -> Vec<&'static str> {
 #[test]
 fn claude_mcp_launch_allows_only_scoped_forge_tools() {
     for (mode, scope) in [
-        (TurnMode::Build, McpScope::HeadsAndIndex),
-        (TurnMode::Build, McpScope::IndexOnly),
-        (TurnMode::ReadOnly, McpScope::IndexOnly),
+        (TurnMode::Build, McpScope::heads_and_index()),
+        (TurnMode::Build, McpScope::index_only()),
+        (TurnMode::ReadOnly, McpScope::index_only()),
     ] {
         let argv = launch_with_mcp_scope(EngineKind::Claude, mode, scope);
         let allowed = argv
@@ -651,7 +652,7 @@ fn claude_mcp_launch_allows_only_scoped_forge_tools() {
 
 #[test]
 fn codex_mcp_launch_approves_only_scoped_forge_tools() {
-    for scope in [McpScope::HeadsAndIndex, McpScope::IndexOnly] {
+    for scope in [McpScope::heads_and_index(), McpScope::index_only()] {
         let argv = launch_with_mcp_scope(EngineKind::Codex, TurnMode::Build, scope);
         let tools = scoped_tools(scope);
         let enabled = format!(
@@ -694,7 +695,7 @@ fn codex_mcp_launch_approves_only_scoped_forge_tools() {
 
 #[test]
 fn opencode_mcp_config_allows_only_scoped_forge_tools() {
-    for scope in [McpScope::HeadsAndIndex, McpScope::IndexOnly] {
+    for scope in [McpScope::heads_and_index(), McpScope::index_only()] {
         let registry = CliRegistry::builtin();
         let mut req = request("say pong");
         req.mode = TurnMode::Build;
@@ -777,6 +778,57 @@ fn launch_attaches_mcp_per_engine() {
     let parsed: serde_json::Value =
         serde_json::from_str(&inline["OPENCODE_CONFIG_CONTENT=".len()..]).expect("env json");
     assert_eq!(parsed["mcp"]["servers"]["forge"]["type"], "local");
+}
+
+#[test]
+fn launch_argv_allowed_tools_built_from_scope() {
+    let registry = CliRegistry::builtin();
+    let scope = McpScope::heads_and_index().with_browser(BrowserAccess::Full);
+    let mut out = serde_json::Map::new();
+    for kind in [EngineKind::Claude, EngineKind::Codex, EngineKind::Opencode] {
+        let mut req = request("say pong");
+        req.mode = TurnMode::Build;
+        req.mcp = Some(mcp_attach_with_scope(scope));
+        let launch = registry
+            .build_launch(kind, &detected(kind, native()), &req)
+            .expect("browser scoped mcp launch");
+        out.insert(
+            format!("{kind:?}"),
+            serde_json::json!({
+                "argv": strings(&launch.args),
+                "env": launch.env.iter().map(|(k, v)| {
+                    format!("{}={}", k.to_string_lossy(), v.to_string_lossy())
+                }).collect::<Vec<_>>(),
+            }),
+        );
+    }
+    insta::assert_json_snapshot!(serde_json::Value::Object(out.clone()));
+    let claude = out["Claude"]["argv"]
+        .as_array()
+        .expect("claude argv")
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    for tool in [
+        "browser_navigate",
+        "browser_click",
+        "browser_type",
+        "browser_press_key",
+        "browser_screenshot",
+    ] {
+        assert!(
+            claude.contains(&format!("mcp__forge__{tool}")),
+            "Claude argv lacks {tool}: {claude}"
+        );
+    }
+    assert!(
+        !claude.contains("browser_sign_in"),
+        "NoSignIns means the sign-in tool is absent: {claude}"
+    );
 }
 
 #[test]

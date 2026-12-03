@@ -63,6 +63,12 @@ pub enum Command {
         #[command(subcommand)]
         command: IndexCommand,
     },
+    /// Inspect or install the agent browser.
+    Browser {
+        /// Browser operation.
+        #[command(subcommand)]
+        command: BrowserCommand,
+    },
     /// Serve the per-turn Hydra MCP endpoint on stdio. Engines start this hidden command.
     #[command(hide = true)]
     McpServe {
@@ -75,6 +81,25 @@ pub enum Command {
         /// Maximum seconds one subagent_wait call may wait.
         #[arg(long, value_name = "N", default_value_t = forge_mcp::DEFAULT_MAX_WAIT_S)]
         max_wait_s: u32,
+    },
+}
+
+/// Agent-browser subcommands.
+#[derive(Debug, Subcommand)]
+pub enum BrowserCommand {
+    /// Print daemon-wide browser install status as JSON.
+    Status,
+    /// Install the pinned Chrome for Testing into a user-chosen folder.
+    Install {
+        /// Chosen install parent folder. There is no default because the user chooses locations.
+        #[arg(long, value_name = "DIR", required = true)]
+        dest: PathBuf,
+        /// Confirm that a destination on the system drive was intentional.
+        #[arg(long)]
+        confirm_system_drive: bool,
+        /// Agent session the user approved this install for.
+        #[arg(long, value_name = "ID")]
+        session: Option<i64>,
     },
 }
 
@@ -302,6 +327,37 @@ mod tests {
         match default.command {
             Some(Command::McpServe { max_wait_s, .. }) => {
                 assert_eq!(max_wait_s, forge_mcp::DEFAULT_MAX_WAIT_S);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_browser_install_has_no_default_dest() {
+        let err = parse(["forge", "browser", "install"]).expect_err("dest is required");
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+        let cli = parse([
+            "forge",
+            "browser",
+            "install",
+            "--dest",
+            "chosen",
+            "--session",
+            "7",
+        ])
+        .expect("install parses");
+        match cli.command {
+            Some(Command::Browser {
+                command:
+                    BrowserCommand::Install {
+                        dest,
+                        confirm_system_drive,
+                        session,
+                    },
+            }) => {
+                assert_eq!(dest, PathBuf::from("chosen"));
+                assert!(!confirm_system_drive);
+                assert_eq!(session, Some(7));
             }
             other => panic!("unexpected {other:?}"),
         }

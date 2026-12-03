@@ -8,6 +8,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod agent_link;
+mod browser_cli;
 mod cli;
 mod daemon_link;
 mod data_folder;
@@ -459,6 +460,11 @@ fn run_command(cli: &Cli, command: &Command, level: LevelFilter) -> anyhow::Resu
             forge_paths::os::attach_parent_console_for_cli();
             let _log = logging::init(None, level, "forge")?;
             index_cli::run_index(&headless_data(cli)?, command)
+        }
+        Command::Browser { command } => {
+            forge_paths::os::attach_parent_console_for_cli();
+            let _log = logging::init(None, level, "forge")?;
+            browser_cli::run_browser(&headless_data(cli)?, command)
         }
         Command::McpServe {
             cap,

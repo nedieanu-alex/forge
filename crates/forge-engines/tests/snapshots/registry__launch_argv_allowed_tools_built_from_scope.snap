@@ -1,0 +1,92 @@
+---
+source: crates/forge-engines/tests/registry.rs
+expression: "serde_json::Value::Object(out.clone())"
+---
+{
+  "Claude": {
+    "argv": [
+      "-p",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--permission-mode",
+      "acceptEdits",
+      "--mcp-config={\"mcpServers\":{\"forge\":{\"args\":[\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--tool-groups\",\"heads,index,browser_full\",\"--max-wait-s\",\"55\"],\"command\":\"C:/Forge/forge.exe\"}}}",
+      "--allowedTools=mcp__forge__subagent_create,mcp__forge__subagent_wait,mcp__forge__subagent_send,mcp__forge__subagent_list,mcp__forge__subagent_interrupt,mcp__forge__subagent_close,mcp__forge__subagent_merge,mcp__forge__codegraph_explore,mcp__forge__browser_navigate,mcp__forge__browser_back,mcp__forge__browser_snapshot,mcp__forge__browser_click,mcp__forge__browser_type,mcp__forge__browser_press_key,mcp__forge__browser_wait_for,mcp__forge__browser_assert,mcp__forge__browser_screenshot,mcp__forge__browser_console,mcp__forge__browser_network,mcp__forge__browser_set_device",
+      "say pong"
+    ],
+    "env": []
+  },
+  "Codex": {
+    "argv": [
+      "exec",
+      "--json",
+      "--skip-git-repo-check",
+      "-c",
+      "sandbox_mode=\"workspace-write\"",
+      "-c",
+      "mcp_servers.forge.command=\"C:/Forge/forge.exe\"",
+      "-c",
+      "mcp_servers.forge.args=[\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--tool-groups\",\"heads,index,browser_full\",\"--max-wait-s\",\"55\"]",
+      "-c",
+      "mcp_servers.forge.tool_timeout_sec=600",
+      "-c",
+      "mcp_servers.forge.enabled_tools=[\"subagent_create\",\"subagent_wait\",\"subagent_send\",\"subagent_list\",\"subagent_interrupt\",\"subagent_close\",\"subagent_merge\",\"codegraph_explore\",\"browser_navigate\",\"browser_back\",\"browser_snapshot\",\"browser_click\",\"browser_type\",\"browser_press_key\",\"browser_wait_for\",\"browser_assert\",\"browser_screenshot\",\"browser_console\",\"browser_network\",\"browser_set_device\"]",
+      "-c",
+      "mcp_servers.forge.tools.subagent_create.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.subagent_wait.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.subagent_send.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.subagent_list.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.subagent_interrupt.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.subagent_close.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.subagent_merge.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.codegraph_explore.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.browser_navigate.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.browser_back.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.browser_snapshot.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.browser_click.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.browser_type.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.browser_press_key.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.browser_wait_for.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.browser_assert.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.browser_screenshot.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.browser_console.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.browser_network.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.browser_set_device.approval_mode=\"approve\""
+    ],
+    "env": []
+  },
+  "Opencode": {
+    "argv": [
+      "run",
+      "--standalone",
+      "--format",
+      "json",
+      "--agent",
+      "build",
+      "say pong"
+    ],
+    "env": [
+      "OPENCODE_CONFIG_CONTENT={\"mcp\":{\"servers\":{\"forge\":{\"command\":[\"C:/Forge/forge.exe\",\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--tool-groups\",\"heads,index,browser_full\",\"--max-wait-s\",\"55\"],\"type\":\"local\"}}},\"permissions\":[{\"action\":\"forge_subagent_create\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_wait\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_send\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_list\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_interrupt\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_close\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_merge\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_codegraph_explore\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_navigate\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_back\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_snapshot\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_click\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_type\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_press_key\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_wait_for\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_assert\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_screenshot\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_console\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_network\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_set_device\",\"effect\":\"allow\",\"resource\":\"*\"}]}"
+    ]
+  }
+}

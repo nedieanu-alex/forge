@@ -1,8 +1,10 @@
 //! MCP server (`forge mcp-serve`, stdio) and MCP client registry for user servers.
 
+mod browser_tools;
 mod rpc;
 mod tools;
 
+pub use browser_tools::{browser_call_from_tool, browser_reply_value, browser_tool_schema};
 pub use rpc::{
     LATEST_PROTOCOL_VERSION, MAX_FRAME_BYTES, SUPPORTED_PROTOCOL_VERSIONS, ServeError,
     ServerConfig, serve,

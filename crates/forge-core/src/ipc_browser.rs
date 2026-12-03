@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::browser::{
-    BrowserCall, BrowserError, BrowserInput, BrowserReply, BrowserView, Control, ControlCmd,
-    HttpUrl, TabId,
+    BrowserCall, BrowserError, BrowserInput, BrowserReply, BrowserStep, BrowserTabView,
+    BrowserView, Control, ControlCmd, HttpUrl, TabId,
 };
-use crate::{ProjectId, SessionId, UnixMs};
+use crate::{ProjectId, SessionId};
 
 /// Browser administration operations. Installation never has a default destination: the user
 /// or an agent acting after asking the user must supply one.
@@ -29,6 +29,8 @@ pub enum BrowserAdmin {
         version: String,
         /// Whether the user explicitly confirmed a system-drive destination.
         c_confirmed: bool,
+        /// Agent session the user approved the install for, when the CLI is used by one.
+        session: Option<SessionId>,
     },
     /// Turn browser tools on or off for a project.
     SetEnabled {
@@ -86,6 +88,8 @@ pub struct ViewportHint {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "browser_op", rename_all = "snake_case")]
 pub enum BrowserRequest {
+    /// Daemon-wide install status. This is the `forge browser status` operation.
+    Status,
     /// Read the derived browser view for one project.
     View {
         /// Project.
@@ -93,10 +97,9 @@ pub enum BrowserRequest {
     },
     /// Administration operation.
     Admin(BrowserAdmin),
-    /// One agent browser call.
+    /// One agent browser call. The daemon derives both session and project from the
+    /// turn capability; neither appears in this request.
     AgentCall {
-        /// Project the session belongs to, checked against the capability by the daemon.
-        project: ProjectId,
         /// Browser call.
         call: Box<BrowserCall>,
     },
@@ -146,6 +149,13 @@ pub enum BrowserRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "browser_r", rename_all = "snake_case")]
 pub enum BrowserServiceReply {
+    /// Daemon-wide install status.
+    Status {
+        /// Installed version when known.
+        installed_version: Option<String>,
+        /// Browser executable when installed.
+        binary: Option<PathBuf>,
+    },
     /// Derived view.
     View {
         /// Browser view.
@@ -191,14 +201,14 @@ pub struct BrowserResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "browser_event", rename_all = "snake_case")]
 pub enum BrowserEvent {
-    /// Tab opened or changed.
+    /// Tab opened, changed or closed.
     Tab {
         /// Tab.
         tab: TabId,
-        /// Current URL.
-        url: String,
-        /// Page title.
-        title: String,
+        /// Lifecycle transition.
+        lifecycle: TabLifecycle,
+        /// Last known row. It is still present for `Closed` so late clients can label it.
+        row: BrowserTabView,
     },
     /// Control changed.
     Control {
@@ -209,13 +219,21 @@ pub enum BrowserEvent {
     },
     /// Step recorded.
     Step {
-        /// Step sequence.
-        seq: u64,
-        /// Unix milliseconds.
-        at_ms: UnixMs,
-        /// Human-readable action.
-        what: String,
+        /// Complete step row; steps are small and are the replay source for a reopened window.
+        step: BrowserStep,
     },
+}
+
+/// Durable tab lifecycle transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabLifecycle {
+    /// Tab was created.
+    Opened,
+    /// URL, title, device or another visible row field changed.
+    Changed,
+    /// Tab was closed.
+    Closed,
 }
 
 #[cfg(test)]
@@ -235,11 +253,9 @@ mod tests {
                 dest: PathBuf::from("tools"),
             }),
             BrowserRequest::AgentCall {
-                project: ProjectId(3),
                 call: Box::new(BrowserCall::Navigate { url: url.clone() }),
             },
             BrowserRequest::AgentCall {
-                project: ProjectId(3),
                 call: Box::new(BrowserCall::Click { target }),
             },
             BrowserRequest::Control {
