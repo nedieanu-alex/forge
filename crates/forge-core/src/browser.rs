@@ -385,7 +385,7 @@ impl Key {
 
 /// What a wait call waits for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "wait", rename_all = "snake_case")]
+#[serde(tag = "wait", content = "value", rename_all = "snake_case")]
 pub enum WaitTarget {
     /// URL contains text.
     UrlContains(String),
@@ -420,7 +420,7 @@ pub enum ElementState {
 
 /// Assertion evaluated by the browser service.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "assert", rename_all = "snake_case")]
+#[serde(tag = "assert", content = "value", rename_all = "snake_case")]
 pub enum Assertion {
     /// URL contains text.
     UrlContains(String),
