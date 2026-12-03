@@ -10,6 +10,9 @@ use forge_core::agent::{
 };
 use forge_core::hydra::{HeadCall, HeadReply};
 use forge_core::ipc::EngineInfo;
+use forge_core::ipc_repo::{
+    BranchList, ChangeOutcome, FileDiff, RepoError, RepoOutcome, RepoReply, RepoRequest, RepoStatus,
+};
 use forge_core::ipc_term::{TermId, TermInfo, TermSize, TermSpec};
 use forge_core::{Event, Project, ProjectId, Session, SessionId, now_ms};
 
@@ -56,6 +59,8 @@ pub enum PortOperation {
     TermSnapshot,
     /// One user-scoped Hydra head operation.
     Heads,
+    /// One source-control repository request.
+    Repo,
 }
 
 /// A successful command outcome.
@@ -143,6 +148,12 @@ pub enum PortOutcome {
         lead: SessionId,
         reply: HeadReply,
     },
+    /// A source-control repository reply. `request` is echoed so one operation variant can
+    /// correlate status, diff, mutation, branch and blob replies without fragile ordering.
+    Repo {
+        request: RepoRequest,
+        reply: RepoReply,
+    },
 }
 
 /// Connection state of the port's daemon client.
@@ -217,6 +228,9 @@ pub trait AgentPort: Send + 'static {
     /// Create, wait and merge stay lead-only and are rejected by the daemon.
     fn head_call(&mut self, lead: SessionId, call: HeadCall) -> PortCommandId;
 
+    /// Run one source-control repository request. The reply is `Repo`.
+    fn repo(&mut self, request: RepoRequest) -> PortCommandId;
+
     /// Drain at most one small frame's worth of results and streamed events.
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent>;
 }
@@ -254,6 +268,8 @@ pub struct FakePort {
     head_calls: Vec<(SessionId, HeadCall)>,
     head_views: std::collections::HashMap<SessionId, forge_core::hydra::HeadsView>,
     head_diffs: std::collections::HashMap<forge_core::hydra::HeadId, forge_core::hydra::HeadDiff>,
+    repo_requests: Vec<RepoRequest>,
+    repo_replies: VecDeque<Result<RepoOutcome, RepoError>>,
 }
 
 impl Default for FakePort {
@@ -283,6 +299,8 @@ impl FakePort {
             head_calls: Vec::new(),
             head_views: std::collections::HashMap::new(),
             head_diffs: std::collections::HashMap::new(),
+            repo_requests: Vec::new(),
+            repo_replies: VecDeque::new(),
         }
     }
 
@@ -353,6 +371,17 @@ impl FakePort {
         &self.head_calls
     }
 
+    /// Repo requests in the order the UI sent them.
+    pub fn repo_requests(&self) -> &[RepoRequest] {
+        &self.repo_requests
+    }
+
+    /// Queue the next repo domain reply. Without one the fake answers an empty successful
+    /// value of the matching shape, so screenshot and shell wiring tests stay simple.
+    pub fn push_repo_reply(&mut self, result: Result<RepoOutcome, RepoError>) {
+        self.repo_replies.push_back(result);
+    }
+
     fn issue(&mut self, operation: PortOperation, outcome: PortOutcome) -> PortCommandId {
         self.issue_result(operation, Ok(outcome))
     }
@@ -370,6 +399,44 @@ impl FakePort {
             result,
         });
         id
+    }
+}
+
+fn default_repo_outcome(request: &RepoRequest) -> RepoOutcome {
+    match request {
+        RepoRequest::Blob {
+            reference, path, ..
+        } => RepoOutcome::Blob {
+            reference: *reference,
+            path: path.clone(),
+            data: Vec::new(),
+        },
+        RepoRequest::Status { .. } => RepoOutcome::Status(RepoStatus {
+            branch: Some("main".to_owned()),
+            head: Some("0000000000000000000000000000000000000000".to_owned()),
+            ahead: 0,
+            behind: 0,
+            entries: Vec::new(),
+        }),
+        RepoRequest::Diff { path, side, .. } => RepoOutcome::Diff(FileDiff {
+            path: path.clone(),
+            side: *side,
+            hunks: Vec::new(),
+            binary: false,
+        }),
+        RepoRequest::Stage { .. } => RepoOutcome::Changed(ChangeOutcome {
+            changed: true,
+            safety_ref: None,
+        }),
+        RepoRequest::Commit { .. } => RepoOutcome::Committed {
+            oid: "0000000000000000000000000000000000000000".to_owned(),
+        },
+        RepoRequest::Branches { .. } => RepoOutcome::Branches(BranchList {
+            current: Some("main".to_owned()),
+            branches: vec!["main".to_owned()],
+        }),
+        RepoRequest::CreateBranch { .. } => RepoOutcome::BranchCreated,
+        RepoRequest::SwitchBranch { .. } => RepoOutcome::BranchSwitched,
     }
 }
 
@@ -665,6 +732,21 @@ impl AgentPort for FakePort {
         self.issue_result(
             PortOperation::Heads,
             reply.map(|reply| PortOutcome::Heads { lead, reply }),
+        )
+    }
+
+    fn repo(&mut self, request: RepoRequest) -> PortCommandId {
+        let result = self
+            .repo_replies
+            .pop_front()
+            .unwrap_or_else(|| Ok(default_repo_outcome(&request)));
+        self.repo_requests.push(request.clone());
+        self.issue(
+            PortOperation::Repo,
+            PortOutcome::Repo {
+                request,
+                reply: RepoReply { result },
+            },
         )
     }
 

@@ -136,6 +136,7 @@ fn highlight_worker(rx: Receiver<HighlightRequest>, tx: Sender<HighlightResult>)
 struct GutterRequest {
     key: (u64, u64),
     agent_base: Option<String>,
+    agent_result_base: Option<String>,
     user_base: Option<String>,
     rope: Rope,
 }
@@ -189,6 +190,7 @@ impl GutterJob {
         &mut self,
         version: u64,
         agent_base: &Option<String>,
+        agent_result_base: &Option<String>,
         user_base: &Option<String>,
         rope: &Rope,
     ) {
@@ -209,6 +211,7 @@ impl GutterJob {
             .send(GutterRequest {
                 key,
                 agent_base: agent_base.clone(),
+                agent_result_base: agent_result_base.clone(),
                 user_base: user_base.clone(),
                 rope: rope.clone(),
             })
@@ -252,6 +255,7 @@ fn gutter_worker(rx: Receiver<GutterRequest>, tx: Sender<GutterResult>) {
         let current = request.rope.to_string();
         let marks = compute_gutter_marks(
             request.agent_base.as_deref(),
+            request.agent_result_base.as_deref(),
             request.user_base.as_deref(),
             &current,
         );

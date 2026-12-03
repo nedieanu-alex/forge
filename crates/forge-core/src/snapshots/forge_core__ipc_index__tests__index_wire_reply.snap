@@ -1,0 +1,27 @@
+---
+source: crates/forge-core/src/ipc_index.rs
+expression: reply
+---
+{
+  "result": {
+    "Ok": {
+      "index_r": "view",
+      "view": {
+        "backend": "code_graph",
+        "version": "1.6.7",
+        "auto": true,
+        "projects": [
+          [
+            3,
+            {
+              "phase": "ready",
+              "files": 10,
+              "symbols": 20,
+              "synced_ms": 123
+            }
+          ]
+        ]
+      }
+    }
+  }
+}

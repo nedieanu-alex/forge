@@ -61,7 +61,10 @@ impl ActivityItem {
 
     /// Whether S1 wires the destination. Later milestones render disabled with a tooltip.
     pub fn enabled(self) -> bool {
-        matches!(self, ActivityItem::Sessions | ActivityItem::Explorer)
+        matches!(
+            self,
+            ActivityItem::Sessions | ActivityItem::Explorer | ActivityItem::SourceControl
+        )
     }
 }
 
@@ -70,6 +73,7 @@ impl ActivityItem {
 pub enum ActivityAction {
     ShowExplorer,
     ShowSessions,
+    ShowSourceControl,
 }
 
 fn point(rect: Rect, x: f32, y: f32) -> Pos2 {
@@ -347,6 +351,7 @@ pub fn show_activity_bar(
         if enabled && response.clicked() {
             action = Some(match item {
                 ActivityItem::Sessions => ActivityAction::ShowSessions,
+                ActivityItem::SourceControl => ActivityAction::ShowSourceControl,
                 _ => ActivityAction::ShowExplorer,
             });
         }

@@ -1399,6 +1399,24 @@ name = "forge-auto"
 version = "0.1.0"
 
 [[package]]
+name = "forge-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "forge-core",
+ "forge-engines",
+ "forge-index",
+ "forge-paths",
+ "insta",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml_edit",
+]
+
+[[package]]
 name = "forge-browser"
 version = "0.1.0"
 
@@ -1425,12 +1443,14 @@ dependencies = [
  "forge-engines",
  "forge-git",
  "forge-hydra",
+ "forge-index",
  "forge-paths",
  "forge-store",
  "getrandom 0.4.3",
  "portable-pty",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -1484,6 +1504,19 @@ dependencies = [
 [[package]]
 name = "forge-index"
 version = "0.1.0"
+dependencies = [
+ "flate2",
+ "forge-core",
+ "forge-paths",
+ "futures-util",
+ "insta",
+ "reqwest",
+ "ring",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "forge-mcp"
@@ -1543,7 +1576,6 @@ dependencies = [
  "egui_extras",
  "forge-core",
  "forge-engines",
- "forge-paths",
  "forge-term",
  "ignore",
  "insta",

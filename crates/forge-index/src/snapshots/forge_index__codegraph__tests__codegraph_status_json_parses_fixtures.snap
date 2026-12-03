@@ -1,0 +1,10 @@
+---
+source: crates/forge-index/src/codegraph.rs
+expression: "states.iter().map(|state| format!(\"{state:?}\")).collect::<Vec<_>>()"
+---
+[
+  "Present { files: 12, symbols: 34 }",
+  "Absent",
+  "Invalid { reason: \"half-built\" }",
+  "Present { files: 8, symbols: 9 }"
+]

@@ -20,6 +20,7 @@ pub struct Editor {
     highlight: HighlightJob,
     gutter: GutterJob,
     agent_base: Option<String>,
+    agent_result_base: Option<String>,
     user_base: Option<String>,
     /// Find UI state.
     pub find: FindState,
@@ -47,6 +48,7 @@ impl Editor {
             drag_anchor: None,
             x_scroll_chars: 0,
             agent_base: None,
+            agent_result_base: None,
             user_base: Some(initial),
             find: FindState::default(),
         }
@@ -225,15 +227,29 @@ impl Editor {
         Ok(())
     }
 
-    /// Set the checkpoint text produced by the latest agent turn.
+    /// Set the checkpoint text immediately before the latest agent turn.
     pub fn set_agent_base(&mut self, text: impl Into<String>) {
         self.agent_base = Some(text.into());
         self.gutter.bump_base();
     }
 
-    /// Clear the agent checkpoint.
+    /// Set the checkpoint text immediately after the latest agent turn. While the turn
+    /// is running there is no result checkpoint; the current buffer is the in-progress result.
+    pub fn set_agent_result_base(&mut self, text: impl Into<String>) {
+        self.agent_result_base = Some(text.into());
+        self.gutter.bump_base();
+    }
+
+    /// Clear the post-turn checkpoint without clearing the pre-turn base.
+    pub fn clear_agent_result_base(&mut self) {
+        self.agent_result_base = None;
+        self.gutter.bump_base();
+    }
+
+    /// Clear both agent checkpoints.
     pub fn clear_agent_base(&mut self) {
         self.agent_base = None;
+        self.agent_result_base = None;
         self.gutter.bump_base();
     }
 
@@ -271,8 +287,13 @@ impl Editor {
         let len_bytes = self.document.len_bytes();
         let rope = self.document.rope();
         self.highlight.sync(version, len_bytes, &rope);
-        self.gutter
-            .sync(version, &self.agent_base, &self.user_base, &rope);
+        self.gutter.sync(
+            version,
+            &self.agent_base,
+            &self.agent_result_base,
+            &self.user_base,
+            &rope,
+        );
         self.highlight.poll();
         self.gutter.poll();
     }

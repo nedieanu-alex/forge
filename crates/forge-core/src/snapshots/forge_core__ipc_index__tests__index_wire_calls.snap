@@ -1,0 +1,32 @@
+---
+source: crates/forge-core/src/ipc_index.rs
+expression: calls
+---
+[
+  {
+    "index_op": "status"
+  },
+  {
+    "index_op": "install_plan",
+    "dest": "tools"
+  },
+  {
+    "index_op": "install",
+    "dest": "tools",
+    "version": "1.6.7",
+    "c_confirmed": false
+  },
+  {
+    "index_op": "refresh",
+    "project": 3,
+    "full": true
+  },
+  {
+    "index_op": "set_auto",
+    "auto": true
+  },
+  {
+    "index_op": "explore",
+    "query": "where is the index built"
+  }
+]

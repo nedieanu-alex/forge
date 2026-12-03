@@ -16,6 +16,7 @@ forge-store.workspace = true
 forge-engines = { path = "../forge-engines" }
 forge-git = { path = "../forge-git" }
 forge-hydra = { path = "../forge-hydra" }
+forge-index = { path = "../forge-index" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,3 +24,7 @@ getrandom.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 portable-pty.workspace = true
+
+[dev-dependencies]
+forge-index = { path = "../forge-index", features = ["test-support"] }
+tempfile = "=3.27.0"

@@ -1,0 +1,108 @@
+//! Per-file unified diff display with hunk-level actions.
+
+use egui::{RichText, Ui, vec2};
+use forge_core::ipc_repo::{DiffSide, FileDiff, HunkRef};
+
+use crate::theme::{Theme, font_medium};
+
+/// A hunk mutation requested by one diff button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffAction {
+    /// Stage this unstaged hunk.
+    Stage(HunkRef),
+    /// Unstage this staged hunk.
+    Unstage(HunkRef),
+    /// Discard this unstaged hunk after confirmation.
+    Discard(HunkRef),
+}
+
+fn hunk_ref(diff: &FileDiff, hash: &str) -> HunkRef {
+    HunkRef {
+        path: diff.path.clone(),
+        side: diff.side,
+        hash: hash.to_owned(),
+    }
+}
+
+/// Render one file diff. The caller owns the mutation confirmation flow and IPC.
+pub fn show_diff(ui: &mut Ui, theme: &Theme, diff: &FileDiff) -> Vec<DiffAction> {
+    let mut actions = Vec::new();
+    if diff.binary {
+        ui.label(
+            RichText::new("Binary file — no textual diff")
+                .color(theme.colors.text_muted)
+                .size(theme.text.small),
+        );
+        return actions;
+    }
+    if diff.hunks.is_empty() {
+        let empty = if diff.side == DiffSide::Unstaged {
+            "No unstaged textual changes"
+        } else {
+            "No staged textual changes"
+        };
+        ui.label(
+            RichText::new(empty)
+                .color(theme.colors.text_muted)
+                .size(theme.text.small),
+        );
+        return actions;
+    }
+    for hunk in &diff.hunks {
+        ui.add_space(theme.space.s6);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(&hunk.header)
+                    .family(egui::FontFamily::Monospace)
+                    .color(theme.colors.text_muted)
+                    .size(theme.text.meta),
+            );
+            if diff.side == DiffSide::Unstaged {
+                if ui.small_button("Stage hunk").clicked() {
+                    actions.push(DiffAction::Stage(hunk_ref(diff, &hunk.hash)));
+                }
+                if ui.small_button("Discard").clicked() {
+                    actions.push(DiffAction::Discard(hunk_ref(diff, &hunk.hash)));
+                }
+            } else if ui.small_button("Unstage hunk").clicked() {
+                actions.push(DiffAction::Unstage(hunk_ref(diff, &hunk.hash)));
+            }
+        });
+        egui::Frame::new()
+            .fill(theme.colors.bg)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border))
+            .corner_radius(theme.radii.r6)
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                for line in &hunk.lines {
+                    let color = match line.as_bytes().first() {
+                        Some(b'+') => theme.colors.ok,
+                        Some(b'-') => theme.colors.error,
+                        Some(b'@') => theme.colors.review,
+                        _ => theme.colors.text_2,
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(line.trim_end())
+                                .family(egui::FontFamily::Monospace)
+                                .color(color)
+                                .size(theme.text.meta),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                    );
+                }
+            });
+    }
+    ui.add_space(theme.space.s4);
+    ui.label(
+        RichText::new(if diff.side == DiffSide::Unstaged {
+            "Unstaged diff"
+        } else {
+            "Staged diff"
+        })
+        .font(font_medium(theme.text.micro))
+        .color(theme.colors.text_muted),
+    );
+    actions
+}

@@ -193,6 +193,12 @@ impl Shell {
         }
     }
 
+    /// Switch the IDE sidebar to source control. The headless screenshot harness uses this;
+    /// the real app reaches it through the activity bar.
+    pub fn show_source_control(&mut self) {
+        self.ide.show_source_control();
+    }
+
     fn layout_state(&self) -> ProjectLayoutState {
         let (explorer_width, right_width, bottom_height) = self.ide.sizes();
         ProjectLayoutState {
@@ -496,7 +502,7 @@ impl Shell {
             }
             self.state.apply(&event);
             if let Some(port) = &mut self.port {
-                self.ide.apply_terminal_event(&event, port.as_mut());
+                self.ide.apply_port_event(&event, port.as_mut());
             }
         }
     }

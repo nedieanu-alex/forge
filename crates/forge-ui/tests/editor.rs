@@ -162,14 +162,31 @@ fn binary_file_is_refused() {
 #[test]
 fn gutter_marks_agent_vs_user_vs_deleted() {
     let user_base = "same\nold\nkeep\ndelete\nend\n";
-    let agent_base = "same\nagent\nkeep\ndelete\nend\n";
+    let agent_before = "same\nold\nkeep\ndelete\nend\n";
+    let agent_after = "same\nagent\nkeep\nend\n";
     let current = "same\nagent\nuser\nend\n";
-    let marks = compute_gutter_marks(Some(agent_base), Some(user_base), current);
+    let marks = compute_gutter_marks(
+        Some(agent_before),
+        Some(agent_after),
+        Some(user_base),
+        current,
+    );
     assert_eq!(marks.at(1), Some(GutterMark::Agent), "{marks:?}");
     assert_eq!(marks.at(2), Some(GutterMark::User), "{marks:?}");
     assert_eq!(marks.at(3), Some(GutterMark::Deleted), "{marks:?}");
-}
 
+    let head = "a\nb\nc\nend\n";
+    let before = "a\nuser-before\nc\nend\n";
+    let after = "a\nuser-before\nagent\nend\n";
+    let marks = compute_gutter_marks(Some(before), Some(after), Some(head), after);
+    assert_eq!(marks.at(1), Some(GutterMark::User), "{marks:?}");
+    assert_eq!(marks.at(2), Some(GutterMark::Agent), "{marks:?}");
+
+    let running_current = "a\nagent-live\nend\n";
+    let before_running = "a\nold\nend\n";
+    let marks = compute_gutter_marks(Some(before_running), None, Some(head), running_current);
+    assert_eq!(marks.at(1), Some(GutterMark::Agent), "{marks:?}");
+}
 #[test]
 fn highlight_is_budgeted_per_frame() {
     let mut editor = Editor::from_text("large.rs", &generated_rust(500));

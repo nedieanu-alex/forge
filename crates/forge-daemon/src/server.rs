@@ -24,6 +24,9 @@ use tokio::task::AbortHandle;
 use crate::frame::{FrameRead, read_frame, write_frame};
 use crate::hub::{EventHub, blocking};
 use crate::hydra_wire::{DaemonHeadTurns, HeadCaps, HubHeadEvents};
+use crate::index_wire::{
+    DaemonIndexBusy, HubIndexEvents, handle_index, initial_backend, read_auto_config,
+};
 use crate::lock::InstanceLock;
 use crate::repo::RepoService;
 use crate::terminals::{TerminalError, Terminals};
@@ -46,7 +49,9 @@ struct Shared {
     caps: Arc<HeadCaps>,
     repo: RepoService,
     terminals: Terminals,
+    index: forge_index::IndexService,
     store: Arc<dyn Store>,
+    data: forge_paths::DataDir,
     token: Token,
     started_at_ms: i64,
     data_dir: PathBuf,
@@ -158,6 +163,26 @@ pub async fn serve_locked(
     );
     let repo = RepoService::new(repo_git, turns.clone());
     let terminals = Terminals::new(config.busy.clone(), Arc::clone(&hub));
+    let index_auto = read_auto_config(&store).await;
+    let index = forge_index::IndexService::new(
+        initial_backend(&config.data),
+        Arc::new(HubIndexEvents::new(Arc::clone(&hub))),
+        Some(Arc::new(DaemonIndexBusy::new(config.busy.clone()))),
+        forge_index::ServiceConfig {
+            auto: index_auto,
+            ..forge_index::ServiceConfig::default()
+        },
+    );
+    let index_turn_service = turns.clone();
+    let index_for_turns = index.clone();
+    tokio::spawn(async move {
+        let mut endings = index_turn_service.turn_endings();
+        while endings.changed().await.is_ok() {
+            if let Err(err) = index_for_turns.note_turn_end().await {
+                tracing::warn!(%err, "index sync after turn end failed");
+            }
+        }
+    });
     let shared = Arc::new(Shared {
         hub,
         turns,
@@ -165,6 +190,8 @@ pub async fn serve_locked(
         caps,
         repo,
         terminals,
+        index,
+        data: config.data.clone(),
         store,
         token,
         started_at_ms: now_ms(),
@@ -205,6 +232,7 @@ pub async fn serve_locked(
     }
     tracing::info!("daemon stopping");
     shared.turns.shutdown().await;
+    shared.index.shutdown().await;
     shared.terminals.close_all();
     shared.shutdown.send_replace(true);
     accept_task.abort();
@@ -537,12 +565,20 @@ async fn handle_request(
                 None => Err(ipc_error(IpcErrorCode::BadRequest, "unknown subscription")),
             }
         }
-        Request::OpenProject { root } => shared
-            .turns
-            .open_project(root)
-            .await
-            .map(|(project, branch)| (Reply::Project { project, branch }, None))
-            .map_err(|err| turn_error(&err)),
+        Request::OpenProject { root } => match shared.turns.open_project(root).await {
+            Ok((project, branch)) => {
+                match forge_core::index::RepoRoot::new(project.root.clone()) {
+                    Ok(index_root) => {
+                        if let Err(err) = shared.index.ensure(project.id, index_root).await {
+                            tracing::warn!(%err, "project index ensure failed");
+                        }
+                    }
+                    Err(err) => tracing::warn!(%err, "project root is not indexable"),
+                }
+                Ok((Reply::Project { project, branch }, None))
+            }
+            Err(err) => Err(turn_error(&err)),
+        },
         Request::ListSessions { project } => shared
             .turns
             .list_sessions(project)
@@ -594,6 +630,12 @@ async fn handle_request(
             let reply = shared.repo.handle(request).await;
             Ok((Reply::Repo(reply), None))
         }
+        Request::Index(call) => Ok((
+            Reply::Index {
+                reply: handle_index(&shared.index, &shared.store, &shared.data, call).await,
+            },
+            None,
+        )),
         Request::Shutdown => Ok((Reply::ShuttingDown, None)),
         Request::Term { request } => handle_term_request(shared, connection, request).await,
         Request::Heads { cap, lead, call } => {
