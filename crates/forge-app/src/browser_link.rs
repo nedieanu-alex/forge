@@ -112,7 +112,7 @@ impl LinkCommand {
             Self::View { project, .. } => Some(BrowserRequest::View { project: *project }),
             Self::Control { tab, cmd, .. } => Some(BrowserRequest::Control {
                 tab: *tab,
-                cmd: cmd.clone(),
+                cmd: *cmd,
             }),
             Self::Input { tab, input } => Some(BrowserRequest::Input {
                 tab: *tab,
@@ -217,19 +217,19 @@ impl EventQueue {
     fn push(&self, event: BrowserPortEvent) {
         {
             let mut events = self.events.lock().unwrap_or_else(|err| err.into_inner());
-            if let BrowserPortEvent::Frame { tab, seq, .. } = &event {
-                if let Some(pos) = events.iter().position(
+            if let BrowserPortEvent::Frame { tab, seq, .. } = &event
+                && let Some(pos) = events.iter().position(
                     |old| matches!(old, BrowserPortEvent::Frame { tab: old, .. } if *old == *tab),
-                ) {
-                    let stale = matches!(
-                        events.get(pos),
-                        Some(BrowserPortEvent::Frame { seq: old, .. }) if old >= seq
-                    );
-                    if stale {
-                        return;
-                    }
-                    events.remove(pos);
+                )
+            {
+                let stale = matches!(
+                    events.get(pos),
+                    Some(BrowserPortEvent::Frame { seq: old, .. }) if old >= seq
+                );
+                if stale {
+                    return;
                 }
+                events.remove(pos);
             }
             events.push_back(event);
             while events.len() > EVENT_CAP {
