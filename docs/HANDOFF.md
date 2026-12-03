@@ -7,14 +7,14 @@ Paste everything below the line into a new Claude Code session opened in `G:\For
 You are the **Lead** for Forge (see `CLAUDE.md`). Continue from where the last Lead stopped.
 
 ## Read first, in this order
-`CLAUDE.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/LOCAL-FIRST.md`, `docs/AGENT-TEAM.md`, `docs/DECISIONS.md` (D1–D111; D112 is unused, M7's D113–D125 are only proposed in its plan), then `docs/plans/M2-engines.md` for how the engine layer was built and `docs/plans/M4-hydra.md`, `M5-ide.md`, `M6-index.md`, `M7-browser.md` for the milestones after it. The approved UI lives in `design/canvases/` (see `design/README.md`).
+`CLAUDE.md`, `docs/PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `docs/LOCAL-FIRST.md`, `docs/AGENT-TEAM.md`, `docs/DECISIONS.md` (D1–D112; M7's D113–D125 are only proposed in its plan), then `docs/plans/M2-engines.md` for how the engine layer was built and `docs/plans/M4-hydra.md`, `M5-ide.md`, `M6-index.md`, `M7-browser.md` for the milestones after it. The approved UI lives in `design/canvases/` (see `design/README.md`).
 
 ## The goal
 Forge is a local-first Rust (egui/eframe) desktop app for Windows and macOS. It runs the AI coding CLIs already signed in on the PC (Claude Code, Codex, Cursor, opencode) as a team. It also has an IDE, an agent browser, live artifacts, an SEO app and automations. It has no cloud of its own and puts nothing on C:. The UI must look like the canvases, be fully functional, and be light and very fast.
 
 ## Where things stand (main at `9da7817` or later, 2026-12-03)
-- **Whole workspace at `9da7817`:** `cargo nextest run --workspace` 573 passed, 16 skipped; `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` clean, all run in an isolated target folder. IPC `PROTOCOL_VERSION` is 6 (D110). Decisions run to D111.
-- **M3–M6 are built and proven by tests on Windows, none is signed off by the user, none has run on macOS.** They stay ◐ in the ROADMAP until the user signs off the screenshots; for M4–M6 also until a real-engine run (Hydra) and a real CodeGraph install have been done. An independent review of M4–M6 was running when this was written: TODO(Lead): review results.
+- **Whole workspace at `e1e3710` (after the independent review fixes):** `cargo nextest run --workspace` 600 passed, 16 skipped (573 at `9da7817`, before them); `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` clean, all run in an isolated target folder. IPC `PROTOCOL_VERSION` is 6 (D110). Decisions run to D112 (Windows PTY shells are created inside the kill-on-close job).
+- **M3–M6 are built and proven by tests on Windows, none is signed off by the user, none has run on macOS.** They stay ◐ in the ROADMAP until the user signs off the screenshots; for M4–M6 also until a real-engine run (Hydra) and a real CodeGraph install have been done. One independent review of M4–M6 found 14 defects, all fixed with tests that failed before (list: `docs/evidence/M6/review.txt`).
 - **M0 Bootstrap: ☑ on Windows.**
   - 18-crate workspace; Rust 1.100.1 in `G:\Forge\.toolchain`.
   - The egui window with the Forge Dark theme, the 40 px title bar and the logo.

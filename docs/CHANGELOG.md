@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-03: M4–M6 independent review fixes
+- One independent review found 14 defects; all are fixed, each with a test that failed before (`docs/evidence/M6/review.txt`). Hydra: head create is now transactional and a git error at turn end marks the head failed instead of leaving it Running; head worktree names no longer collide across leads; closing a head keeps a ref to its branch tip; the escape audit also watches `.git/info`, `config.worktree` and the main ref.
+- IDE: Windows terminal shells are now created inside the kill-on-close job, so a grandchild spawned in the shell's first instant dies on close (D112); terminal IPC no longer blocks the async runtime; pasted text can no longer end a bracketed paste early; discard handles glob names and symlinked parents safely; hunk staging survives a user's diff config and CRLF/no-EOL files; files with mixed line endings open read-only and save keeps symlinks, hard links and permissions; Find no longer rescans every frame.
+- Index: the installer's source override only works in test builds; the `.gitignore` update is atomic and respects negations.
+- Whole workspace after the fixes: 600 passed, 16 skipped; clippy and fmt clean.
+
 ## 2026-12-03: M6 Code index + benchmark harness (built on Windows; CodeGraph never run here)
 - `forge-index`: an `Index` trait with `NoIndex`, `CodeGraph` and a test `FakeIndex`; a pinned CodeGraph v1.6.7 installer that runs only on request into a folder you choose (sha256 and size in source, zip-slip-safe, a C: folder asks first); an indexing service (one job at a time across projects, debounced auto-sync from a stat fingerprint and turn/merge/rewind events, telemetry forced off, only an allow-list of CodeGraph subcommands, `.codegraph/` added to `.gitignore`).
 - Agents get `codegraph_explore` through Forge's own MCP server on every turn (Plan and Ask too; it is read-only). With no index it answers with how to install one. Agents cannot install it over MCP. The turn capability is now `McpCap` with a scope, and Hydra tools are added only for a pair lead's Build turn.

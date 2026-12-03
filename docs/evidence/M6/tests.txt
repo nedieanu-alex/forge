@@ -1,11 +1,11 @@
 M6 evidence: tests (Windows, 2026-12-03; macOS not compiled; nothing downloaded)
 
-Run by the Lead at 9da7817, in an isolated target folder (D109):
-  cargo nextest run --workspace                                    573 passed, 16 skipped
+Run by the Lead at e1e3710 (after the review fixes; 573 passed, 16 skipped at 9da7817), in an isolated target folder (D109):
+  cargo nextest run --workspace                                    600 passed, 16 skipped
   cargo clippy --workspace --all-targets -- -D warnings            clean
   cargo fmt --check                                                clean
 (Workspace total covers M3 to M6 together. The lists below are the M6 tests by file, from the
- source at 9da7817; counts are tests defined, not a separate run.)
+ source at 9da7817, before the review-fix tests in docs/evidence/M6/review.txt; counts are tests defined, not a separate run.)
 
 Accept: index stays synced after edits
   index_stays_synced_after_edit   (crates/forge-index/src/service.rs, FakeIndex backend)
@@ -66,4 +66,4 @@ Limits (said plainly)
   - SLSA attestation of the CodeGraph release is not verified (D101).
   - No real-engine benchmark run; the token/time claim is untested.
   - macOS never compiled.
-  - Independent review of M4 to M6: TODO(Lead): review results
+  - Independent review of M4 to M6: 14 defects found, all fixed with tests that failed before (e1e3710); list in docs/evidence/M6/review.txt

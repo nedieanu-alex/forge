@@ -1,0 +1,55 @@
+Independent review of M4, M5 and M6 (2026-12-03, one pass, fresh reviewer)
+
+Outcome: 14 defects found. All 14 fixed, each with a test that failed before the fix.
+Whole workspace after the fixes (main at e1e3710): cargo nextest run --workspace 600 passed,
+16 skipped; cargo clippy --workspace --all-targets -- -D warnings and cargo fmt --check clean
+(Lead's figures; run in an isolated target folder, D109).
+
+Fix commits: 209df4a (Hydra lifecycle and git escape handling), 5983743 + 4cf635f (PTY job),
+11559b9 (terminal IPC), 5be76c2 (paste), f9b683b (git staging and discard), dc7f86d (installer),
+b623f03 (editor save and find), 2f5034b (gitignore). Merges: 25504a4 (editor), e1e3710 (Hydra fixes).
+
+M4 Hydra
+ 1. Head create was not transactional, and a git error at turn end left the head Running
+    -> e1e3710 (209df4a). Tests create_rolls_back_when_worktree_add_fails,
+    turn_end_git_error_marks_head_failed_not_running.
+ 2. Two leads with the same head name collided on one worktree slug
+    -> e1e3710 (209df4a). Test two_leads_same_slug_get_distinct_worktrees.
+12. Closing a head lost the tip of its branch when the branch was deleted
+    -> e1e3710 (209df4a): a keep ref refs/forge/heads-closed/<id> is written first.
+    Test close_keeps_ref_to_deleted_head_branch.
+14. The escape audit missed .git/info, config.worktree and the main ref
+    -> e1e3710 (209df4a). Test audit_detects_info_exclude_and_attributes_change.
+
+M5 IDE
+ 3. PTY job adoption race: a grandchild the shell spawned before adoption escaped the kill job
+    -> 5983743, merge 4cf635f. Shells are now created in the job (PROC_THREAD_ATTRIBUTE_JOB_LIST
+    with PSEUDOCONSOLE), no post-spawn adoption (D112). Test
+    pty_grandchild_spawned_immediately_is_killed_on_close.
+ 4. Blocking terminal IPC work ran on the async runtime and starved other requests
+    -> 11559b9. Test term_open_does_not_block_other_requests.
+ 5. Bracketed-paste injection: pasted text could end the paste early and run as typed input
+    -> 5be76c2. Test paste_cannot_terminate_bracketed_paste.
+ 6. Discard followed glob pathspecs and symlinked parents
+    -> f9b683b. Tests discard_glob_named_file_touches_only_that_file,
+    discard_refuses_symlinked_parent.
+ 7. Hunk patches broke under the user's diff config (e.g. diff.noprefix), CRLF and no-EOL files
+    -> f9b683b. Test stage_hunk_with_user_noprefix_config plus CRLF and no-EOL guards.
+ 9. Files with mixed line endings were silently rewritten on save
+    -> b623f03, merge 25504a4: mixed files now open read-only. Tests
+    save_unedited_mixed_endings_is_byte_identical, lone_cr_is_preserved.
+10. Save broke symlinks, hard links and permissions; a plain touch raised a spurious conflict;
+    a read-only file failed only late
+    -> b623f03, merge 25504a4. Tests touch_without_change_is_not_a_conflict,
+    save_read_only_file_errors_before_writing, save_preserves_hard_links.
+11. Find re-scanned the whole document every frame
+    -> b623f03, merge 25504a4. Test find_matches_not_recomputed_without_change.
+
+M6 Code index
+ 8. The installer's source override from the environment was honoured in release builds
+    -> dc7f86d (gated to test builds). Test release_ignores_install_source_env_override.
+13. .gitignore update was not atomic and ignored negations
+    -> 2f5034b. Tests gitignore_write_is_atomic, gitignore_respects_negation.
+
+Not covered by this review (still open, see ROADMAP and HANDOFF): real-engine Hydra runs,
+real CodeGraph, macOS, the final whole-app security audit (deferred by the user).
