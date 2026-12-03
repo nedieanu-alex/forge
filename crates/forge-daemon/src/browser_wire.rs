@@ -10,7 +10,8 @@ use forge_browser::NoSignIns;
 use forge_browser::install::{install_chrome, install_plan};
 use forge_browser::service::{BrowserService, BrowserServiceConfig, Caller};
 use forge_core::browser::{
-    BrowserAccess, BrowserCall, BrowserError, BrowserInput, BrowserView, ControlCmd, HttpUrl, TabId,
+    BrowserAccess, BrowserCall, BrowserError, BrowserInput, BrowserTabView, BrowserView,
+    ControlCmd, HttpUrl, TabId, strip_url_query_and_fragment,
 };
 use forge_core::ipc_browser::{
     BrowserAdmin, BrowserAdminReply, BrowserEvent, TabLifecycle, ViewportHint,
@@ -68,6 +69,12 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn durable_tab_row(row: &BrowserTabView) -> BrowserTabView {
+    let mut row = row.clone();
+    row.url = strip_url_query_and_fragment(&row.url);
+    row
 }
 
 impl BrowserServices {
@@ -227,6 +234,7 @@ impl BrowserServices {
                 .collect::<Vec<_>>()
         };
         lock(&self.inner.tabs).clear();
+        lock(&self.inner.published_steps).clear();
         for service in services {
             let _ = service.shutdown().await;
         }
@@ -414,7 +422,7 @@ impl BrowserServices {
                     BrowserEvent::Tab {
                         tab: row.id,
                         lifecycle,
-                        row: row.clone(),
+                        row: durable_tab_row(row),
                     },
                 )
                 .await;
@@ -442,7 +450,7 @@ impl BrowserServices {
                     BrowserEvent::Tab {
                         tab: row.id,
                         lifecycle: TabLifecycle::Closed,
-                        row: row.clone(),
+                        row: durable_tab_row(row),
                     },
                 )
                 .await;

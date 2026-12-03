@@ -352,6 +352,13 @@ impl HttpUrl {
     }
 }
 
+/// Remove query and fragment components from URL text. URLs encode both characters when they
+/// belong to a path, so the first raw `?` or `#` starts the removable suffix.
+pub fn strip_url_query_and_fragment(text: &str) -> String {
+    let end = text.find(|ch| ch == '?' || ch == '#').unwrap_or(text.len());
+    text[..end].to_owned()
+}
+
 impl<'de> Deserialize<'de> for HttpUrl {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -877,9 +884,10 @@ pub enum BrowserInput {
 /// this rather than hand-writing step text at each call site.
 pub fn describe(call: &BrowserCall) -> (&'static str, String) {
     match call {
-        BrowserCall::Navigate { url } => {
-            ("browser_navigate", format!("Navigate to {}", url.as_str()))
-        }
+        BrowserCall::Navigate { url } => (
+            "browser_navigate",
+            format!("Navigate to {}", strip_url_query_and_fragment(url.as_str())),
+        ),
         BrowserCall::Back => ("browser_back", "Go back".into()),
         BrowserCall::Snapshot => ("browser_snapshot", "Read page snapshot".into()),
         BrowserCall::Click { target } => ("browser_click", format!("Click [{}]", target.as_str())),
