@@ -58,7 +58,8 @@ expression: "serde_json::json!({ \"start_turn\": start, \"events\": events, })"
         "engine": "claude",
         "idle_timeout_s": 600,
         "mode": "build",
-        "model": "sonnet"
+        "model": "sonnet",
+        "pair": null
       },
       "status": "running",
       "t": "session_updated"

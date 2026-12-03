@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod agent;
 pub mod engine;
+pub mod hydra;
 pub mod ipc;
 
 /// Milliseconds since the Unix epoch.
@@ -64,6 +65,11 @@ impl Topic {
     /// The topic of one session.
     pub fn session(id: SessionId) -> Self {
         Topic(format!("session:{}", id.0))
+    }
+
+    /// The heads topic of one lead session.
+    pub fn heads(id: SessionId) -> Self {
+        Topic(format!("heads:{}", id.0))
     }
 }
 

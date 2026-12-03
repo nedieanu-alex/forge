@@ -27,6 +27,7 @@ fn request(prompt: &str) -> TurnRequest {
         resume: None,
         mode: TurnMode::ReadOnly,
         effort: None,
+        mcp: None,
         timeouts: TimeoutPolicy {
             idle: Duration::from_millis(700),
             ceiling: Duration::from_secs(4),

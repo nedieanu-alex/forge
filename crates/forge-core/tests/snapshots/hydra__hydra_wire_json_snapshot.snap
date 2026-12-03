@@ -1,0 +1,106 @@
+---
+source: crates/forge-core/tests/hydra.rs
+expression: values
+---
+{
+  "create": {
+    "brief": "implement pagination",
+    "name": "pagination",
+    "role": "worker"
+  },
+  "create_call": {
+    "brief": "implement pagination",
+    "name": "pagination",
+    "op": "create",
+    "role": "worker"
+  },
+  "merge_outcome": {
+    "added": 10,
+    "files": 1,
+    "outcome": "merged",
+    "removed": 2
+  },
+  "notice_event": {
+    "notice": {
+      "created_ms": 150,
+      "delivered_ms": null,
+      "head": 2,
+      "id": 4,
+      "kind": "done",
+      "lead": 1,
+      "text": "Head 2 finished"
+    },
+    "t": "notice"
+  },
+  "row": {
+    "added": 10,
+    "branch": "forge/head/h1-pagination",
+    "commits": 1,
+    "id": 2,
+    "lead": 1,
+    "merged": false,
+    "now": "thinking",
+    "phase": "done",
+    "removed": 2,
+    "role": "worker",
+    "session": 3,
+    "slug": "h1-pagination",
+    "spec": {
+      "effort": "medium",
+      "engine": "codex",
+      "model": "gpt-5.5"
+    }
+  },
+  "wait_call": {
+    "budget_s": 45,
+    "ids": [
+      2
+    ],
+    "mode": "all",
+    "op": "wait"
+  },
+  "wait_result": {
+    "notices": [
+      {
+        "created_ms": 150,
+        "delivered_ms": null,
+        "head": 2,
+        "id": 4,
+        "kind": "done",
+        "lead": 1,
+        "text": "Head 2 finished"
+      }
+    ],
+    "pending": [
+      5
+    ],
+    "settled": [
+      {
+        "files": [
+          "src/lib.rs"
+        ],
+        "last_message": "done",
+        "row": {
+          "added": 10,
+          "branch": "forge/head/h1-pagination",
+          "commits": 1,
+          "id": 2,
+          "lead": 1,
+          "merged": false,
+          "now": "thinking",
+          "phase": "done",
+          "removed": 2,
+          "role": "worker",
+          "session": 3,
+          "slug": "h1-pagination",
+          "spec": {
+            "effort": "medium",
+            "engine": "codex",
+            "model": "gpt-5.5"
+          }
+        }
+      }
+    ],
+    "timed_out": false
+  }
+}

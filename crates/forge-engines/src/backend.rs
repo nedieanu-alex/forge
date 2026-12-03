@@ -1,12 +1,14 @@
 //! The object-safe backend trait every engine implements, and the turn handle a caller
 //! drives: an event stream, a clonable control and one terminal outcome.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub use forge_core::engine::Capabilities;
 use forge_core::engine::{EngineEvent, EngineKind, PlanUsage, ResumeToken, TurnEnd};
+use forge_core::hydra::HeadCap;
 
 use crate::error::EngineError;
 
@@ -70,6 +72,47 @@ impl Effort {
     }
 }
 
+/// How an engine CLI can receive the per-turn Forge MCP server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpMode {
+    /// Claude-style inline JSON in `--mcp-config`, plus explicit tool permission.
+    InlineJson,
+    /// Codex-style dotted TOML configuration overrides through `-c`.
+    TomlConfig,
+    /// OpenCode-style inline JSON configuration in `OPENCODE_CONFIG_CONTENT`.
+    EnvJson,
+    /// No supported per-turn MCP mechanism; this engine cannot lead a pair.
+    Unsupported,
+}
+
+/// The one Forge MCP server instance attached to a lead Build turn.
+#[derive(Debug, Clone)]
+pub struct McpAttach {
+    /// The Forge executable that serves MCP.
+    pub exe: PathBuf,
+    /// The Forge data folder the server connects through.
+    pub data_dir: PathBuf,
+    /// Turn-scoped lead capability. It is intentionally in argv exactly once.
+    pub cap: HeadCap,
+    /// Maximum `subagent_wait` budget the server accepts.
+    pub max_wait_s: u32,
+}
+
+impl McpAttach {
+    /// Arguments after the executable for `forge mcp-serve`.
+    pub fn server_args(&self) -> Vec<String> {
+        vec![
+            "mcp-serve".to_owned(),
+            "--data-dir".to_owned(),
+            self.data_dir.to_string_lossy().into_owned(),
+            "--cap".to_owned(),
+            self.cap.as_str().to_owned(),
+            "--max-wait-s".to_owned(),
+            self.max_wait_s.to_string(),
+        ]
+    }
+}
+
 /// One turn request.
 #[derive(Debug, Clone)]
 pub struct TurnRequest {
@@ -85,6 +128,9 @@ pub struct TurnRequest {
     pub effort: Option<Effort>,
     /// Idle/ceiling/grace limits for this turn.
     pub timeouts: TimeoutPolicy,
+    /// The per-turn Forge MCP server for a pair lead Build turn. Heads and non-pair
+    /// turns leave this `None`.
+    pub mcp: Option<McpAttach>,
 }
 
 /// Timeout limits for one turn. Idle resets on any output bytes; ceiling is total

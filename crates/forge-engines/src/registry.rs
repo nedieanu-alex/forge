@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use forge_core::engine::EngineKind;
 
-use crate::backend::{Capabilities, TurnRequest};
+use crate::backend::{Capabilities, McpAttach, McpMode, TurnRequest};
 use crate::detect::DetectedCli;
 use crate::error::EngineError;
 use crate::resolve::ResolvedProgram;
@@ -109,6 +109,8 @@ pub struct CliSpec {
     /// Engine-specific environment additions. Never fence variables: `ProcessFence`
     /// owns the baseline and these must not replace it.
     pub extra_env: &'static [(&'static str, &'static str)],
+    /// How this CLI receives the per-turn Forge MCP server.
+    pub mcp: McpMode,
     /// Plan/quota reader.
     pub plan_usage: PlanUsageMode,
 }
@@ -192,6 +194,7 @@ fn builtin_specs() -> Vec<CliSpec> {
             model_args: &["--model", MODEL_PLACEHOLDER],
             effort_args: &["--effort", EFFORT_PLACEHOLDER],
             extra_env: &[],
+            mcp: McpMode::InlineJson,
             plan_usage: PlanUsageMode::Unsupported,
         },
         CliSpec {
@@ -231,6 +234,7 @@ fn builtin_specs() -> Vec<CliSpec> {
             model_args: &["-m", MODEL_PLACEHOLDER],
             effort_args: &["-c", "model_reasoning_effort=\"{effort}\""],
             extra_env: &[],
+            mcp: McpMode::TomlConfig,
             plan_usage: PlanUsageMode::Unsupported,
         },
         CliSpec {
@@ -270,6 +274,7 @@ fn builtin_specs() -> Vec<CliSpec> {
             model_args: &["--model", MODEL_PLACEHOLDER],
             effort_args: &[],
             extra_env: &[],
+            mcp: McpMode::Unsupported,
             plan_usage: PlanUsageMode::Unsupported,
         },
         CliSpec {
@@ -309,6 +314,7 @@ fn builtin_specs() -> Vec<CliSpec> {
             model_args: &["--model", MODEL_PLACEHOLDER],
             effort_args: &[],
             extra_env: &[],
+            mcp: McpMode::EnvJson,
             plan_usage: PlanUsageMode::Unsupported,
         },
     ]
@@ -421,6 +427,46 @@ impl CliRegistry {
             }
         }
 
+        if let Some(mcp) = &req.mcp {
+            match spec.mcp {
+                McpMode::InlineJson => {
+                    // Both options are variadic; `=<value>` keeps the value in one argv
+                    // item so the positional prompt cannot be swallowed as another value.
+                    args.push(OsString::from(format!(
+                        "--mcp-config={}",
+                        claude_mcp_json(mcp)
+                    )));
+                    args.push(OsString::from(format!(
+                        "--allowedTools={}",
+                        forge_mcp_tool_names().join(",")
+                    )));
+                }
+                McpMode::TomlConfig => {
+                    args.push(OsString::from("-c"));
+                    args.push(OsString::from(format!(
+                        "mcp_servers.forge.command={}",
+                        toml_basic_string(&mcp.exe.to_string_lossy())
+                    )));
+                    args.push(OsString::from("-c"));
+                    let values = mcp
+                        .server_args()
+                        .iter()
+                        .map(|arg| toml_basic_string(arg))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    args.push(OsString::from(format!("mcp_servers.forge.args=[{values}]")));
+                    args.push(OsString::from("-c"));
+                    args.push(OsString::from("mcp_servers.forge.tool_timeout_sec=600"));
+                }
+                McpMode::EnvJson | McpMode::Unsupported => {}
+            }
+            if spec.mcp == McpMode::Unsupported {
+                return Err(EngineError::Unsupported(
+                    "engine has no supported per-turn MCP mechanism and cannot lead a pair",
+                ));
+            }
+        }
+
         let uses_cmd_fallback = matches!(detected.program, ResolvedProgram::CmdShim { .. });
         let mut stdin = StdinPlan::Null;
         match spec.prompt {
@@ -473,11 +519,22 @@ impl CliRegistry {
         };
         prefix.extend(args);
 
-        let env = spec
+        let mut env: Vec<(OsString, OsString)> = spec
             .extra_env
             .iter()
             .map(|(k, v)| (OsString::from(k), OsString::from(v)))
             .collect();
+        if let Some(mcp) = &req.mcp
+            && spec.mcp == McpMode::EnvJson
+        {
+            // Documented OpenCode mechanism (v2 schema). On opencode 2.2.5 the local
+            // probe accepted project config but did not show this env override in
+            // `debug config`; see docs/plans/M2-engine-cli-notes.md before relying on it.
+            env.push((
+                OsString::from("OPENCODE_CONFIG_CONTENT"),
+                OsString::from(opencode_mcp_json(mcp)),
+            ));
+        }
 
         Ok(LaunchSpec {
             program,
@@ -486,6 +543,68 @@ impl CliRegistry {
             stdin,
         })
     }
+}
+
+fn forge_mcp_tool_names() -> [&'static str; 7] {
+    [
+        "mcp__forge__subagent_create",
+        "mcp__forge__subagent_wait",
+        "mcp__forge__subagent_send",
+        "mcp__forge__subagent_list",
+        "mcp__forge__subagent_interrupt",
+        "mcp__forge__subagent_close",
+        "mcp__forge__subagent_merge",
+    ]
+}
+
+fn claude_mcp_json(mcp: &McpAttach) -> String {
+    serde_json::json!({
+        "mcpServers": {
+            "forge": {
+                "command": mcp.exe.to_string_lossy(),
+                "args": mcp.server_args(),
+            }
+        }
+    })
+    .to_string()
+}
+
+fn opencode_mcp_json(mcp: &McpAttach) -> String {
+    let mut command = vec![mcp.exe.to_string_lossy().into_owned()];
+    command.extend(mcp.server_args());
+    serde_json::json!({
+        "mcp": {
+            "servers": {
+                "forge": {
+                    "type": "local",
+                    "command": command,
+                }
+            }
+        }
+    })
+    .to_string()
+}
+
+/// Quote one string as a TOML basic string. Basic strings (not literal strings) are
+/// used because they can represent both Windows backslashes and apostrophes.
+fn toml_basic_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\u{08}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            ch if ch < '\u{20}' => out.push_str(&format!("\\u{:04X}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// `cmd.exe` resolved through the system root, never through PATH or the working

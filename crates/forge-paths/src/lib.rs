@@ -50,6 +50,9 @@ pub enum PathsError {
         #[source]
         source: serde_json::Error,
     },
+    /// A public API received a value outside its contract.
+    #[error("invalid {0}")]
+    InvalidInput(&'static str),
     /// A file operation failed.
     #[error("{path}: {source}")]
     Io {

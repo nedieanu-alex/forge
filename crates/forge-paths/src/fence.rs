@@ -93,6 +93,17 @@ fn rust_install_on_path(path: &Option<OsString>) -> bool {
     std::env::split_paths(path).any(|dir| names.iter().any(|n| dir.join(n).is_file()))
 }
 
+fn valid_slug(slug: &str) -> bool {
+    slug.len() >= 3
+        && slug.len() <= 64
+        && slug.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !slug.ends_with('-')
+        && !slug.contains("--")
+}
+
 impl ProcessFence {
     /// Fence for work inside a project; reads the real environment for `KEEP_IF_SET`.
     pub fn for_project(project: &ProjectDirs) -> Result<Self, PathsError> {
@@ -106,6 +117,30 @@ impl ProcessFence {
     ) -> Result<Self, PathsError> {
         project.ensure()?;
         Self::build(&project.forge_dir(), project.root(), parent_env)
+    }
+
+    /// Fence for one editing head. Its cwd is the head worktree and every fenced folder,
+    /// including TEMP/TMP/cache, lives inside `<project>/.forge/worktrees/<slug>.scratch`.
+    /// `slug` must already be a validated core `HeadSlug`; this check is a second boundary.
+    pub fn for_head(project: &ProjectDirs, slug: &str) -> Result<Self, PathsError> {
+        Self::for_head_with(project, slug, &real_env)
+    }
+
+    /// Like `for_head`, with the parent environment supplied (for tests).
+    pub fn for_head_with(
+        project: &ProjectDirs,
+        slug: &str,
+        parent_env: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Result<Self, PathsError> {
+        if !valid_slug(slug) {
+            return Err(PathsError::InvalidInput("head slug"));
+        }
+        project.ensure()?;
+        Self::build(
+            &project.head_scratch(slug),
+            &project.head_worktree(slug),
+            parent_env,
+        )
     }
 
     /// Fence for tools that are not tied to a project; folders live in the data folder.
@@ -233,5 +268,31 @@ mod tests {
         for kept in KEEP_IF_SET {
             assert!(FENCED_VARS.contains(kept));
         }
+    }
+
+    #[test]
+    fn head_fence_points_everything_inside_head_scratch() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/unit-tmp/head-fence-project");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let project = ProjectDirs::open(&root).expect("project");
+        let fence =
+            ProcessFence::for_head_with(&project, "h1-test-head", &|_| None).expect("fence");
+        let scratch = project.head_scratch("h1-test-head");
+        for (name, dir) in fence.vars() {
+            assert!(
+                dir.starts_with(&scratch),
+                "{name} points outside scratch: {dir:?} not under {scratch:?}"
+            );
+        }
+        let spec = fence.process_spec("engine", ["--version"]);
+        assert_eq!(spec.cwd, project.head_worktree("h1-test-head"));
+        assert!(
+            spec.env_overrides
+                .iter()
+                .all(|(_, dir)| std::path::Path::new(dir).starts_with(&scratch)),
+            "every process env override must stay in scratch"
+        );
     }
 }

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use forge_core::agent::{SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow};
 use forge_core::engine::{EngineKind, ResumeToken};
+use forge_core::hydra::{HeadId, HeadPatch, HeadRecord, NewHead, NewNotice, Notice, NoticeId};
 use forge_core::{
     Event, EventSeq, NewEvent, Project, ProjectId, Session, SessionId, Topic, UnixMs,
 };
@@ -103,6 +104,20 @@ pub trait Store: Send + Sync + 'static {
     ) -> Result<SessionRow, StoreError>;
     /// Delete a session and rows owned by it.
     fn delete_session(&self, session: SessionId) -> Result<(), StoreError>;
+    /// Insert one head row.
+    fn create_head(&self, head: &NewHead) -> Result<HeadRecord, StoreError>;
+    /// Heads belonging to one lead, oldest first.
+    fn heads(&self, lead: SessionId) -> Result<Vec<HeadRecord>, StoreError>;
+    /// One head by id.
+    fn head(&self, head: HeadId) -> Result<HeadRecord, StoreError>;
+    /// Apply a partial head update and return the row.
+    fn update_head(&self, head: HeadId, patch: &HeadPatch) -> Result<HeadRecord, StoreError>;
+    /// Insert one durable notice for a lead.
+    fn add_notice(&self, notice: &NewNotice) -> Result<Notice, StoreError>;
+    /// Undelivered notices of one lead, oldest first.
+    fn undelivered_notices(&self, lead: SessionId) -> Result<Vec<Notice>, StoreError>;
+    /// Mark notices delivered. Missing ids are ignored so delivery is idempotent.
+    fn mark_delivered(&self, ids: &[NoticeId], delivered_ms: UnixMs) -> Result<(), StoreError>;
     /// Read a key from the small key/value table.
     fn kv_get(&self, key: &str) -> Result<Option<String>, StoreError>;
     /// Write a key in the small key/value table.
