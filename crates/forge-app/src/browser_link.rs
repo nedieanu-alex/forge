@@ -217,10 +217,17 @@ impl EventQueue {
     fn push(&self, event: BrowserPortEvent) {
         {
             let mut events = self.events.lock().unwrap_or_else(|err| err.into_inner());
-            if let BrowserPortEvent::Frame { tab, .. } = &event {
+            if let BrowserPortEvent::Frame { tab, seq, .. } = &event {
                 if let Some(pos) = events.iter().position(
                     |old| matches!(old, BrowserPortEvent::Frame { tab: old, .. } if *old == *tab),
                 ) {
+                    let stale = matches!(
+                        events.get(pos),
+                        Some(BrowserPortEvent::Frame { seq: old, .. }) if old >= seq
+                    );
+                    if stale {
+                        return;
+                    }
                     events.remove(pos);
                 }
             }
