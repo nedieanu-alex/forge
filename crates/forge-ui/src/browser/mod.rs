@@ -37,6 +37,7 @@ pub struct BrowserCommandId(pub u64);
 pub enum BrowserPortOperation {
     View,
     Control,
+    Input,
     Steer,
     OpenUserTab,
     CloseTab,
@@ -725,7 +726,7 @@ impl BrowserPane {
                         self.install.installing = false;
                         self.install.error = Some(error);
                     }
-                    (BrowserPortOperation::Control, Err(error)) => {
+                    (BrowserPortOperation::Control | BrowserPortOperation::Input, Err(error)) => {
                         self.blocked_notice = Some(error);
                     }
                     _ => {}

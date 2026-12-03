@@ -106,7 +106,8 @@ impl LinkCommand {
             Self::SetDevice { .. } => BrowserPortOperation::SetDevice,
             Self::InstallPlan { .. } => BrowserPortOperation::InstallPlan,
             Self::Install { .. } => BrowserPortOperation::Install,
-            Self::Input { .. } | Self::Stop => BrowserPortOperation::Control,
+            Self::Input { .. } => BrowserPortOperation::Input,
+            Self::Stop => BrowserPortOperation::Control,
         }
     }
 
@@ -423,7 +424,7 @@ fn enqueue_input(
     }
     outbox.push(BrowserPortEvent::Command {
         id: BrowserCommandId(0),
-        operation: BrowserPortOperation::Control,
+        operation: BrowserPortOperation::Input,
         result: Err("browser input queue full or disconnected; input was not sent".into()),
     });
 }

@@ -418,7 +418,7 @@ fn input_queue_error_becomes_a_visible_banner() {
     let mut pane = BrowserPane::new();
     pane.apply_events(vec![BrowserPortEvent::Command {
         id: BrowserCommandId(0),
-        operation: BrowserPortOperation::Control,
+        operation: BrowserPortOperation::Input,
         result: Err("browser input was not sent".into()),
     }]);
     assert_eq!(
