@@ -37,6 +37,7 @@ insta.workspace = true
 forge-engines = { path = "../forge-engines" }
 forge-browser = { path = "../forge-browser" }
 forge-index = { path = "../forge-index", features = ["test-support"] }
+forge-install = { path = "../forge-install" }
 forge-term.workspace = true
 ring = "=0.17.14"
 tokio.workspace = true
