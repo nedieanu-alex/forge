@@ -1,6 +1,5 @@
-//! The local, swappable Explorer backend: directory polling plus `git status` through the
-//! process fence. S2 replaces this with daemon repo IPC; no UI code depends on how these
-//! bytes are produced.
+//! The local Explorer filesystem backend: directory polling only. Git badges now come
+//! from daemon repo IPC through the source-control panel, so this worker never runs git.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -8,10 +7,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
-use forge_paths::fence::ProcessFence;
-use forge_paths::project::ProjectDirs;
-
-use super::badges::{GitBadge, parse_porcelain_v2_z};
+use super::badges::GitBadge;
 use super::tree::{DEFAULT_DIR_CAP, DirListing, scan_dir};
 
 /// Commands the Explorer sends to its worker.
@@ -80,28 +76,6 @@ fn dir_mtime(dir: &Path) -> Option<SystemTime> {
     std::fs::metadata(dir).and_then(|m| m.modified()).ok()
 }
 
-/// The temporary local git adapter. It uses argv only (never a shell), hides the console
-/// through `ProcessFence`, and takes no optional index lock while polling.
-pub fn git_status_porcelain_z(root: &Path) -> Result<Vec<u8>, String> {
-    let project = ProjectDirs::open(root).map_err(|err| err.to_string())?;
-    let fence = ProcessFence::for_project(&project).map_err(|err| err.to_string())?;
-    let mut command = fence.command("git");
-    command
-        .arg("-C")
-        .arg(root)
-        .arg("--no-optional-locks")
-        .arg("status")
-        .arg("--porcelain=v2")
-        .arg("-z")
-        .arg("--branch");
-    let output = command.output().map_err(|err| err.to_string())?;
-    if output.status.success() {
-        Ok(output.stdout)
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
-    }
-}
-
 struct WorkerState {
     root: Option<PathBuf>,
     watched: BTreeSet<PathBuf>,
@@ -140,7 +114,6 @@ fn worker_loop(
         mtimes: BTreeMap::new(),
         scan_now: BTreeMap::new(),
     };
-    let mut status_counter = 0_u8;
     loop {
         match rx.recv_timeout(poll_interval) {
             Ok(ExplorerCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
@@ -151,7 +124,6 @@ fn worker_loop(
                 state.scan_now.clear();
                 state.watched.insert(root.clone());
                 state.scan_now.insert(root, DEFAULT_DIR_CAP);
-                status_counter = 0;
             }
             Ok(ExplorerCommand::Scan { dir, cap }) => {
                 state.scan_now.insert(dir, cap);
@@ -184,22 +156,6 @@ fn worker_loop(
             emitted = true;
         }
         state.scan_now.clear();
-        // Poll git on a slower cadence. A failure (not a repo, git missing) leaves the
-        // previous badges in place; S2 reports that state properly through repo IPC.
-        if status_counter == 0
-            && let Ok(bytes) = git_status_porcelain_z(&root)
-        {
-            if tx
-                .send(ExplorerUpdate::GitStatus {
-                    badges: parse_porcelain_v2_z(&bytes),
-                })
-                .is_err()
-            {
-                return;
-            }
-            emitted = true;
-        }
-        status_counter = (status_counter + 1) % 2;
         if emitted && let Some(ctx) = &repaint {
             ctx.request_repaint();
         }

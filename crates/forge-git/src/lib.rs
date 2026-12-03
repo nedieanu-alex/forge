@@ -10,6 +10,7 @@ use forge_core::{SessionId, now_ms};
 use forge_paths::fence::ProcessFence;
 
 mod audit;
+mod blob;
 mod branch;
 mod diff;
 mod merge;

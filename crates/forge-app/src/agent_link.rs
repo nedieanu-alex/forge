@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use forge_core::agent::{SessionPatch, StartTurn, TurnId};
+use forge_core::ipc_repo::RepoRequest;
 use forge_core::ipc_term::{TermId, TermSize, TermSpec};
 use forge_core::{Event, ProjectId, SessionId, Topic};
 use forge_daemon::client::{Client, TermStream};
@@ -109,6 +110,11 @@ enum LinkCommand {
         id: PortCommandId,
         terminal: TermId,
     },
+    // Source-control operations (M5 S6); keep this group additive because another worker adds head calls below.
+    Repo {
+        id: PortCommandId,
+        request: RepoRequest,
+    },
 }
 
 impl LinkCommand {
@@ -136,6 +142,7 @@ impl LinkCommand {
             LinkCommand::TermResize { .. } => PortOperation::TermResize,
             LinkCommand::TermSubscribe { .. } => PortOperation::TermSubscribe,
             LinkCommand::TermSnapshot { .. } => PortOperation::TermSnapshot,
+            LinkCommand::Repo { .. } => PortOperation::Repo,
         }
     }
 
@@ -160,6 +167,7 @@ impl LinkCommand {
             | LinkCommand::TermResize { id, .. }
             | LinkCommand::TermSubscribe { id, .. }
             | LinkCommand::TermSnapshot { id, .. }
+            | LinkCommand::Repo { id, .. }
             | LinkCommand::Engines { id } => id,
             LinkCommand::SaveLastProject { .. } | LinkCommand::SaveProjectLayout { .. } => {
                 PortCommandId(0)
@@ -487,6 +495,10 @@ impl AgentPort for AgentLink {
         self.issue(|id| LinkCommand::TermSnapshot { id, terminal })
     }
 
+    fn repo(&mut self, request: RepoRequest) -> PortCommandId {
+        self.issue(|id| LinkCommand::Repo { id, request })
+    }
+
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent> {
         let deadline = Instant::now() + budget;
         let mut out = Vec::new();
@@ -757,6 +769,11 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
                     next_seq,
                     data,
                 })
+                .map_err(|e| e.to_string()),
+            LinkCommand::Repo { request, .. } => client
+                .repo(request.clone())
+                .await
+                .map(|reply| PortOutcome::Repo { request, reply })
                 .map_err(|e| e.to_string()),
             LinkCommand::LoadTranscript { .. }
             | LinkCommand::LoadLastProject { .. }
@@ -1344,6 +1361,98 @@ mod tests {
                 PortOutcome::SessionUpdated { session: ref row } if row.settings.mode == AgentMode::Ask
             ),
             "session settings persist per session"
+        );
+    }
+
+    fn repo_result(port: &mut AgentLink) -> forge_core::ipc_repo::RepoOutcome {
+        let outcome = wait_for_outcome(port, PortOperation::Repo);
+        let PortOutcome::Repo { reply, .. } = outcome else {
+            panic!("wrong repo outcome");
+        };
+        reply.result.expect("repo command failed")
+    }
+
+    #[test]
+    fn agent_link_stage_hunk_commit_leaves_status_clean() {
+        use forge_core::ipc_repo::{DiffSide, HunkRef, RepoOutcome, RepoRequest, StageOp};
+
+        let data = scratch("agent_link_repo_hunk_commit");
+        let _daemon = InProcessDaemon::start(&data);
+        let project_root = data.root().join("repo-project");
+        std::fs::create_dir_all(&project_root).expect("project dir");
+        git(&project_root, &["init", "-b", "main"]);
+        git(&project_root, &["config", "user.email", "test@example.com"]);
+        git(&project_root, &["config", "user.name", "test"]);
+        std::fs::write(
+            project_root.join("tracked.txt"),
+            "one
+two
+three
+",
+        )
+        .expect("write");
+        git(&project_root, &["add", "tracked.txt"]);
+        git(&project_root, &["commit", "-m", "initial"]);
+
+        let mut port = AgentLink::connect(&data);
+        port.open_project(project_root.clone());
+        let opened = wait_for_outcome(&mut port, PortOperation::OpenProject);
+        let PortOutcome::ProjectOpened { project, .. } = opened else {
+            panic!("wrong open outcome");
+        };
+
+        std::fs::write(
+            project_root.join("tracked.txt"),
+            "one
+TWO changed
+three
+",
+        )
+        .expect("modify fixture");
+        port.repo(RepoRequest::Diff {
+            project: project.id,
+            path: "tracked.txt".to_owned(),
+            side: DiffSide::Unstaged,
+        });
+        let diff_outcome = repo_result(&mut port);
+        let RepoOutcome::Diff(diff) = diff_outcome else {
+            panic!("wrong diff outcome");
+        };
+        let first = diff.hunks.first().expect("fixture hunk");
+        let hunk = HunkRef {
+            path: diff.path.clone(),
+            side: diff.side,
+            hash: first.hash.clone(),
+        };
+
+        port.repo(RepoRequest::Stage {
+            project: project.id,
+            mutation: StageOp::StageHunk { hunk },
+        });
+        assert!(
+            matches!(repo_result(&mut port), RepoOutcome::Changed(_)),
+            "stage hunk did not complete through the UI port"
+        );
+        port.repo(RepoRequest::Commit {
+            project: project.id,
+            message: "stage one hunk".to_owned(),
+        });
+        assert!(
+            matches!(repo_result(&mut port), RepoOutcome::Committed { .. }),
+            "commit did not complete through the UI port"
+        );
+
+        port.repo(RepoRequest::Status {
+            project: project.id,
+        });
+        let status = repo_result(&mut port);
+        let RepoOutcome::Status(status) = status else {
+            panic!("wrong status outcome");
+        };
+        assert!(
+            status.entries.is_empty(),
+            "staging the only hunk then committing must leave a clean tree: {:?}",
+            status.entries
         );
     }
 }

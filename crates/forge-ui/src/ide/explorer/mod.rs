@@ -203,6 +203,25 @@ impl Explorer {
             .insert("src/ui/Pager.tsx".into(), GitBadge::Added);
     }
 
+    /// Replace git badges from the daemon repo status. The Explorer still owns directory
+    /// polling; repository state has one owner in the source-control port path.
+    pub fn set_git_badges(&mut self, badges: BTreeMap<String, GitBadge>) {
+        if self.badges == badges {
+            return;
+        }
+        self.badges = badges;
+        let root = self.root.clone();
+        let all_badges = self.badges.clone();
+        if let Some(root) = root {
+            for listing in self.listings.values_mut() {
+                for entry in &mut listing.entries {
+                    entry.badge = relative_key(&root, &entry.path)
+                        .and_then(|key| all_badges.get(&key).copied());
+                }
+            }
+        }
+    }
+
     /// The currently selected file.
     pub fn selected_file(&self) -> Option<&Path> {
         self.selected.as_deref()

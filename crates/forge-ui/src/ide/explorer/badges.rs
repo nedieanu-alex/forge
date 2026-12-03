@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use forge_core::ipc_repo::{StatusEntry, StatusState};
+
 /// The badge shown beside an Explorer row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GitBadge {
@@ -69,6 +71,33 @@ fn insert_tracked(out: &mut BTreeMap<String, GitBadge>, record: &str, kind: u8) 
     };
     out.insert(path, badge);
     Some(())
+}
+
+/// Convert the daemon's typed status entries into Explorer badges. The work-tree side wins
+/// because it is the state the user sees in the file; clean work trees fall back to the index.
+pub fn badges_from_repo_entries(entries: &[StatusEntry]) -> BTreeMap<String, GitBadge> {
+    let mut out = BTreeMap::new();
+    for entry in entries {
+        let state = if entry.worktree == StatusState::Unmodified {
+            entry.index
+        } else {
+            entry.worktree
+        };
+        let badge = match state {
+            StatusState::Modified => Some(GitBadge::Modified),
+            StatusState::Added => Some(GitBadge::Added),
+            StatusState::Deleted => Some(GitBadge::Deleted),
+            StatusState::Untracked => Some(GitBadge::Untracked),
+            StatusState::Conflicted => Some(GitBadge::Unmerged),
+            StatusState::Renamed => Some(GitBadge::Renamed),
+            StatusState::Copied => Some(GitBadge::Copied),
+            StatusState::Unmodified => None,
+        };
+        if let Some(badge) = badge {
+            out.insert(entry.path.clone(), badge);
+        }
+    }
+    out
 }
 
 /// Parse the `-z` form of porcelain v2 into repository-relative `/` paths.

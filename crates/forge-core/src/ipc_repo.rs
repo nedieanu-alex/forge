@@ -2,10 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ProjectId;
+use crate::{ProjectId, SessionId};
 
 /// Which side of the index a diff or hunk belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiffSide {
     /// Work tree compared with the index.
@@ -137,10 +137,35 @@ pub enum StageOp {
     },
 }
 
+/// The git object a file blob is read from. Keeping this as a closed domain type prevents
+/// the UI from asking git for arbitrary object syntax.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reference", rename_all = "snake_case")]
+pub enum RepoBlobRef {
+    /// The file at `HEAD`.
+    Head,
+    /// The file in one Forge checkpoint snapshot.
+    Checkpoint {
+        /// Owning Forge session.
+        session: SessionId,
+        /// Checkpoint number in that session.
+        checkpoint: u32,
+    },
+}
+
 /// One source-control request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "repo_op", rename_all = "snake_case")]
 pub enum RepoRequest {
+    /// Read one file blob at HEAD or a Forge checkpoint.
+    Blob {
+        /// Project whose root is the repository.
+        project: ProjectId,
+        /// Git object base to read.
+        reference: RepoBlobRef,
+        /// Repo-relative path.
+        path: String,
+    },
     /// Read status.
     Status {
         /// Project whose root is the repository.
@@ -212,6 +237,15 @@ pub struct ChangeOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RepoOutcome {
+    /// Answer to a blob read.
+    Blob {
+        /// Git object base that was read.
+        reference: RepoBlobRef,
+        /// Repo-relative path.
+        path: String,
+        /// Raw blob bytes. Text decoding is a UI/editor concern.
+        data: Vec<u8>,
+    },
     /// Answer to status.
     Status(RepoStatus),
     /// Answer to diff.

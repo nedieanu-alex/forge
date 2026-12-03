@@ -9,6 +9,9 @@ use forge_core::agent::{
     SessionPatch, SessionRow, SessionSettings, SessionStatus, StartTurn, TurnId,
 };
 use forge_core::ipc::EngineInfo;
+use forge_core::ipc_repo::{
+    BranchList, ChangeOutcome, FileDiff, RepoError, RepoOutcome, RepoReply, RepoRequest, RepoStatus,
+};
 use forge_core::ipc_term::{TermId, TermInfo, TermSize, TermSpec};
 use forge_core::{Event, Project, ProjectId, Session, SessionId, now_ms};
 
@@ -53,6 +56,9 @@ pub enum PortOperation {
     TermSubscribe,
     /// Read a terminal replay snapshot.
     TermSnapshot,
+    /// One source-control repository request (M5 S6); keep this group additive because
+    /// another worker adds head operations nearby.
+    Repo,
 }
 
 /// A successful command outcome.
@@ -135,6 +141,12 @@ pub enum PortOutcome {
         next_seq: u64,
         data: Vec<u8>,
     },
+    /// A source-control repository reply. `request` is echoed so one operation variant can
+    /// correlate status, diff, mutation, branch and blob replies without fragile ordering.
+    Repo {
+        request: RepoRequest,
+        reply: RepoReply,
+    },
 }
 
 /// Connection state of the port's daemon client.
@@ -205,6 +217,9 @@ pub trait AgentPort: Send + 'static {
     /// Read an atomic replay snapshot. The reply is `TerminalSnapshot`.
     fn term_snapshot(&mut self, terminal: TermId) -> PortCommandId;
 
+    /// Run one source-control repository request. The reply is `Repo`.
+    fn repo(&mut self, request: RepoRequest) -> PortCommandId;
+
     /// Drain at most one small frame's worth of results and streamed events.
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent>;
 }
@@ -239,6 +254,8 @@ pub struct FakePort {
     term_resizes: Vec<(TermId, TermSize)>,
     term_closes: Vec<TermId>,
     term_subscriptions: Vec<TermId>,
+    repo_requests: Vec<RepoRequest>,
+    repo_replies: VecDeque<Result<RepoOutcome, RepoError>>,
 }
 
 impl Default for FakePort {
@@ -265,6 +282,8 @@ impl FakePort {
             term_resizes: Vec::new(),
             term_closes: Vec::new(),
             term_subscriptions: Vec::new(),
+            repo_requests: Vec::new(),
+            repo_replies: VecDeque::new(),
         }
     }
 
@@ -318,6 +337,17 @@ impl FakePort {
         &self.term_subscriptions
     }
 
+    /// Repo requests in the order the UI sent them.
+    pub fn repo_requests(&self) -> &[RepoRequest] {
+        &self.repo_requests
+    }
+
+    /// Queue the next repo domain reply. Without one the fake answers an empty successful
+    /// value of the matching shape, so screenshot and shell wiring tests stay simple.
+    pub fn push_repo_reply(&mut self, result: Result<RepoOutcome, RepoError>) {
+        self.repo_replies.push_back(result);
+    }
+
     fn issue(&mut self, operation: PortOperation, outcome: PortOutcome) -> PortCommandId {
         self.next_command += 1;
         let id = PortCommandId(self.next_command);
@@ -327,6 +357,44 @@ impl FakePort {
             result: Ok(outcome),
         });
         id
+    }
+}
+
+fn default_repo_outcome(request: &RepoRequest) -> RepoOutcome {
+    match request {
+        RepoRequest::Blob {
+            reference, path, ..
+        } => RepoOutcome::Blob {
+            reference: *reference,
+            path: path.clone(),
+            data: Vec::new(),
+        },
+        RepoRequest::Status { .. } => RepoOutcome::Status(RepoStatus {
+            branch: Some("main".to_owned()),
+            head: Some("0000000000000000000000000000000000000000".to_owned()),
+            ahead: 0,
+            behind: 0,
+            entries: Vec::new(),
+        }),
+        RepoRequest::Diff { path, side, .. } => RepoOutcome::Diff(FileDiff {
+            path: path.clone(),
+            side: *side,
+            hunks: Vec::new(),
+            binary: false,
+        }),
+        RepoRequest::Stage { .. } => RepoOutcome::Changed(ChangeOutcome {
+            changed: true,
+            safety_ref: None,
+        }),
+        RepoRequest::Commit { .. } => RepoOutcome::Committed {
+            oid: "0000000000000000000000000000000000000000".to_owned(),
+        },
+        RepoRequest::Branches { .. } => RepoOutcome::Branches(BranchList {
+            current: Some("main".to_owned()),
+            branches: vec!["main".to_owned()],
+        }),
+        RepoRequest::CreateBranch { .. } => RepoOutcome::BranchCreated,
+        RepoRequest::SwitchBranch { .. } => RepoOutcome::BranchSwitched,
     }
 }
 
@@ -570,6 +638,21 @@ impl AgentPort for FakePort {
                 terminal,
                 next_seq: 0,
                 data: Vec::new(),
+            },
+        )
+    }
+
+    fn repo(&mut self, request: RepoRequest) -> PortCommandId {
+        let result = self
+            .repo_replies
+            .pop_front()
+            .unwrap_or_else(|| Ok(default_repo_outcome(&request)));
+        self.repo_requests.push(request.clone());
+        self.issue(
+            PortOperation::Repo,
+            PortOutcome::Repo {
+                request,
+                reply: RepoReply { result },
             },
         )
     }

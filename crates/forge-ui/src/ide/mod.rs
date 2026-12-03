@@ -5,17 +5,23 @@ pub mod bottom;
 pub mod dev;
 pub mod explorer;
 pub mod right;
+pub mod scm;
 pub mod terminal_view;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use egui::{CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, vec2};
+use forge_core::ipc_repo::{RepoBlobRef, RepoOutcome, RepoRequest};
+use forge_core::{ProjectId, SessionId};
 use serde::{Deserialize, Serialize};
 
 use activity::{ActivityAction, ActivityItem, show_activity_bar};
 use bottom::{BottomTab, show_bottom_panel};
+use explorer::badges::badges_from_repo_entries;
 use explorer::{Explorer, ExplorerAction};
 use right::{RightPanelOutput, RightTab, show_right_panel};
+use scm::ScmPanel;
 use terminal_view::TerminalView;
 
 use crate::agent::AgentPort;
@@ -95,12 +101,20 @@ pub struct IdeOutput {
     pub layout_resizing: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct GutterBaseRequest {
+    head_requested: bool,
+    checkpoint_requested: Option<(SessionId, u32)>,
+}
+
 /// IDE layout state. The editor tabs own open document buffers; the Explorer owns file rows.
 pub struct IdeLayout {
     pub explorer: Explorer,
     pub right_tab: RightTab,
     pub bottom_tab: BottomTab,
     pub terminal: TerminalView,
+    pub scm: ScmPanel,
+    activity: ActivityItem,
     pub explorer_width: f32,
     pub right_width: f32,
     pub bottom_height: f32,
@@ -109,16 +123,24 @@ pub struct IdeLayout {
     save_conflict: Option<PathBuf>,
     close_confirm: Option<usize>,
     project_root: Option<PathBuf>,
+    gutter_bases: HashMap<PathBuf, GutterBaseRequest>,
     sample_loaded: bool,
 }
 
 impl IdeLayout {
+    /// Show the source-control panel. Used by the screenshot harness and by the activity bar.
+    pub fn show_source_control(&mut self) {
+        self.activity = ActivityItem::SourceControl;
+    }
+
     pub fn new(theme: &Theme) -> Self {
         Self {
             explorer: Explorer::default(),
             right_tab: RightTab::Agent,
             bottom_tab: BottomTab::Terminal,
             terminal: TerminalView::new(),
+            scm: ScmPanel::default(),
+            activity: ActivityItem::Explorer,
             explorer_width: theme.sizes.explorer,
             right_width: theme.sizes.ide_right_panel,
             bottom_height: theme.sizes.bottom_panel,
@@ -127,6 +149,7 @@ impl IdeLayout {
             save_conflict: None,
             close_confirm: None,
             project_root: None,
+            gutter_bases: HashMap::new(),
             sample_loaded: false,
         }
     }
@@ -153,12 +176,14 @@ impl IdeLayout {
             return;
         }
         self.project_root = project_root.map(Path::to_path_buf);
+        self.gutter_bases.clear();
         self.tabs = Tabs::new();
         self.editor_error = None;
         self.save_conflict = None;
         self.close_confirm = None;
         if sample_mode {
             self.explorer.load_sample();
+            self.scm.load_sample();
             self.sample_loaded = true;
             if let Some(file) = self.explorer.selected_file().map(Path::to_path_buf) {
                 self.open_file(file);
@@ -225,7 +250,11 @@ impl IdeLayout {
                 .as_ref()
                 .map(|project| (project.id, project.root.clone()));
             if let Some(port) = port.as_deref_mut() {
-                self.terminal.sync_project(terminal_project, port);
+                self.terminal.sync_project(terminal_project.clone(), port);
+                self.scm
+                    .sync_project(terminal_project.map(|(id, _)| id), port);
+                self.scm.poll(port);
+                self.sync_gutter_bases(state, project_root, port);
             }
         }
         let mut output = IdeOutput::default();
@@ -242,10 +271,11 @@ impl IdeLayout {
                 .max_rect(activity_rect)
                 .layout(*ui.layout()),
         );
-        if let Some(action) = show_activity_bar(&mut activity_ui, theme, ActivityItem::Explorer) {
+        if let Some(action) = show_activity_bar(&mut activity_ui, theme, self.activity) {
             match action {
                 ActivityAction::ShowSessions => output.actions.push(IdeAction::SwitchToAgentic),
-                ActivityAction::ShowExplorer => {}
+                ActivityAction::ShowExplorer => self.activity = ActivityItem::Explorer,
+                ActivityAction::ShowSourceControl => self.activity = ActivityItem::SourceControl,
             }
         }
 
@@ -293,7 +323,10 @@ impl IdeLayout {
                 explorer_rect.y_range(),
                 Stroke::new(1.0, c.border),
             );
-            if let Some(action) = self.explorer.show(&mut explorer_ui, theme) {
+            if self.activity == ActivityItem::SourceControl {
+                explorer_ui.add_space(theme.space.s8);
+                self.scm.show(&mut explorer_ui, theme, port.as_deref_mut());
+            } else if let Some(action) = self.explorer.show(&mut explorer_ui, theme) {
                 match action {
                     ExplorerAction::OpenFile(path) => {
                         self.open_file(path.clone());
@@ -393,13 +426,15 @@ impl IdeLayout {
         output
     }
 
-    /// Forward one drained terminal port event.
-    pub fn apply_terminal_event(
-        &mut self,
-        event: &crate::agent::PortEvent,
-        port: &mut dyn AgentPort,
-    ) {
+    /// Forward one drained port event to the IDE-owned asynchronous panes.
+    pub fn apply_port_event(&mut self, event: &crate::agent::PortEvent, port: &mut dyn AgentPort) {
         self.terminal.apply_port_event(event, port);
+        self.scm.apply_port_event(event, port);
+        if let Some(status) = self.scm.status() {
+            self.explorer
+                .set_git_badges(badges_from_repo_entries(&status.entries));
+        }
+        self.apply_repo_gutter_event(event);
     }
 
     /// Start or stop the project's dev server.
@@ -425,6 +460,148 @@ impl IdeLayout {
         anchor: Rect,
     ) -> Option<Result<String, ()>> {
         self.terminal.show_dev_prompt(ctx, theme, anchor)
+    }
+
+    /// Keep HEAD and latest-turn checkpoint bases current for every open editor. The
+    /// blobs are read through the daemon; the UI never launches git itself.
+    fn sync_gutter_bases(
+        &mut self,
+        state: &AgentState,
+        project_root: Option<&Path>,
+        port: &mut dyn AgentPort,
+    ) {
+        let Some(project) = state.project.as_ref() else {
+            return;
+        };
+        let Some(root) = project_root else {
+            return;
+        };
+        let checkpoint = latest_checkpoint(state, project.id);
+        let paths: Vec<PathBuf> = self
+            .tabs
+            .editors()
+            .iter()
+            .map(|editor| editor.document().path().to_path_buf())
+            .collect();
+        for path in paths {
+            let Some(relative) = repo_relative(&path, root) else {
+                continue;
+            };
+            let request = self.gutter_bases.entry(path.clone()).or_default();
+            if !request.head_requested {
+                port.repo(RepoRequest::Blob {
+                    project: project.id,
+                    reference: RepoBlobRef::Head,
+                    path: relative.clone(),
+                });
+                request.head_requested = true;
+            }
+            match checkpoint {
+                Some((session, n)) if request.checkpoint_requested != Some((session, n)) => {
+                    port.repo(RepoRequest::Blob {
+                        project: project.id,
+                        reference: RepoBlobRef::Checkpoint {
+                            session,
+                            checkpoint: n,
+                        },
+                        path: relative,
+                    });
+                    request.checkpoint_requested = Some((session, n));
+                }
+                Some(_) => {}
+                None => {
+                    request.checkpoint_requested = None;
+                    for index in 0..self.tabs.len() {
+                        if self
+                            .tabs
+                            .editor(index)
+                            .is_some_and(|editor| editor.document().path() == path)
+                            && let Some(editor) = self.tabs.editor_mut(index)
+                        {
+                            editor.clear_agent_base();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Apply blob replies to the matching open editor. Missing blobs are treated as empty
+    /// bases because that is the correct shape for newly added files; mutation failures are
+    /// reported by the source-control panel rather than duplicated here.
+    fn apply_repo_gutter_event(&mut self, event: &crate::agent::PortEvent) {
+        let crate::agent::PortEvent::Command {
+            operation: crate::agent::PortOperation::Repo,
+            result:
+                Ok(crate::agent::PortOutcome::Repo {
+                    request:
+                        RepoRequest::Blob {
+                            reference, path, ..
+                        },
+                    reply,
+                }),
+            ..
+        } = event
+        else {
+            if let crate::agent::PortEvent::Command {
+                operation: crate::agent::PortOperation::Repo,
+                result:
+                    Ok(crate::agent::PortOutcome::Repo {
+                        reply:
+                            forge_core::ipc_repo::RepoReply {
+                                result:
+                                    Ok(RepoOutcome::Committed { .. } | RepoOutcome::BranchSwitched),
+                            },
+                        ..
+                    }),
+                ..
+            } = event
+            {
+                for request in self.gutter_bases.values_mut() {
+                    request.head_requested = false;
+                }
+            }
+            return;
+        };
+        let text = match &reply.result {
+            Ok(RepoOutcome::Blob { data, .. }) => String::from_utf8_lossy(data).into_owned(),
+            _ => String::new(),
+        };
+        let Some(root) = self.project_root.clone() else {
+            return;
+        };
+        for index in 0..self.tabs.len() {
+            let matches_path = self
+                .tabs
+                .editor(index)
+                .and_then(|editor| repo_relative(editor.document().path(), &root))
+                .is_some_and(|relative| relative == *path);
+            if !matches_path {
+                continue;
+            }
+            let absolute = self
+                .tabs
+                .editor(index)
+                .map(|editor| editor.document().path().to_path_buf());
+            let Some(editor) = self.tabs.editor_mut(index) else {
+                continue;
+            };
+            match *reference {
+                RepoBlobRef::Head => editor.set_uncommitted_base(text.clone()),
+                RepoBlobRef::Checkpoint {
+                    session,
+                    checkpoint,
+                } => {
+                    let current = absolute
+                        .as_ref()
+                        .and_then(|path| self.gutter_bases.get(path))
+                        .and_then(|request| request.checkpoint_requested);
+                    if current == Some((session, checkpoint)) {
+                        editor.set_agent_base(text.clone());
+                    }
+                }
+            }
+        }
     }
 
     fn show_editor_slot(
@@ -602,6 +779,9 @@ impl IdeLayout {
                     if self.save_conflict == active_path {
                         self.save_conflict = None;
                     }
+                    if outcome == SaveOutcome::Saved {
+                        self.scm.request_refresh();
+                    }
                 }
                 SaveOutcome::ReadOnly => {
                     self.editor_error = Some("This file is read-only".to_owned());
@@ -623,6 +803,40 @@ impl IdeLayout {
             }
         }
     }
+}
+
+fn latest_checkpoint(state: &AgentState, project: ProjectId) -> Option<(SessionId, u32)> {
+    let selected = state.selected.and_then(|selected| {
+        state
+            .sessions
+            .iter()
+            .find(|row| row.session.id == selected && row.session.project == project)
+            .and_then(|row| row.checkpoint.map(|checkpoint| (selected, checkpoint)))
+    });
+    selected.or_else(|| {
+        state
+            .sessions
+            .iter()
+            .filter(|row| row.session.project == project)
+            .filter_map(|row| {
+                row.checkpoint
+                    .map(|checkpoint| (row.session.id, checkpoint))
+            })
+            .max_by_key(|(_, checkpoint)| *checkpoint)
+    })
+}
+
+fn repo_relative(path: &Path, root: &Path) -> Option<String> {
+    let relative = path.strip_prefix(root).ok()?;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        if let std::path::Component::Normal(part) = component {
+            parts.push(part.to_string_lossy().into_owned());
+        } else {
+            return None;
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 #[derive(Clone, Copy)]
@@ -793,4 +1007,97 @@ fn editor_bar(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui)) {
                 add(ui);
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use forge_core::agent::{SessionRow, SessionSettings, SessionStatus};
+    use forge_core::{Project, Session, now_ms};
+
+    use super::*;
+    use crate::agent::FakePort;
+    use crate::editor::Editor;
+
+    fn session_row(project: ProjectId, session: SessionId, checkpoint: Option<u32>) -> SessionRow {
+        let now = now_ms();
+        SessionRow {
+            session: Session {
+                id: session,
+                project,
+                title: "session".to_owned(),
+                created_at_ms: now,
+            },
+            status: SessionStatus::Idle,
+            last_active_ms: now,
+            checkpoint,
+            settings: SessionSettings::default(),
+        }
+    }
+
+    #[test]
+    fn gutter_bases_follow_checkpoints() {
+        let theme = Theme::forge_dark();
+        let mut ide = IdeLayout::new(&theme);
+        let root = PathBuf::from("repo");
+        let file = root.join("src").join("lib.rs");
+        ide.project_root = Some(root.clone());
+        ide.tabs.push(Editor::from_text(&file, "current\n"));
+
+        let project = Project {
+            id: ProjectId(4),
+            root: root.clone(),
+            name: "repo".to_owned(),
+            created_at_ms: now_ms(),
+        };
+        let session = SessionId(9);
+        let mut state = AgentState {
+            project: Some(project),
+            selected: Some(session),
+            sessions: vec![session_row(ProjectId(4), session, Some(1))],
+            ..AgentState::default()
+        };
+        let mut port = FakePort::new();
+
+        ide.sync_gutter_bases(&state, Some(root.as_path()), &mut port);
+
+        assert!(
+            port.repo_requests().iter().any(|request| matches!(
+                request,
+                RepoRequest::Blob {
+                    reference: RepoBlobRef::Head,
+                    path,
+                    ..
+                } if path == "src/lib.rs"
+            )),
+            "HEAD base was not requested: {:?}",
+            port.repo_requests()
+        );
+        assert!(
+            port.repo_requests().iter().any(|request| matches!(
+                request,
+                RepoRequest::Blob {
+                    reference: RepoBlobRef::Checkpoint { session: s, checkpoint: 1 },
+                    path,
+                    ..
+                } if *s == session && path == "src/lib.rs"
+            )),
+            "checkpoint 1 base was not requested: {:?}",
+            port.repo_requests()
+        );
+
+        state.sessions = vec![session_row(ProjectId(4), session, Some(2))];
+        ide.sync_gutter_bases(&state, Some(root.as_path()), &mut port);
+        assert!(
+            port.repo_requests().iter().any(|request| matches!(
+                request,
+                RepoRequest::Blob {
+                    reference: RepoBlobRef::Checkpoint { session: s, checkpoint: 2 },
+                    path,
+                    ..
+                } if *s == session && path == "src/lib.rs"
+            )),
+            "the newest checkpoint did not replace the stale gutter base: {:?}",
+            port.repo_requests()
+        );
+    }
 }

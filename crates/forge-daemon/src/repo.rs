@@ -46,6 +46,18 @@ impl RepoService {
             }
         };
         let result = match request {
+            RepoRequest::Blob {
+                reference, path, ..
+            } => self
+                .git
+                .blob(&root, reference, &path)
+                .await
+                .map(|data| RepoOutcome::Blob {
+                    reference,
+                    path,
+                    data,
+                })
+                .map_err(repo_error),
             RepoRequest::Status { .. } => self
                 .git
                 .status(&root)
@@ -143,7 +155,8 @@ async fn stage_op(
 
 fn request_project(request: &RepoRequest) -> ProjectId {
     match request {
-        RepoRequest::Status { project }
+        RepoRequest::Blob { project, .. }
+        | RepoRequest::Status { project }
         | RepoRequest::Diff { project, .. }
         | RepoRequest::Stage { project, .. }
         | RepoRequest::Commit { project, .. }

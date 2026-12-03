@@ -341,6 +341,10 @@ fn run() -> anyhow::Result<ExitCode> {
             if screenshot_run && std::env::var_os("FORGE_SHOT_IDE").is_some() {
                 shell.set_layout_mode(forge_ui::ide::LayoutMode::Ide);
             }
+            if screenshot_run && std::env::var_os("FORGE_SHOT_SCM").is_some() {
+                shell.set_layout_mode(forge_ui::ide::LayoutMode::Ide);
+                shell.show_source_control();
+            }
             if let Some(link) = agent_link.take() {
                 link.set_repaint_context(cc.egui_ctx.clone());
                 shell.set_port(Box::new(link));

@@ -1543,7 +1543,6 @@ dependencies = [
  "egui_extras",
  "forge-core",
  "forge-engines",
- "forge-paths",
  "forge-term",
  "ignore",
  "insta",
