@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use common::{MemStore, config, data_dir, new_event, start};
 use forge_core::EventSeq;
+use forge_core::hydra::{HeadCall, HeadCap};
 use forge_core::ipc::{ClientMsg, IpcErrorCode, PROTOCOL_VERSION, Request, ServerMsg};
 use forge_daemon::client::{Client, ClientError};
 use forge_daemon::{BusyCounter, DaemonError, connect_raw, serve};
@@ -326,4 +327,22 @@ async fn running_work_blocks_idle_exit() {
         .expect("did not exit once idle")
         .unwrap();
     assert!(result.is_ok());
+}
+
+#[tokio::test]
+async fn heads_request_reaches_daemon_and_maps_rejection() {
+    let daemon = start(
+        config(&data_dir("heads-wire")),
+        Arc::new(MemStore::default()),
+    )
+    .await;
+    let client = Client::connect(&daemon.data, "heads-test").await.unwrap();
+    let cap = HeadCap::try_from("0123456789abcdef0123456789abcdef").unwrap();
+    let result = client.heads(Some(cap), None, HeadCall::List).await;
+    match result {
+        Err(ClientError::Rejected(err)) => assert_eq!(err.code, IpcErrorCode::HeadRefused),
+        other => panic!("unexpected heads result {other:?}"),
+    }
+    drop(client);
+    daemon.stop().await.unwrap();
 }

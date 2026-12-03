@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use forge_core::agent::{SessionPatch, SessionRow, StartTurn, TurnId};
+use forge_core::hydra::{HeadCall, HeadCap, HeadReply};
 use forge_core::ipc::{
     ClientMsg, DaemonStatus, IpcError, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request,
     RequestId, ServerMsg, SubId,
@@ -25,6 +26,8 @@ use crate::transport::{BoxIo, connect as connect_io};
 
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Daemon-side default when a head wait carries no explicit budget.
+const HEADS_DEFAULT_WAIT_S: u32 = 45;
 const SPAWN_POLL: Duration = Duration::from_millis(50);
 /// Least time between two daemon starts by one `connect_or_spawn`.
 const RESPAWN_GAP: Duration = Duration::from_millis(300);
@@ -338,6 +341,30 @@ impl Client {
         }
     }
 
+    /// Forward one Hydra head-service call. A lead turn passes its capability; the
+    /// authenticated UI passes a lead session instead.
+    pub async fn heads(
+        &self,
+        cap: Option<HeadCap>,
+        lead: Option<SessionId>,
+        call: HeadCall,
+    ) -> Result<HeadReply, ClientError> {
+        let timeout = match &call {
+            HeadCall::Wait(wait) => {
+                let budget = u64::from(wait.budget_s.unwrap_or(HEADS_DEFAULT_WAIT_S));
+                REQUEST_TIMEOUT.max(Duration::from_secs(budget.saturating_add(10)))
+            }
+            _ => REQUEST_TIMEOUT,
+        };
+        match self
+            .request_with_timeout(Request::Heads { cap, lead, call }, timeout)
+            .await?
+        {
+            Reply::Heads(reply) => Ok(reply),
+            other => unexpected(other),
+        }
+    }
+
     /// The next streamed event of any subscription.
     pub async fn next_event(&mut self) -> Result<(SubId, Event), ClientError> {
         self.events
@@ -355,6 +382,14 @@ impl Client {
     }
 
     async fn request(&self, req: Request) -> Result<Reply, ClientError> {
+        self.request_with_timeout(req, REQUEST_TIMEOUT).await
+    }
+
+    async fn request_with_timeout(
+        &self,
+        req: Request,
+        timeout: Duration,
+    ) -> Result<Reply, ClientError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
@@ -366,7 +401,7 @@ impl Client {
             self.pending.lock().await.remove(&id);
             return Err(ClientError::Io(err));
         }
-        match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(Ok(reply))) => Ok(reply),
             Ok(Ok(Err(err))) => Err(ClientError::Rejected(err)),
             Ok(Err(_)) => Err(ClientError::Protocol("connection closed".into())),

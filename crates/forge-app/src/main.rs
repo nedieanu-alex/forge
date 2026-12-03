@@ -13,6 +13,7 @@ mod daemon_link;
 mod data_folder;
 mod doctor;
 mod logging;
+mod mcp_serve;
 mod screenshot;
 
 use std::ffi::OsStr;
@@ -399,6 +400,13 @@ fn run_command(cli: &Cli, command: &Command, level: LevelFilter) -> anyhow::Resu
             forge_paths::os::attach_parent_console_for_cli();
             let _log = logging::init(None, level, "forge")?;
             daemon_link::ping_main(&headless_data(cli)?, *spawn, publish.clone())
+        }
+        Command::McpServe { cap, max_wait_s } => {
+            // Never attach here: stdout is the MCP transport and this process belongs to
+            // the engine's hidden process tree.
+            let data = headless_data(cli)?;
+            let _log = logging::init(Some(&data), level, "mcp-serve")?;
+            mcp_serve::run_mcp_serve(&data, cap, *max_wait_s)
         }
     }
 }
