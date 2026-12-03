@@ -1,0 +1,67 @@
+Forge M3-M6 real-executable checkpoint, 2026-12-03 (Windows, release forge.exe)
+Reports: exe-test/REPORT.md (run 1), exe-test/run2/REPORT.md (run 2). Screens in the same folders.
+
+RESULT
+  Run 1 (main at e1e3710): FAIL, 5 defects.
+  Run 2 (main at 43e2363): PASS+NOTES, one partial.
+  Not signed off by the user. M3-M6 stay in progress until the user looks at the screens.
+
+RUN 1 PASSED
+  Session setup (one title bar, engine and effort pickers), Ask, Plan -> Approve -> codex Build with checkpoint,
+  Stop, Rewind (files restored, branch and index untouched), restart persistence, Explorer, source control
+  (stage hunk, commit, branch picker), CodeGraph chip and install dialog (cancelled, nothing downloaded),
+  no console window.
+
+RUN 1 DEFECTS AND FIXES (each fix has a test that failed before)
+  1. Ctrl+S did not save. Handler lived only in the editor widget's render path.
+     Fix dc5a0d6 (handled at IDE level).
+  2. No conflict bar or reload when the file changed on disk. Open files were not watched.
+     Fix dc5a0d6 (disk watcher; clean buffer refreshes, dirty buffer shows the conflict bar).
+  3. No agent/user gutter marks. No repaint after the debounced diff finished.
+     Fix dc5a0d6.
+  4. cargo build was not green in the terminal. Inherited NO_COLOR / colour policy reached the PTY shell.
+     Fix 66fff1e. Test: cargo_build_output_has_colours (crates/forge-daemon/tests/terminals.rs).
+  5. Hydra heads were never created. Two root causes:
+     a. The "Opus leads Codex x2" lead ran on codex: the pair recipe's lead engine was never applied.
+        Fix 43e2363 (pair sessions lead with the recipe's lead engine; refused if not installed).
+     b. Codex needed per-tool MCP approval and rejected head creation.
+        Fix 848f644 (scoped Forge tools pre-approved per engine: codex mcp_servers.forge.tools.<tool>.approval_mode="approve",
+        opencode scoped permissions, claude scoped --allowedTools pinned by test; scoped tools only, no blanket approve).
+
+RUN 2 PASSED (real exe)
+  Ctrl+S saves; clean buffer refreshes in about 1.5 s on an external change; dirty buffer shows the conflict bar
+  in about 1.6 s and it survives Ctrl+S (disk keeps the external edit, Reload restores it); green agent mark after a
+  codex Build edit, amber mark after a user edit; green cargo output (Forge toolchain paths in the terminal);
+  real Claude-led pair spawned two codex heads with live cards, worktrees under proj/.forge/worktrees, interrupt of
+  one head, resume by Message, lead merged src/lib.rs as uncommitted changes (branch and HEAD untouched), head
+  worktrees cleaned up; Ask footer; index popup ("not installed", nothing installed); stage hunk + commit.
+  Workspace after the fixes: 616 passed, 16 skipped; clippy and fmt clean.
+
+PARTIALS AND OPEN
+  - Head Diff button showed nothing when clicked after both heads had closed. Fix in progress, not claimed.
+  - Ask cost: the footer shows the cost claude reports. A 3-token haiku Ask cost $0.1791, a 533-token one $0.1973:
+    the claude CLI bills about $0.18 per Ask whatever the length (likely its large system prompt cache-written on
+    each headless call). For cheap Ask, use an API-key backend or another engine; consider defaulting Ask to a
+    non-CLI backend when a key exists (user decision). The raw total_cost_usd is not stored, so this was inferred
+    from the stored microdollars and the spread across runs.
+  - The C: folder warning in the install dialog was not reached (the native picker could not be driven).
+  - Run 1 could not check the persistent-server Stop dev (the fixture exits at once).
+  - REA could not disassemble the exe (no Ghidra on this PC); runtime evidence is from the live window.
+  - Window drag, edge resize and exact narrow size remain covered by headless tests only.
+
+TESTER SIDE EFFECTS (recorded honestly)
+  - Run 1's terminal cargo used the user's G:\rust cargo home: Forge was launched without the Forge env, and D40
+    keeps the user's existing CARGO_HOME for their own shells. It touched G:\rust\cargo\.global-cache.
+    Not restored. Run 2 also started one cargo through G:\rust briefly before its C-watch baseline, so run 2
+    cannot certify that G:\rust was untouched for the whole session.
+  - Run 1's `cargo init` under G:\Forge\.tmp added a member to Forge's Cargo.toml. Reverted; an
+    exclude = [".tmp"] is being added so it cannot recur.
+  - C-watch: run 1 CHANGED 7 (5 unexplained C: directory mtimes, 2 G:\rust rows); run 2 CHANGED 3 unexplained
+    (.codex, AppData\Local\Packages, Temp\devin.exe-overflows). No NEW or REMOVED paths in either run. Which
+    process changed them is not established. No console window appeared in either run.
+  - The user's treeboss tool keeps its own git worktrees under C:\Users\andu0\.treeboss\worktrees (not Forge).
+    Still open for the user.
+
+EVIDENCE IDS (REA/evidence tools)
+  Run 1: investigation inv_b7b64263e0; e_631d363e79, e_f8dc9065a3; findings e_d3f34c58f7, e_03f92c6a47, e_5f9f8fb613, e_e208c2f970.
+  Run 2: investigation inv_d336e9e71a; e_798659bf92, e_68c542d08c, e_03b8168324, e_9d2ef02730; findings e_c70e11f860, e_224a9029bc.
