@@ -479,15 +479,14 @@ async fn explore_when_off_returns_install_hint() {
     assert_eq!(harness.finish().await, "");
 }
 
-
 #[tokio::test]
 async fn tools_list_full_vs_readonly_access() {
     for (access, mutating) in [
         (BrowserAccess::Full, true),
         (BrowserAccess::ReadOnly, false),
     ] {
-        let backend = FakeBackend::listing()
-            .with_scope(McpScope::index_only().with_browser(access));
+        let backend =
+            FakeBackend::listing().with_scope(McpScope::index_only().with_browser(access));
         let mut harness = Harness::start(backend);
         let list = harness
             .rpc(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
@@ -524,8 +523,8 @@ async fn tools_list_full_vs_readonly_access() {
 
 #[tokio::test]
 async fn not_installed_error_guides_install() {
-    let backend = FakeBackend::listing()
-        .with_scope(McpScope::index_only().with_browser(BrowserAccess::Full));
+    let backend =
+        FakeBackend::listing().with_scope(McpScope::index_only().with_browser(BrowserAccess::Full));
     backend.set_browser_reply(Err(BrowserError::NotInstalled));
     let mut harness = Harness::start(backend);
     let called = harness
@@ -539,23 +538,36 @@ async fn not_installed_error_guides_install() {
     let text = called["result"]["content"][0]["text"]
         .as_str()
         .expect("error text");
-    assert!(text.contains("Chrome for Testing is not installed"), "{text}");
-    assert!(text.contains("forge browser install --dest <dir>"), "{text}");
-    assert!(text.contains("Install in the Agent browser panel"), "{text}");
+    assert!(
+        text.contains("Chrome for Testing is not installed"),
+        "{text}"
+    );
+    assert!(
+        text.contains("forge browser install --dest <dir>"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Install in the Agent browser panel"),
+        "{text}"
+    );
     assert_eq!(harness.finish().await, "");
 }
 
 #[tokio::test]
 async fn screenshot_reply_has_image_block_and_path() {
-    let backend = FakeBackend::listing()
-        .with_scope(McpScope::index_only().with_browser(BrowserAccess::Full));
+    let backend =
+        FakeBackend::listing().with_scope(McpScope::index_only().with_browser(BrowserAccess::Full));
     backend.set_browser_reply(Ok(BrowserReply::Shot {
         png_path: std::path::PathBuf::from("shots/one.png"),
         png: b"png-bytes".to_vec(),
     }));
     let mut harness = Harness::start(backend.clone());
     let called = harness
-        .rpc(tool_call(1, "browser_screenshot", json!({"full_page":true})))
+        .rpc(tool_call(
+            1,
+            "browser_screenshot",
+            json!({"full_page":true}),
+        ))
         .await;
     assert_eq!(called["result"]["isError"], false);
     let content = called["result"]["content"].as_array().expect("content");

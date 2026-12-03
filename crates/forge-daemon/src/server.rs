@@ -747,7 +747,6 @@ async fn handle_request(
     }
 }
 
-
 async fn handle_browser_request(
     shared: &Shared,
     connection: &ConnectionState,
@@ -840,9 +839,7 @@ async fn handle_browser_request(
                         handle.abort();
                         Ok((BrowserServiceReply::Ok, None))
                     }
-                    None => Err(BrowserError::Refused(
-                        "unknown browser subscription".into(),
-                    )),
+                    None => Err(BrowserError::Refused("unknown browser subscription".into())),
                 }
             }
             BrowserRequest::Steer { session, text } => shared
@@ -895,7 +892,10 @@ async fn forward_browser(
     let frames = &mut subscription.frames;
     let initial_frame = frames.borrow_and_update().clone();
     if let Some(push) = initial_frame
-        && out.send(ServerMsg::Browser { sub, tab, push }).await.is_err()
+        && out
+            .send(ServerMsg::Browser { sub, tab, push })
+            .await
+            .is_err()
     {
         return;
     }

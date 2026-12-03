@@ -173,7 +173,14 @@ impl Client {
         let (closed_tx, closed) = watch::channel(false);
         let loop_pending = Arc::clone(&pending);
         let reader_task = tokio::spawn(async move {
-            read_loop(reader, loop_pending, events_tx, term_events_tx, browser_events_tx).await;
+            read_loop(
+                reader,
+                loop_pending,
+                events_tx,
+                term_events_tx,
+                browser_events_tx,
+            )
+            .await;
             closed_tx.send_replace(true);
         });
         Ok(Client {
@@ -451,9 +458,7 @@ impl Client {
         &self,
         project: ProjectId,
     ) -> Result<forge_core::browser::BrowserView, ClientError> {
-        let reply = self
-            .browser(None, BrowserRequest::View { project })
-            .await?;
+        let reply = self.browser(None, BrowserRequest::View { project }).await?;
         match reply.result {
             Ok(BrowserServiceReply::View { view }) => Ok(view),
             Ok(other) => unexpected(other),
@@ -478,9 +483,7 @@ impl Client {
     }
 
     /// The next ephemeral browser push of any browser subscription.
-    pub async fn next_browser_event(
-        &mut self,
-    ) -> Result<(SubId, TabId, BrowserPush), ClientError> {
+    pub async fn next_browser_event(&mut self) -> Result<(SubId, TabId, BrowserPush), ClientError> {
         self.browser_events
             .recv()
             .await

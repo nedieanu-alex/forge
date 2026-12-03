@@ -43,7 +43,9 @@ pub trait ToolBackend: Send {
     ) -> BoxFuture<'a, Result<Result<BrowserReply, BrowserError>, ToolError>> {
         let _ = call;
         Box::pin(async {
-            Err(ToolError::new("browser tools are not available on this backend"))
+            Err(ToolError::new(
+                "browser tools are not available on this backend",
+            ))
         })
     }
 }

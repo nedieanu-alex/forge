@@ -4,8 +4,7 @@
 
 use base64::Engine;
 use forge_core::browser::{
-    Assertion, BrowserCall, BrowserReply, DevicePreset, ElementState, HttpUrl, Key, Ref,
-    WaitTarget,
+    Assertion, BrowserCall, BrowserReply, DevicePreset, ElementState, HttpUrl, Key, Ref, WaitTarget,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};

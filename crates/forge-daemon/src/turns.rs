@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use forge_core::browser::BrowserAccess;
 use forge_core::agent::{
     AgentEvent, AgentMode, SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow,
 };
+use forge_core::browser::BrowserAccess;
 use forge_core::engine::{
     EngineErrorKind, EngineEvent, EngineKind, ResumeToken, TokenUsage, TurnEnd,
 };

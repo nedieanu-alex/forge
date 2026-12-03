@@ -225,11 +225,7 @@ impl BrowserService {
         let inner = Arc::new(ServiceInner {
             config,
             signins,
-            state: Mutex::new(ServiceState::new(
-                injected_cdp,
-                injected_child,
-                tab_base,
-            )),
+            state: Mutex::new(ServiceState::new(injected_cdp, injected_child, tab_base)),
             host_start_lock: tokio::sync::Mutex::new(()),
             tab_create_lock: tokio::sync::Mutex::new(()),
         });

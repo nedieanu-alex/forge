@@ -1135,7 +1135,9 @@ async fn head_cannot_write_outside_its_worktree() {
     assert!(tools.contains(&"mcp__forge__codegraph_explore".to_owned()));
     assert!(tools.contains(&"mcp__forge__browser_click".to_owned()));
     assert!(
-        tools.iter().all(|tool| !tool.starts_with("mcp__forge__subagent_")),
+        tools
+            .iter()
+            .all(|tool| !tool.starts_with("mcp__forge__subagent_")),
         "heads must not receive Hydra tools: {tools:?}"
     );
     assert_eq!(
