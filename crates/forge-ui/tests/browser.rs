@@ -6,9 +6,9 @@ use forge_core::browser::{BrowserInput, Control, ControlCmd, DevicePreset, TabId
 use forge_core::ipc_browser::ViewportHint;
 use forge_ui::browser::install::{BrowserInstallState, phase_to_install_state};
 use forge_ui::browser::{
-    BrowserPane, BrowserPortEvent, BrowserPortOperation, MoveCoalescer, RecordedBrowserCommand,
-    control_buttons, device_letterbox, map_to_page, may_forward_input, steer_status,
-    tab_segment_counts as count_segments,
+    BrowserAction, BrowserPane, BrowserPortEvent, BrowserPortOperation, MoveCoalescer,
+    RecordedBrowserCommand, control_buttons, device_letterbox, map_to_page, may_forward_input,
+    steer_status, tab_segment_counts as count_segments,
 };
 
 #[derive(Default)]
@@ -376,6 +376,55 @@ fn install_command_outcomes_update_dialog() {
     }]);
     assert!(!pane.install.installing);
     assert!(!pane.install_open);
+}
+
+#[test]
+fn vanished_selected_tab_unsubscribes_stale_subscription() {
+    use egui::{Context, RawInput};
+    use forge_core::browser::{BrowserPhase, BrowserView};
+    use forge_ui::browser::show_browser;
+    use forge_ui::theme::Theme;
+
+    let mut pane = BrowserPane::new();
+    pane.apply_events(vec![BrowserPortEvent::View(BrowserView {
+        installed_version: Some("158.0.8127.107".into()),
+        phase: BrowserPhase::Running { tabs: 0 },
+        tabs: Vec::new(),
+        steps: Vec::new(),
+    })]);
+    pane.subscribed_tab = Some(TabId(9));
+    let ctx = Context::default();
+    let theme = Theme::forge_dark();
+    let mut actions = Vec::new();
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))),
+        ..Default::default()
+    };
+    let mut full = ctx.run_ui(input, |ui| {
+        actions = show_browser(ui, &theme, &mut pane).actions;
+    });
+    full.textures_delta.clear();
+    assert!(
+        actions.contains(&BrowserAction::Unsubscribe { tab: TabId(9) }),
+        "the stale subscription must be withdrawn: {actions:?}"
+    );
+    assert_eq!(pane.subscribed_tab, None);
+}
+
+#[test]
+fn input_queue_error_becomes_a_visible_banner() {
+    use forge_ui::browser::BrowserCommandId;
+
+    let mut pane = BrowserPane::new();
+    pane.apply_events(vec![BrowserPortEvent::Command {
+        id: BrowserCommandId(0),
+        operation: BrowserPortOperation::Control,
+        result: Err("browser input was not sent".into()),
+    }]);
+    assert_eq!(
+        pane.blocked_notice.as_deref(),
+        Some("browser input was not sent")
+    );
 }
 
 #[test]

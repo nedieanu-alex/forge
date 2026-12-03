@@ -725,6 +725,9 @@ impl BrowserPane {
                         self.install.installing = false;
                         self.install.error = Some(error);
                     }
+                    (BrowserPortOperation::Control, Err(error)) => {
+                        self.blocked_notice = Some(error);
+                    }
                     _ => {}
                 },
             }

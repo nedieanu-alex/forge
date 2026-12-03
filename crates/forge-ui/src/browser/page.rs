@@ -178,6 +178,10 @@ fn key_mods(mods: egui::Modifiers) -> KeyMods {
 pub fn show_page(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut BrowserOutput) {
     let c = theme.colors;
     let Some(tab) = pane.selected_tab() else {
+        if let Some(old_tab) = pane.subscribed_tab.take() {
+            out.actions
+                .push(BrowserAction::Unsubscribe { tab: old_tab });
+        }
         ui.centered_and_justified(|ui| {
             ui.label(
                 RichText::new("No browser tab")

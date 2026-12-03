@@ -11,7 +11,7 @@ use forge_core::browser::{
     BrowserInput, BrowserPush, BrowserView, ControlCmd, DevicePreset, HttpUrl, TabId,
 };
 use forge_core::ipc_browser::{BrowserAdmin, BrowserRequest, BrowserServiceReply, ViewportHint};
-use forge_core::{Event, ProjectId, SessionId};
+use forge_core::{Event, ProjectId, SessionId, Topic};
 use forge_daemon::client::Client;
 use forge_paths::DataDir;
 use forge_ui::browser::{BrowserCommandId, BrowserPort, BrowserPortEvent, BrowserPortOperation};
@@ -21,7 +21,10 @@ const COMMAND_CAP: usize = 256;
 const SUB_COMMAND_CAP: usize = 64;
 const EVENT_CAP: usize = 512;
 const DRAIN_MAX: usize = 256;
-const RETRY: Duration = Duration::from_millis(250);
+const RETRY_MIN: Duration = Duration::from_millis(250);
+const RETRY_MAX: Duration = Duration::from_secs(3);
+const STABLE_CONNECTION: Duration = Duration::from_secs(5);
+const PROJECT_POLL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug)]
 enum LinkCommand {
@@ -405,6 +408,71 @@ impl Drop for BrowserLink {
     }
 }
 
+fn enqueue_input(
+    commands: &mpsc::Sender<LinkCommand>,
+    outbox: &EventQueue,
+    tab: TabId,
+    input: BrowserInput,
+) {
+    let coalescible = matches!(input, BrowserInput::Move { .. });
+    if commands.try_send(LinkCommand::Input { tab, input }).is_ok() {
+        return;
+    }
+    if coalescible {
+        return;
+    }
+    outbox.push(BrowserPortEvent::Command {
+        id: BrowserCommandId(0),
+        operation: BrowserPortOperation::Control,
+        result: Err("browser input queue full or disconnected; input was not sent".into()),
+    });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubscribeOutcome {
+    Subscribed,
+    MissingTab,
+    Failed,
+}
+
+fn apply_subscribe_outcome(
+    desired: &mut HashMap<TabId, ViewportHint>,
+    tab: TabId,
+    outcome: SubscribeOutcome,
+) {
+    if outcome == SubscribeOutcome::MissingTab {
+        desired.remove(&tab);
+    }
+}
+
+fn subscribe_error_outcome(error: &str) -> SubscribeOutcome {
+    if error.contains("browser tab not found") || error.contains("tab not found") {
+        SubscribeOutcome::MissingTab
+    } else {
+        SubscribeOutcome::Failed
+    }
+}
+
+struct ReconnectBackoff {
+    delay: Duration,
+}
+
+impl ReconnectBackoff {
+    fn new() -> Self {
+        Self { delay: RETRY_MIN }
+    }
+
+    fn failure(&mut self) -> Duration {
+        let delay = self.delay;
+        self.delay = (self.delay * 2).min(RETRY_MAX);
+        delay
+    }
+
+    fn success(&mut self) {
+        self.delay = RETRY_MIN;
+    }
+}
+
 impl BrowserPort for BrowserLink {
     fn view(&mut self, project: ProjectId) -> BrowserCommandId {
         self.issue(|id| LinkCommand::View { id, project })
@@ -415,7 +483,7 @@ impl BrowserPort for BrowserLink {
     }
 
     fn input(&mut self, tab: TabId, input: BrowserInput) {
-        let _ = self.commands.try_send(LinkCommand::Input { tab, input });
+        enqueue_input(&self.commands, &self.outbox, tab, input);
     }
 
     fn steer(&mut self, session: SessionId, text: String) -> BrowserCommandId {
@@ -498,9 +566,29 @@ async fn run_link(
     let _ = durable.await;
 }
 
+async fn interruptible_sleep(delay: Duration, shutdown: &mut watch::Receiver<bool>) -> bool {
+    tokio::select! {
+        () = tokio::time::sleep(delay) => false,
+        changed = shutdown.changed() => changed.is_err() || *shutdown.borrow(),
+    }
+}
+
+async fn backoff_after_disconnect(
+    backoff: &mut ReconnectBackoff,
+    connected_at: Instant,
+    shutdown: &mut watch::Receiver<bool>,
+) -> bool {
+    if connected_at.elapsed() >= STABLE_CONNECTION {
+        backoff.success();
+        return false;
+    }
+    interruptible_sleep(backoff.failure(), shutdown).await
+}
+
 async fn connect_retry(
     data: &DataDir,
     name: &str,
+    backoff: &mut ReconnectBackoff,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Option<Client> {
     loop {
@@ -511,13 +599,8 @@ async fn connect_retry(
             Ok(client) => return Some(client),
             Err(err) => tracing::debug!(%err, client = name, "browser link connect failed"),
         }
-        tokio::select! {
-            () = tokio::time::sleep(RETRY) => {}
-            changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() {
-                    return None;
-                }
-            }
+        if interruptible_sleep(backoff.failure(), shutdown).await {
+            return None;
         }
     }
 }
@@ -529,10 +612,14 @@ async fn command_worker(
     outbox: Arc<EventQueue>,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let mut backoff = ReconnectBackoff::new();
     loop {
-        let Some(client) = connect_retry(&data, "forge-ui-browser", &mut shutdown).await else {
+        let Some(client) =
+            connect_retry(&data, "forge-ui-browser", &mut backoff, &mut shutdown).await
+        else {
             return;
         };
+        let connected_at = Instant::now();
         let client = Arc::new(client);
         if let Some(project) = state.project() {
             spawn_refresh(
@@ -597,6 +684,9 @@ async fn command_worker(
                     }
                 }
             }
+        }
+        if backoff_after_disconnect(&mut backoff, connected_at, &mut shutdown).await {
+            return;
         }
     }
 }
@@ -681,14 +771,23 @@ async fn subscription_worker(
 ) {
     let mut desired: HashMap<TabId, ViewportHint> = HashMap::new();
     let mut subscriptions = SubscriptionMap::default();
+    let mut backoff = ReconnectBackoff::new();
     loop {
-        let Some(mut client) = connect_retry(&data, "forge-ui-browser-events", &mut shutdown).await
+        let Some(mut client) = connect_retry(
+            &data,
+            "forge-ui-browser-events",
+            &mut backoff,
+            &mut shutdown,
+        )
+        .await
         else {
             return;
         };
+        let connected_at = Instant::now();
         subscriptions.clear();
         for (tab, hint) in desired.clone() {
-            subscribe_one(&client, &mut subscriptions, tab, hint).await;
+            let outcome = subscribe_one(&client, &mut subscriptions, tab, hint).await;
+            apply_subscribe_outcome(&mut desired, tab, outcome);
         }
         loop {
             tokio::select! {
@@ -702,7 +801,8 @@ async fn subscription_worker(
                     match command {
                         SubscriptionCommand::Subscribe { tab, hint } => {
                             desired.insert(tab, hint);
-                            subscribe_one(&client, &mut subscriptions, tab, hint).await;
+                            let outcome = subscribe_one(&client, &mut subscriptions, tab, hint).await;
+                            apply_subscribe_outcome(&mut desired, tab, outcome);
                         }
                         SubscriptionCommand::Unsubscribe { tab } => {
                             desired.remove(&tab);
@@ -718,7 +818,8 @@ async fn subscription_worker(
                     }
                     if matches!(push, BrowserPush::Dropped) {
                         if let Some(hint) = desired.get(&tab).copied() {
-                            subscribe_one(&client, &mut subscriptions, tab, hint).await;
+                            let outcome = subscribe_one(&client, &mut subscriptions, tab, hint).await;
+                            apply_subscribe_outcome(&mut desired, tab, outcome);
                         }
                         continue;
                     }
@@ -728,6 +829,9 @@ async fn subscription_worker(
                 }
             }
         }
+        if backoff_after_disconnect(&mut backoff, connected_at, &mut shutdown).await {
+            return;
+        }
     }
 }
 
@@ -736,7 +840,7 @@ async fn subscribe_one(
     subscriptions: &mut SubscriptionMap,
     tab: TabId,
     hint: ViewportHint,
-) {
+) -> SubscribeOutcome {
     if let Some(old) = subscriptions.remove_tab(tab) {
         let _ = client
             .browser(None, BrowserRequest::Unsubscribe { sub: old })
@@ -747,11 +851,23 @@ async fn subscribe_one(
         .await
     {
         Ok(response) => match response.result {
-            Ok(BrowserServiceReply::Subscribed { sub }) => subscriptions.insert(tab, sub),
-            Ok(other) => tracing::debug!(?other, "unexpected browser subscribe reply"),
-            Err(err) => tracing::debug!(%err, "browser subscribe failed"),
+            Ok(BrowserServiceReply::Subscribed { sub }) => {
+                subscriptions.insert(tab, sub);
+                SubscribeOutcome::Subscribed
+            }
+            Ok(other) => {
+                tracing::debug!(?other, "unexpected browser subscribe reply");
+                SubscribeOutcome::Failed
+            }
+            Err(err) => {
+                tracing::debug!(%err, "browser subscribe failed");
+                subscribe_error_outcome(&err.to_string())
+            }
         },
-        Err(err) => tracing::debug!(%err, "browser subscribe request failed"),
+        Err(err) => {
+            tracing::debug!(%err, "browser subscribe request failed");
+            SubscribeOutcome::Failed
+        }
     }
 }
 
@@ -765,6 +881,47 @@ async fn unsubscribe_one(client: &Client, subscriptions: &mut SubscriptionMap, t
     }
 }
 
+async fn wait_for_project(
+    state: &LinkState,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Option<ProjectId> {
+    loop {
+        if *shutdown.borrow() {
+            return None;
+        }
+        if let Some(project) = state.project() {
+            return Some(project);
+        }
+        if interruptible_sleep(PROJECT_POLL, shutdown).await {
+            return None;
+        }
+    }
+}
+
+async fn prepare_durable_subscription(
+    client: &mut Client,
+    last_seq: &mut Option<forge_core::EventSeq>,
+    project: ProjectId,
+) -> bool {
+    if last_seq.is_none() {
+        match client.status().await {
+            Ok(status) => *last_seq = status.last_seq,
+            Err(err) => {
+                tracing::debug!(%err, "browser durable status failed");
+                return false;
+            }
+        }
+    }
+    if let Err(err) = client
+        .subscribe(*last_seq, Some(Topic::project(project)))
+        .await
+    {
+        tracing::debug!(%err, "browser durable subscribe failed");
+        return false;
+    }
+    true
+}
+
 async fn durable_worker(
     data: DataDir,
     refresh_tx: mpsc::Sender<LinkCommand>,
@@ -772,20 +929,26 @@ async fn durable_worker(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let mut last_seq = None;
+    let mut backoff = ReconnectBackoff::new();
     loop {
-        let Some(mut client) =
-            connect_retry(&data, "forge-ui-browser-durable", &mut shutdown).await
+        let Some(project) = wait_for_project(&state, &mut shutdown).await else {
+            return;
+        };
+        let Some(mut client) = connect_retry(
+            &data,
+            "forge-ui-browser-durable",
+            &mut backoff,
+            &mut shutdown,
+        )
+        .await
         else {
             return;
         };
-        if last_seq.is_none() {
-            let Ok(status) = client.status().await else {
-                continue;
-            };
-            last_seq = status.last_seq;
-        }
-        if let Err(err) = client.subscribe(last_seq, None).await {
-            tracing::debug!(%err, "browser durable subscribe failed");
+        let connected_at = Instant::now();
+        if !prepare_durable_subscription(&mut client, &mut last_seq, project).await {
+            if backoff_after_disconnect(&mut backoff, connected_at, &mut shutdown).await {
+                return;
+            }
             continue;
         }
         loop {
@@ -798,13 +961,14 @@ async fn durable_worker(
                 event = client.next_event() => {
                     let Ok((_sub, event)) = event else { break; };
                     last_seq = Some(event.seq);
-                    if durable_browser_project(&event).is_some()
-                        && durable_browser_project(&event) == state.project()
-                    {
+                    if durable_browser_project(&event) == Some(project) {
                         let _ = refresh_tx.try_send(LinkCommand::RefreshView);
                     }
                 }
             }
+        }
+        if backoff_after_disconnect(&mut backoff, connected_at, &mut shutdown).await {
+            return;
         }
     }
 }
@@ -988,5 +1152,112 @@ mod tests {
                 read_at: Some(44),
             }
         ));
+    }
+
+    fn key_up() -> BrowserInput {
+        BrowserInput::Key {
+            down: false,
+            key: "a".into(),
+            code: "KeyA".into(),
+            mods: forge_core::browser::KeyMods::default(),
+            text: None,
+        }
+    }
+
+    #[test]
+    fn full_input_queue_never_drops_key_up() {
+        let (move_commands, _move_rx) = mpsc::channel(1);
+        move_commands
+            .try_send(LinkCommand::Stop)
+            .expect("fill input channel");
+        let move_outbox = EventQueue::new();
+        enqueue_input(
+            &move_commands,
+            &move_outbox,
+            TabId(8),
+            BrowserInput::Move { x: 4, y: 5 },
+        );
+        assert!(
+            move_outbox.drain(Duration::from_secs(1)).is_empty(),
+            "mouse moves are coalescible and may be dropped without an error banner"
+        );
+
+        let (commands, _rx) = mpsc::channel(1);
+        commands
+            .try_send(LinkCommand::Stop)
+            .expect("fill input channel");
+        let outbox = EventQueue::new();
+        enqueue_input(&commands, &outbox, TabId(8), key_up());
+        let events = outbox.drain(Duration::from_secs(1));
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                BrowserPortEvent::Command { result: Err(error), .. }
+                    if error.contains("input") && error.contains("not sent")
+            )),
+            "a key-up that cannot enter a full queue must produce a visible error: {events:?}"
+        );
+    }
+
+    #[test]
+    fn durable_worker_backs_off_when_daemon_is_down() {
+        let mut backoff = ReconnectBackoff::new();
+        let delays = [
+            backoff.failure(),
+            backoff.failure(),
+            backoff.failure(),
+            backoff.failure(),
+            backoff.failure(),
+        ];
+        assert_eq!(
+            delays,
+            [
+                Duration::from_millis(250),
+                Duration::from_millis(500),
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                Duration::from_secs(3),
+            ]
+        );
+        assert_eq!(backoff.failure(), Duration::from_secs(3));
+        backoff.success();
+        assert_eq!(backoff.failure(), Duration::from_millis(250));
+    }
+
+    #[test]
+    fn closed_tab_leaves_desired_set() {
+        let mut desired = HashMap::new();
+        desired.insert(
+            TabId(4),
+            ViewportHint {
+                width: 800,
+                height: 600,
+            },
+        );
+        assert_eq!(
+            subscribe_error_outcome("browser tab not found"),
+            SubscribeOutcome::MissingTab
+        );
+        assert_eq!(
+            subscribe_error_outcome("browser backend: socket closed"),
+            SubscribeOutcome::Failed
+        );
+        apply_subscribe_outcome(&mut desired, TabId(4), SubscribeOutcome::MissingTab);
+        assert!(
+            !desired.contains_key(&TabId(4)),
+            "a tab the daemon says is gone must not be resubscribed forever"
+        );
+        desired.insert(
+            TabId(5),
+            ViewportHint {
+                width: 800,
+                height: 600,
+            },
+        );
+        apply_subscribe_outcome(&mut desired, TabId(5), SubscribeOutcome::Failed);
+        assert!(
+            desired.contains_key(&TabId(5)),
+            "transient subscribe failures still retry after reconnect"
+        );
     }
 }

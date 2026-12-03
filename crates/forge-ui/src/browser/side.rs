@@ -74,16 +74,12 @@ pub fn show_side(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
                     StepOutcome::Failed => c.error,
                     StepOutcome::User => c.border_focus,
                 };
-                let dot = egui::Rect::from_center_size(
-                    egui::pos2(
-                        ui.cursor().left() + theme.space.s8,
-                        ui.cursor().center().y + theme.space.s6,
-                    ),
+                let (dot, _) = ui.allocate_exact_size(
                     egui::vec2(theme.sizes.chip_dot_large, theme.sizes.chip_dot_large),
+                    egui::Sense::hover(),
                 );
                 ui.painter()
                     .circle_filled(dot.center(), theme.sizes.chip_dot_large / 2.0, color);
-                ui.add_space(theme.sizes.chip_dot_large + theme.space.s8);
                 ui.label(
                     RichText::new(format!("{} {}", step.tool, step.what))
                         .font(font_regular(theme.text.dense))
