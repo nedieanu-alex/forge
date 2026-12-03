@@ -1,0 +1,60 @@
+M7 S5 live Chrome evidence (acceptance slice)
+Date: 2026-12-03 UTC
+Machine: Windows, dev PC
+Worker: trb/worker/d30d0cb0d1
+
+Scope note: an earlier M7 slice already ran both ignored live tests end to end
+and recorded full evidence in docs/evidence/M7/live-chrome.txt (same day, same
+machine). This file records the S5 verification run and what could and could
+not be re-measured.
+
+live_chrome_headless_profile_cdp_frame_and_no_window (H2-H5 launch proof)
+
+Command: cargo nextest run -p forge-browser --test live --run-ignored ignored-only -E 'test(live_chrome_headless)'
+  with FORGE_CFT_BINARY=G:\Forge\.tools\chrome\chrome-for-testing-158.0.8127.107\chrome-win64\chrome.exe
+Result: PASS (measured). Run twice: 1.738 s and 1.074 s wall for the whole
+  launch-DevToolsActivePort-CDP-navigate-screencast-evaluate-close sequence.
+Measured output of the second run:
+- console=absent
+- visible_main_windows=0
+- chrome_processes=12 while running
+- profile=G:\Forge\.tmp\.tmpQ0jB6g\project\.forge\browser\profile (inside the project, not on C:)
+- cdp=navigate-load-screencast-frame-evaluate-ok
+After the run: 0 processes whose executable path is the pinned Chrome for
+Testing binary remained (measured with Get-CimInstance).
+The test itself asserts: --headless=new launch shows no console and no visible
+main window, DevToolsActivePort lives in <project>\.forge\browser\profile, a
+JPEG screencast frame (>100 base64 bytes) arrives and is acknowledged, the
+loopback fixture loads (Page.loadEventFired) and document text evaluates.
+
+live_installs_pinned_win64_archive (H1 install proof)
+
+NOT re-run in this slice (measured blocker, not a failure): the test requires
+FORGE_CFT_ARCHIVE, the original chrome-win64.zip, and the pin carries a SHA-256
+so a repacked zip cannot substitute. The archive was deliberately deleted after
+pin verification (see live-chrome.txt cleanup note) and this slice's brief
+forbids downloading anything. Prior measured evidence stands in
+docs/evidence/M7/live-chrome.txt: PASS 3.38 s, installer hashed the streamed
+archive, installed to G:\Forge\.tools\chrome\chrome-for-testing-158.0.8127.107.
+The install path is additionally covered end to end in this slice by the new
+non-live acceptance test crates/forge-app/tests/browser_e2e.rs
+(browser_e2e_install_open_drive_takeover_stop), which runs
+install_chrome_archive against a loopback server with a test pin.
+
+Popup folding, dialogs, file chooser: not exercised (measured absence). Neither
+ignored live test opens popups, JS dialogs or file choosers; those behaviours
+are covered only by non-live FakeCdp tests.
+
+C: watch result for this slice's runs
+
+Snapshots m7s5-before (23775 rows) and m7s5-after (23781 rows), diff at
+G:\Forge\.tmp\c-watch\diff-m7s5-before-m7s5-after.txt.
+Diff: NEW 5, REMOVED 0, CHANGED 3, EXPLAINED 4.
+Every unexplained row is the Devin CLI harness's own output folder
+(C:\Users\andu0\AppData\Local\Temp\devin.exe-overflows\* directory entries and
+mtime churn) plus one pre-existing collab_low directory mtime whose change
+timestamp (12:21) predates the test window (17:03-17:04) entirely. No row is
+attributable to Chrome or Forge: zero Chrome-attributable C: writes (measured).
+In particular the cr.sb.net network-service sandbox profile under
+%LocalAppData%\Packages did not appear or change, consistent with the
+NetworkServiceSandbox flag fix recorded in live-chrome.txt.

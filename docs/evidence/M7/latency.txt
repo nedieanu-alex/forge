@@ -1,0 +1,22 @@
+M7 latency numbers
+Date: 2026-12-03 UTC
+Worker: trb/worker/d30d0cb0d1
+
+Input-to-frame latency: NOT MEASURED. Neither the ignored live tests nor any
+tracing span in forge-browser exposes an input-event-to-screencast-frame
+timing. The screencast flow (Page.startScreencast, Page.screencastFrame,
+Page.screencastFrameAck) is proven functional in the live test, but no latency
+instrumentation exists to quote. Measuring this needs a new probe (timed
+Input.dispatch* followed by frame receipt), which is outside this slice.
+
+Device preset switch time: NOT MEASURED. The live tests do not exercise
+SetDevice / Emulation.setDeviceMetricsOverride switching, and no timing exists
+for it. Covered functionally only in non-live FakeCdp tests.
+
+DevToolsActivePort timing: NOT MEASURED as a separate number. The live test
+polls for the file without recording elapsed time. An upper bound can be
+inferred (inferred, not measured): the whole test binary - process launch,
+DevToolsActivePort, CDP connect, target attach, navigation, first screencast
+frame, evaluate, close - completed in 1.074 s wall (measured) on the second
+run, so launch-to-port is well under a second on this machine, but the exact
+split was not recorded.
