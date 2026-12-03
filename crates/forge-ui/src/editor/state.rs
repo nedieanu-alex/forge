@@ -214,6 +214,17 @@ impl Editor {
         self.document.save(mode)
     }
 
+    /// Reload from disk, discarding unsaved edits. The shell uses this only after an
+    /// explicit user choice in the save-conflict bar.
+    pub fn reload_discarding_changes(&mut self) -> Result<(), OpenError> {
+        self.document.reload_discarding_changes()?;
+        self.cursor = 0;
+        self.selection_anchor = None;
+        self.drag_anchor = None;
+        self.x_scroll_chars = 0;
+        Ok(())
+    }
+
     /// Set the checkpoint text produced by the latest agent turn.
     pub fn set_agent_base(&mut self, text: impl Into<String>) {
         self.agent_base = Some(text.into());

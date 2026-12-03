@@ -65,6 +65,48 @@ impl Tabs {
         self.editors.get_mut(self.active)
     }
 
+    /// Active editor without mutation.
+    pub fn active_editor_ref(&self) -> Option<&Editor> {
+        self.editors.get(self.active)
+    }
+
+    /// Editor at one tab index.
+    pub fn editor(&self, index: usize) -> Option<&Editor> {
+        self.editors.get(index)
+    }
+
+    /// Mutable editor at one tab index.
+    pub fn editor_mut(&mut self, index: usize) -> Option<&mut Editor> {
+        self.editors.get_mut(index)
+    }
+
+    /// Number of open tabs.
+    pub fn len(&self) -> usize {
+        self.editors.len()
+    }
+
+    /// Whether there are no open tabs.
+    pub fn is_empty(&self) -> bool {
+        self.editors.is_empty()
+    }
+
+    /// Focus the tab for `path` if it is already open.
+    pub fn activate_path(&mut self, path: &Path) -> Option<usize> {
+        let index = self
+            .editors
+            .iter()
+            .position(|editor| editor.document().path() == path)?;
+        self.active = index;
+        Some(index)
+    }
+
+    /// Active tab path.
+    pub fn active_path(&self) -> Option<&Path> {
+        self.editors
+            .get(self.active)
+            .map(|editor| editor.document().path())
+    }
+
     /// All editors.
     pub fn editors(&self) -> &[Editor] {
         &self.editors
@@ -111,6 +153,13 @@ impl Tabs {
     fn tab_strip(&mut self, ui: &mut Ui, theme: &Theme, output: &mut TabsOutput) {
         let c = theme.colors;
         let height = theme.sizes.tab_bar;
+        let strip = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
+        ui.painter().rect_filled(strip, 0.0, c.panel);
+        ui.painter().hline(
+            strip.x_range(),
+            strip.bottom() - 0.5,
+            Stroke::new(1.0, c.border),
+        );
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             for index in 0..self.editors.len() {

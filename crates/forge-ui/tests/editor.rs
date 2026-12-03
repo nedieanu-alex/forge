@@ -124,6 +124,21 @@ fn save_detects_external_change() {
 }
 
 #[test]
+fn explicit_reload_discards_dirty_conflict_buffer() {
+    let path = temp_file("reload.txt", b"original\n");
+    let mut editor = Editor::open(&path).expect("open");
+    editor.insert_text("mine\n").expect("edit");
+    fs::write(&path, b"external\n").expect("external write");
+    assert_eq!(editor.save().expect("save result"), SaveOutcome::Conflict);
+    editor
+        .reload_discarding_changes()
+        .expect("explicit discard reload");
+    assert_eq!(editor.document().text(), "external\n");
+    assert!(!editor.document().is_dirty());
+    cleanup(&path);
+}
+
+#[test]
 fn save_preserves_crlf() {
     let path = temp_file("crlf.txt", b"one\r\ntwo\r\n");
     let mut editor = Editor::open(&path).expect("open");

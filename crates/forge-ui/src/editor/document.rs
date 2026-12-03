@@ -498,6 +498,13 @@ impl Document {
         if self.is_dirty() {
             return Ok(false);
         }
+        self.reload_discarding_changes()?;
+        Ok(true)
+    }
+
+    /// Reload from disk even when local edits are dirty. Call this only after the user
+    /// explicitly chooses to discard those edits.
+    pub fn reload_discarding_changes(&mut self) -> Result<(), OpenError> {
         let fresh = Self::open(&self.path)?;
         self.rope = fresh.rope;
         self.line_ending = fresh.line_ending;
@@ -508,7 +515,7 @@ impl Document {
         self.saved_revision = self.revision;
         self.undo.clear();
         self.redo.clear();
-        Ok(true)
+        Ok(())
     }
 
     fn serialize(&self) -> Vec<u8> {

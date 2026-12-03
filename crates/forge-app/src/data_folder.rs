@@ -229,12 +229,13 @@ mod tests {
         std::fs::create_dir_all(&exe).expect("exe dir");
         pointer_to_system_root(&exe);
         let good = root.join("good");
-        let chooser = Fake::new(vec![Some(good.clone())], vec![false]);
+        let chooser = Fake::new(vec![Some(good.clone())], vec![false, true]);
         let got = resolve_with(None, &exe, &chooser)
             .expect("ok")
             .expect("some");
         assert_eq!(got.root(), good);
-        assert_eq!(chooser.confirms.get(), 1);
+        let confirms = 1 + u32::from(resolve::is_on_system_drive(&good));
+        assert_eq!(chooser.confirms.get(), confirms);
         assert_eq!(chooser.asked.get(), 1, "asked again after the no");
         assert_eq!(resolve::read_pointer(&exe).expect("read"), Some(good));
     }

@@ -197,7 +197,8 @@ impl GutterJob {
             self.seen_key = key;
             self.changed_at = Instant::now();
         }
-        if self.changed_at.elapsed() < GUTTER_DEBOUNCE
+        let initial = self.marks.is_none() && self.requested.is_none();
+        if (!initial && self.changed_at.elapsed() < GUTTER_DEBOUNCE)
             || self.requested == Some(key)
             || self.marks.as_ref().is_some_and(|(k, _)| *k == key)
         {
