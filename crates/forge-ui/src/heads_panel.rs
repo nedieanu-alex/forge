@@ -285,11 +285,23 @@ fn head_card(
             ui.add_space(10.0);
             ui.spacing_mut().item_spacing.x = 6.0;
             let running = head.row.phase == HeadPhase::Running;
-            if small_button(ui, theme, "❚❚ Interrupt", running).clicked() {
-                actions.push(HeadsAction::Interrupt {
-                    lead,
-                    head: head.row.id,
-                });
+            let paused = head.row.phase == HeadPhase::Paused;
+            let interrupt_label = if paused {
+                "▶ Resume"
+            } else {
+                "❚❚ Interrupt"
+            };
+            if small_button(ui, theme, interrupt_label, running || paused).clicked() {
+                if running {
+                    actions.push(HeadsAction::Interrupt {
+                        lead,
+                        head: head.row.id,
+                    });
+                } else {
+                    // A paused head resumes through Message; open the inline input so the user
+                    // can choose what it should do next rather than inventing a prompt.
+                    head.message_open = true;
+                }
             }
             if small_button(ui, theme, "Message", !dimmed).clicked() {
                 head.message_open = !head.message_open;
@@ -300,12 +312,15 @@ fn head_card(
                     head: head.row.id,
                 });
             }
-            if small_button(ui, theme, "Open ↗", head.row.branch.is_some()).clicked() {
-                actions.push(HeadsAction::Open {
-                    lead,
-                    head: head.row.id,
-                });
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(10.0);
+                if small_button(ui, theme, "Open ↗", head.row.branch.is_some()).clicked() {
+                    actions.push(HeadsAction::Open {
+                        lead,
+                        head: head.row.id,
+                    });
+                }
+            });
         });
         if head.message_open {
             ui.horizontal(|ui| {

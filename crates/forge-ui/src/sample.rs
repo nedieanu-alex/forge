@@ -289,6 +289,15 @@ pub fn sample_diff_view() -> DiffViewState {
         patch: "diff --git a/src/lib/posts.ts b/src/lib/posts.ts\n--- a/src/lib/posts.ts\n+++ b/src/lib/posts.ts\n@@ -8,7 +8,11 @@\n-export function getPosts() {\n-  return posts.sort(byDate)\n+export function getPosts(page = 1) {\n+  const clamped = Math.max(1, page)\n+  const start = (clamped - 1) * 10\n+  return posts.sort(byDate).slice(start, start + 10)\n }\n+export function pageCount() {\n+  return Math.ceil(posts.length / 10)\n+}\ndiff --git a/src/app/blog/page.tsx b/src/app/blog/page.tsx\n--- a/src/app/blog/page.tsx\n+++ b/src/app/blog/page.tsx\n@@ -3,6 +3,8 @@\n export default function BlogPage({ searchParams }) {\n-  const posts = getPosts()\n+  const page = Number(searchParams.page ?? 1)\n+  const posts = getPosts(page)\n   return <PostList posts={posts} />\n}".to_owned(),
         truncated: false,
     })
+    .with_head_row(&sample_head(
+        1,
+        21,
+        "worker",
+        HeadPhase::Running,
+        "editing src/lib/posts.ts",
+        31,
+        4,
+    ))
 }
 
 /// The sample agent state for `--screenshot` and headless shell tests.

@@ -11,12 +11,26 @@ use crate::theme::{Theme, font_regular, font_semibold};
 pub struct DiffViewState {
     diff: HeadDiff,
     selected: usize,
+    role: Option<String>,
+    branch: Option<String>,
 }
 
 impl DiffViewState {
     /// Wrap one daemon diff reply.
     pub fn new(diff: HeadDiff) -> Self {
-        Self { diff, selected: 0 }
+        Self {
+            diff,
+            selected: 0,
+            role: None,
+            branch: None,
+        }
+    }
+
+    /// Add the head row metadata the diff reply itself does not carry.
+    pub fn with_head_row(mut self, row: &forge_core::hydra::HeadRow) -> Self {
+        self.role = Some(row.role.as_str().to_owned());
+        self.branch = row.branch.clone();
+        self
     }
 
     /// Per-file stats.
@@ -74,8 +88,17 @@ pub fn show_diff_view(ui: &mut Ui, theme: &Theme, view: &mut DiffViewState) -> b
         if back.clicked() {
             close = true;
         }
+        let mut title = format!("Head {}", view.diff.head.0);
+        if let Some(role) = &view.role {
+            title.push_str(" · ");
+            title.push_str(role);
+        }
+        if let Some(branch) = &view.branch {
+            title.push_str(" · ");
+            title.push_str(branch);
+        }
         ui.label(
-            RichText::new(format!("Head {}", view.diff.head.0))
+            RichText::new(title)
                 .font(font_semibold(theme.text.dense))
                 .color(c.text),
         );

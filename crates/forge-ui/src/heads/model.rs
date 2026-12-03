@@ -109,15 +109,18 @@ impl HeadsModel {
         match event {
             HeadEvent::Created { head } => {
                 let id = head.id;
+                let is_new = !self.heads.contains_key(&id);
                 let entry = self
                     .heads
                     .entry(id)
                     .or_insert_with(|| HeadUi::new(head.clone()));
                 entry.row = head.clone();
-                entry.lines.push(
-                    HeadLineKind::Notice,
-                    format!("created as {}", head.slug.as_str()),
-                );
+                if is_new {
+                    entry.lines.push(
+                        HeadLineKind::Notice,
+                        format!("created as {}", head.slug.as_str()),
+                    );
+                }
             }
             HeadEvent::Phase { head, phase } => {
                 if let Some(entry) = self.heads.get_mut(head) {

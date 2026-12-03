@@ -328,7 +328,16 @@ impl AgentState {
                             .apply_list(view.clone());
                     }
                     forge_core::hydra::HeadReply::Diff(diff) => {
-                        self.diff_view = Some(DiffViewState::new(diff.clone()));
+                        let mut view = DiffViewState::new(diff.clone());
+                        if let Some(row) = self
+                            .heads
+                            .get(lead)
+                            .and_then(|model| model.head(diff.head))
+                            .map(|head| head.row.clone())
+                        {
+                            view = view.with_head_row(&row);
+                        }
+                        self.diff_view = Some(view);
                     }
                     forge_core::hydra::HeadReply::Interrupted(row)
                     | forge_core::hydra::HeadReply::Sent(row) => {
@@ -603,7 +612,18 @@ pub fn hydra_status_text(lead_running: bool, model: &HeadsModel) -> Option<Strin
     } else {
         "Lead waiting".to_owned()
     }];
-    for head in rows.into_iter().take(3) {
+    for head in rows
+        .into_iter()
+        .filter(|head| {
+            !matches!(
+                head.row.phase,
+                forge_core::hydra::HeadPhase::Paused
+                    | forge_core::hydra::HeadPhase::Done
+                    | forge_core::hydra::HeadPhase::Closed
+            )
+        })
+        .take(3)
+    {
         parts.push(format!(
             "{} {}",
             head_display_name(&head.row),
