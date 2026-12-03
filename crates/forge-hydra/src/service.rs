@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use forge_core::agent::{AgentMode, StartTurn, TurnId, TurnRow};
+use forge_core::agent::{AgentMode, SessionPatch, SessionSettings, StartTurn, TurnId, TurnRow};
 use forge_core::engine::TurnEnd;
 use forge_core::hydra::{
     Access, Actor, CreateHead, HeadCall, HeadDiff, HeadDiffFile, HeadError, HeadEvent, HeadId,
@@ -294,6 +294,25 @@ impl HeadService {
         let project = lead_row.session.project;
         let head_session = store_call(&self.inner.store, move |s| {
             s.create_session(project, &title)
+        })
+        .await?;
+        let settings = SessionSettings {
+            engine: spec.engine,
+            model: spec.model.clone(),
+            effort: spec.effort.clone(),
+            ask_model: (head_role.access == Access::ReadOnly)
+                .then(|| spec.model.clone())
+                .flatten(),
+            ..SessionSettings::default()
+        };
+        store_call(&self.inner.store, move |s| {
+            s.update_session(
+                head_session.id,
+                &SessionPatch {
+                    settings: Some(settings),
+                    ..SessionPatch::default()
+                },
+            )
         })
         .await?;
 
@@ -1065,6 +1084,8 @@ impl HeadService {
 async fn monitor_turn(inner: Arc<Inner>, head: HeadId, session: SessionId, turn: TurnId) {
     let mut ended = inner.turns.ended();
     let mut after = None;
+    let stats_context = live_stats_context(&inner, head).await;
+    let mut last_stats = Instant::now();
     let row = loop {
         if let Ok(events) = store_call(&inner.store, move |s| {
             s.events_after(after, Some(&Topic::session(session)), 100)
@@ -1082,6 +1103,47 @@ async fn monitor_turn(inner: Arc<Inner>, head: HeadId, session: SessionId, turn:
                         state.now = Some(now);
                     }
                 }
+            }
+        }
+        if let Some((rec, project_root, worktree)) = &stats_context
+            && last_stats.elapsed() >= Duration::from_secs(2)
+        {
+            last_stats = Instant::now();
+            match refresh_stats(&inner, rec, project_root, worktree).await {
+                Ok(stats) => {
+                    let changed = {
+                        let mut live_guard = inner.live.lock().await;
+                        if let Some(live) = live_guard.get_mut(&head)
+                            && live.turn == Some(turn)
+                            && (live.added, live.removed, live.commits)
+                                != (stats.0, stats.1, stats.2)
+                        {
+                            live.added = stats.0;
+                            live.removed = stats.1;
+                            live.commits = stats.2;
+                            live.files = stats.3.clone();
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if changed
+                        && let Err(err) = publish_to(
+                            &inner,
+                            HeadEvent::Stats {
+                                head,
+                                added: stats.0,
+                                removed: stats.1,
+                                commits: stats.2,
+                            },
+                            rec.lead,
+                        )
+                        .await
+                    {
+                        tracing::warn!(%err, "head stats event could not be published");
+                    }
+                }
+                Err(err) => tracing::debug!(%err, "live head stats refresh failed"),
             }
         }
         let found = store_call(&inner.store, move |s| s.turns(session))
@@ -1287,6 +1349,36 @@ async fn process_turn_end(
     Ok(())
 }
 
+async fn live_stats_context(
+    inner: &Arc<Inner>,
+    head: HeadId,
+) -> Option<(HeadRecord, PathBuf, PathBuf)> {
+    let rec = store_call(&inner.store, move |s| s.head(head)).await.ok()?;
+    let head_role = role(&rec.role)?;
+    if head_role.access != Access::Edit || rec.branch.is_none() {
+        return None;
+    }
+    let lead = rec.lead;
+    let lead_row = store_call(&inner.store, move |s| s.session_row(lead))
+        .await
+        .ok()?;
+    let project = lead_row.session.project;
+    let project_root = store_call(&inner.store, move |s| {
+        s.projects().and_then(|projects| {
+            projects
+                .into_iter()
+                .find(|row| row.id == project)
+                .map(|row| row.root)
+                .ok_or(StoreError::NotFound("project"))
+        })
+    })
+    .await
+    .ok()?;
+    let dirs = ProjectDirs::open(&project_root).ok()?;
+    let worktree = dirs.head_worktree(rec.slug.as_str());
+    Some((rec, project_root, worktree))
+}
+
 async fn refresh_stats(
     inner: &Inner,
     rec: &HeadRecord,
@@ -1302,7 +1394,11 @@ async fn refresh_stats(
             .await?
             .ok_or(forge_git::GitError::NoMergeBase)?,
     };
-    let patch = inner.git.diff_patch(project_root, &base, &tip).await?;
+    let current_tree = inner.git.tree_oid(worktree).await?;
+    let patch = inner
+        .git
+        .diff_patch(project_root, &base, &current_tree)
+        .await?;
     let commits = inner.git.commit_count(project_root, &base, &tip).await?;
     Ok((
         patch.numstat().added,

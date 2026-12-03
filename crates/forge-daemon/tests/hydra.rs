@@ -387,6 +387,31 @@ async fn reader_head_runs_in_lead_checkout_read_only() {
 }
 
 #[tokio::test]
+async fn read_only_head_uses_its_recipe_model() {
+    let h = harness("reader-model").await;
+    let mut settings = h.store.session_row(h.lead).unwrap().settings;
+    settings.pair = Some(forge_core::hydra::RecipeId::try_from("opus-sonnet").unwrap());
+    h.store
+        .update_session(
+            h.lead,
+            &SessionPatch {
+                settings: Some(settings),
+                ..SessionPatch::default()
+            },
+        )
+        .unwrap();
+    let row = created(&h, "reviewer", "review this").await;
+    wait_all(&h, Some(vec![row.id])).await;
+    let requests = h.driver.requests();
+    let head_req = requests
+        .iter()
+        .find(|(_, engine, _)| *engine == EngineKind::Claude)
+        .unwrap();
+    assert_eq!(head_req.2.model.as_deref(), Some("sonnet"));
+    assert_eq!(head_req.2.mode, TurnMode::ReadOnly);
+}
+
+#[tokio::test]
 async fn wait_any_returns_first_finished() {
     let h = harness("wait-any").await;
     let done = created(&h, "worker", "write-file").await;
@@ -395,6 +420,32 @@ async fn wait_any_returns_first_finished() {
     assert_eq!(result.settled.len(), 1);
     assert_eq!(result.settled[0].row.id, done.id);
     assert!(result.pending.contains(&hanging.id));
+}
+
+#[tokio::test]
+async fn stats_stream_while_head_is_running() {
+    let h = harness("live-stats").await;
+    let row = created(&h, "worker", "write-file HANGTURN").await;
+    for _ in 0..90 {
+        let events = h
+            .store
+            .events_after(None, Some(&forge_core::Topic::heads(h.lead)), 200)
+            .unwrap();
+        let streamed = events.iter().any(|event| {
+            matches!(
+                serde_json::from_value::<forge_core::hydra::HeadEvent>(event.payload.clone()),
+                Ok(forge_core::hydra::HeadEvent::Stats { head, added, .. })
+                    if head == row.id && added > 0
+            )
+        });
+        if streamed {
+            call(&h, HeadCall::Interrupt { head: row.id }).await;
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    call(&h, HeadCall::Interrupt { head: row.id }).await;
+    panic!("no live stats event was published for the running head");
 }
 
 #[tokio::test]
