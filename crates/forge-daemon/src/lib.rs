@@ -17,6 +17,7 @@ pub mod hub;
 mod lock;
 pub mod repo;
 mod server;
+pub mod terminals;
 mod token;
 mod transport;
 pub mod turns;

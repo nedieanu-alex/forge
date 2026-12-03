@@ -11,6 +11,7 @@ use forge_core::ipc::{
     ClientMsg, DaemonStatus, IpcError, IpcErrorCode, PROTOCOL_VERSION, Reply, Request, ServerMsg,
     SubId,
 };
+use forge_core::ipc_term::{TermReply, TermRequest};
 use forge_core::now_ms;
 use forge_git::Checkpointer;
 use forge_paths::fence::ProcessFence;
@@ -23,6 +24,7 @@ use crate::frame::{FrameRead, read_frame, write_frame};
 use crate::hub::{EventHub, blocking};
 use crate::lock::InstanceLock;
 use crate::repo::RepoService;
+use crate::terminals::{TerminalError, Terminals};
 use crate::token::Token;
 use crate::transport::{BoxIo, Listener};
 use crate::turns::{CliTurnDriver, TurnDriverError, TurnError, TurnService};
@@ -39,6 +41,7 @@ struct Shared {
     hub: Arc<EventHub>,
     turns: TurnService,
     repo: RepoService,
+    terminals: Terminals,
     store: Arc<dyn Store>,
     token: Token,
     started_at_ms: i64,
@@ -135,10 +138,12 @@ pub async fn serve_locked(
     );
     turns.close_open_turns().await?;
     let repo = RepoService::new(repo_git, turns.clone());
+    let terminals = Terminals::new(config.busy.clone(), Arc::clone(&hub));
     let shared = Arc::new(Shared {
         hub,
         turns,
         repo,
+        terminals,
         store,
         token,
         started_at_ms: now_ms(),
@@ -179,6 +184,7 @@ pub async fn serve_locked(
     }
     tracing::info!("daemon stopping");
     shared.turns.shutdown().await;
+    shared.terminals.close_all();
     shared.shutdown.send_replace(true);
     accept_task.abort();
     let _ = accept_task.await;
@@ -369,14 +375,31 @@ async fn handle_one_request(
         Ok((reply, sub)) => (Ok(reply), sub),
         Err(err) => (Err(err), None),
     };
-    let release = if let Some((sub, subscription)) = pending_sub {
+    let release = if let Some(pending) = pending_sub {
         let (release, wait) = oneshot::channel();
         let forward_out = out.clone();
-        let task = tokio::spawn(async move {
-            if wait.await.is_ok() {
-                forward_events(sub, subscription, forward_out).await;
+        let (sub, task) = match pending {
+            PendingStream::Events { sub, subscription } => {
+                let task = tokio::spawn(async move {
+                    if wait.await.is_ok() {
+                        forward_events(sub, subscription, forward_out).await;
+                    }
+                });
+                (sub, task)
             }
-        });
+            PendingStream::Term {
+                sub,
+                terminal,
+                receiver,
+            } => {
+                let task = tokio::spawn(async move {
+                    if wait.await.is_ok() {
+                        forward_term(sub, terminal, receiver, forward_out).await;
+                    }
+                });
+                (sub, task)
+            }
+        };
         let mut subs = connection.subs.lock().await;
         if subs.closed {
             None
@@ -399,7 +422,19 @@ async fn handle_one_request(
     }
 }
 
-type Pending = Option<(SubId, crate::hub::Subscription)>;
+enum PendingStream {
+    Events {
+        sub: SubId,
+        subscription: crate::hub::Subscription,
+    },
+    Term {
+        sub: SubId,
+        terminal: forge_core::ipc_term::TermId,
+        receiver: mpsc::Receiver<crate::terminals::TermChunk>,
+    },
+}
+
+type Pending = Option<PendingStream>;
 
 async fn handle_request(
     shared: &Shared,
@@ -442,7 +477,10 @@ async fn handle_request(
                 .await
                 .map_err(|e| store_error(&e))?;
             let sub = connection.next_sub.fetch_add(1, Ordering::SeqCst);
-            Ok((Reply::Subscribed { sub }, Some((sub, subscription))))
+            Ok((
+                Reply::Subscribed { sub },
+                Some(PendingStream::Events { sub, subscription }),
+            ))
         }
         Request::Unsubscribe { sub } => {
             let removed = connection.subs.lock().await.handles.remove(&sub);
@@ -512,12 +550,160 @@ async fn handle_request(
             Ok((Reply::Repo(reply), None))
         }
         Request::Shutdown => Ok((Reply::ShuttingDown, None)),
+        Request::Term { request } => handle_term_request(shared, connection, request).await,
         // S1 ships the wire contract only; S3 wires HeadService here.
         Request::Heads { .. } => Err(ipc_error(
             IpcErrorCode::HeadRefused,
             "head service is not wired in this build",
         )),
     }
+}
+
+fn terminal_error(err: &TerminalError) -> IpcError {
+    match err {
+        TerminalError::BadInput(_) => ipc_error(IpcErrorCode::BadInput, err.to_string()),
+        TerminalError::NoSuchTerminal => ipc_error(IpcErrorCode::BadRequest, err.to_string()),
+        TerminalError::Paths(_) | TerminalError::Pty(_) | TerminalError::Io(_) => {
+            ipc_error(IpcErrorCode::Internal, err.to_string())
+        }
+    }
+}
+
+async fn handle_term_request(
+    shared: &Shared,
+    connection: &ConnectionState,
+    req: TermRequest,
+) -> Result<(Reply, Pending), IpcError> {
+    match req {
+        TermRequest::Open { spec } => {
+            let shell = blocking(&shared.store, |s| s.kv_get("terminal.shell"))
+                .await
+                .map_err(|err| store_error(&err))?;
+            let terminal = shared
+                .terminals
+                .open(spec, shell.as_deref())
+                .map_err(|err| terminal_error(&err))?;
+            Ok((
+                Reply::Term {
+                    reply: TermReply::Opened { terminal },
+                },
+                None,
+            ))
+        }
+        TermRequest::Close { terminal } => {
+            shared
+                .terminals
+                .close(terminal)
+                .map_err(|err| terminal_error(&err))?;
+            Ok((
+                Reply::Term {
+                    reply: TermReply::Closed,
+                },
+                None,
+            ))
+        }
+        TermRequest::List { project } => Ok((
+            Reply::Term {
+                reply: TermReply::Listed {
+                    terminals: shared.terminals.list(project),
+                },
+            },
+            None,
+        )),
+        TermRequest::Input { terminal, data } => {
+            shared
+                .terminals
+                .input(terminal, data.as_slice())
+                .map_err(|err| terminal_error(&err))?;
+            Ok((
+                Reply::Term {
+                    reply: TermReply::Written,
+                },
+                None,
+            ))
+        }
+        TermRequest::Resize { terminal, size } => {
+            shared
+                .terminals
+                .resize(terminal, size)
+                .map_err(|err| terminal_error(&err))?;
+            Ok((
+                Reply::Term {
+                    reply: TermReply::Resized,
+                },
+                None,
+            ))
+        }
+        TermRequest::Snapshot { terminal } => {
+            let snapshot = shared
+                .terminals
+                .snapshot(terminal)
+                .map_err(|err| terminal_error(&err))?;
+            Ok((
+                Reply::Term {
+                    reply: TermReply::Snapshot {
+                        terminal,
+                        next_seq: snapshot.next_seq,
+                        data: forge_core::ipc_term::TermBytes::new(snapshot.data),
+                    },
+                },
+                None,
+            ))
+        }
+        TermRequest::Subscribe { terminal } => {
+            let subscription = shared
+                .terminals
+                .subscribe(terminal)
+                .map_err(|err| terminal_error(&err))?;
+            let sub = connection.next_sub.fetch_add(1, Ordering::SeqCst);
+            let reply = TermReply::Subscribed {
+                sub,
+                terminal,
+                next_seq: subscription.snapshot.next_seq,
+                data: forge_core::ipc_term::TermBytes::new(subscription.snapshot.data),
+            };
+            Ok((
+                Reply::Term { reply },
+                Some(PendingStream::Term {
+                    sub,
+                    terminal,
+                    receiver: subscription.receiver,
+                }),
+            ))
+        }
+        TermRequest::State { terminal } => {
+            let terminal = shared
+                .terminals
+                .state(terminal)
+                .map_err(|err| terminal_error(&err))?;
+            Ok((
+                Reply::Term {
+                    reply: TermReply::State { terminal },
+                },
+                None,
+            ))
+        }
+    }
+}
+
+async fn forward_term(
+    sub: SubId,
+    terminal: forge_core::ipc_term::TermId,
+    mut receiver: mpsc::Receiver<crate::terminals::TermChunk>,
+    out: mpsc::Sender<ServerMsg>,
+) {
+    while let Some(chunk) = receiver.recv().await {
+        let msg = ServerMsg::TermData {
+            sub,
+            terminal,
+            seq: chunk.seq,
+            data: forge_core::ipc_term::TermBytes::new(chunk.data),
+        };
+        if out.send(msg).await.is_err() {
+            return;
+        }
+    }
+    let _ = out.send(ServerMsg::TermDropped { sub, terminal }).await;
 }
 
 async fn forward_events(
