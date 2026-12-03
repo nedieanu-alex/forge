@@ -46,11 +46,15 @@ fn native() -> ResolvedProgram {
 }
 
 fn mcp_attach() -> McpAttach {
+    mcp_attach_with_scope(McpScope::HeadsAndIndex)
+}
+
+fn mcp_attach_with_scope(scope: McpScope) -> McpAttach {
     McpAttach {
         exe: PathBuf::from("C:/Forge/forge.exe"),
         data_dir: PathBuf::from("G:/Forge/data"),
         cap: McpCap::try_from("0123456789abcdef0123456789abcdef").expect("cap"),
-        scope: McpScope::HeadsAndIndex,
+        scope,
         max_wait_s: 55,
     }
 }
@@ -357,6 +361,8 @@ fn no_engine_launch_uses_bypass_flags() {
         "--dangerously-skip-permissions",
         "bypassPermissions",
         "--dangerously-bypass-approvals-and-sandbox",
+        "--approve-for-me",
+        "approval_policy",
         "--yolo",
         "--auto",
     ];
@@ -568,6 +574,147 @@ fn registry_rejects_bad_model_before_substitution() {
                 if message.contains("not start with '-'")),
             "{bad:?}: {err}"
         );
+    }
+}
+
+fn launch_with_mcp_scope(kind: EngineKind, mode: TurnMode, scope: McpScope) -> Vec<String> {
+    let registry = CliRegistry::builtin();
+    let mut req = request("say pong");
+    req.mode = mode;
+    req.mcp = Some(mcp_attach_with_scope(scope));
+    let launch = registry
+        .build_launch(kind, &detected(kind, native()), &req)
+        .expect("mcp launch");
+    strings(&launch.args)
+}
+
+const HEAD_TOOLS: [&str; 7] = [
+    "subagent_create",
+    "subagent_wait",
+    "subagent_send",
+    "subagent_list",
+    "subagent_interrupt",
+    "subagent_close",
+    "subagent_merge",
+];
+
+fn scoped_tools(scope: McpScope) -> Vec<&'static str> {
+    let mut tools = Vec::new();
+    if scope == McpScope::HeadsAndIndex {
+        tools.extend(HEAD_TOOLS);
+    }
+    tools.push("codegraph_explore");
+    tools
+}
+
+#[test]
+fn claude_mcp_launch_allows_only_scoped_forge_tools() {
+    for (mode, scope) in [
+        (TurnMode::Build, McpScope::HeadsAndIndex),
+        (TurnMode::Build, McpScope::IndexOnly),
+        (TurnMode::ReadOnly, McpScope::IndexOnly),
+    ] {
+        let argv = launch_with_mcp_scope(EngineKind::Claude, mode, scope);
+        let allowed = argv
+            .iter()
+            .filter_map(|arg| arg.strip_prefix("--allowedTools="))
+            .collect::<Vec<_>>();
+        assert_eq!(allowed.len(), 1, "{mode:?} {scope:?}: {argv:?}");
+        let expected = scoped_tools(scope)
+            .into_iter()
+            .map(|tool| format!("mcp__forge__{tool}"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            allowed[0].split(',').collect::<Vec<_>>(),
+            expected.iter().map(String::as_str).collect::<Vec<_>>(),
+            "{mode:?} {scope:?}: {argv:?}"
+        );
+        assert!(
+            !argv.iter().any(|arg| arg == "--strict-mcp-config"),
+            "the additive Forge server must not hide the user's own MCP servers: {argv:?}"
+        );
+        assert!(
+            !argv.iter().any(|arg| arg.contains("mcp__forge__*")),
+            "Forge tools are named exactly, never server-wide globs: {argv:?}"
+        );
+    }
+}
+
+#[test]
+fn codex_mcp_launch_approves_only_scoped_forge_tools() {
+    for scope in [McpScope::HeadsAndIndex, McpScope::IndexOnly] {
+        let argv = launch_with_mcp_scope(EngineKind::Codex, TurnMode::Build, scope);
+        let tools = scoped_tools(scope);
+        let enabled = format!(
+            "mcp_servers.forge.enabled_tools=[{}]",
+            tools
+                .iter()
+                .map(|tool| format!("\"{tool}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(
+            argv.iter().any(|arg| arg == &enabled),
+            "{scope:?}: {argv:?}"
+        );
+        for tool in &tools {
+            let key = format!("mcp_servers.forge.tools.{tool}.approval_mode=\"approve\"");
+            assert!(
+                argv.iter().any(|arg| arg == &key),
+                "{scope:?} {tool}: {argv:?}"
+            );
+        }
+        for absent in HEAD_TOOLS
+            .into_iter()
+            .filter(|tool| !tools.contains(tool))
+            .map(|tool| format!("mcp_servers.forge.tools.{tool}.approval_mode=\"approve\""))
+        {
+            assert!(
+                !argv.iter().any(|arg| arg == &absent),
+                "index-only scope must not approve a head tool: {argv:?}"
+            );
+        }
+        assert!(
+            !argv
+                .iter()
+                .any(|arg| arg.contains("default_tools_approval_mode")),
+            "approval stays per tool, not per server default: {argv:?}"
+        );
+    }
+}
+
+#[test]
+fn opencode_mcp_config_allows_only_scoped_forge_tools() {
+    for scope in [McpScope::HeadsAndIndex, McpScope::IndexOnly] {
+        let registry = CliRegistry::builtin();
+        let mut req = request("say pong");
+        req.mode = TurnMode::Build;
+        req.mcp = Some(mcp_attach_with_scope(scope));
+        let launch = registry
+            .build_launch(
+                EngineKind::Opencode,
+                &detected(EngineKind::Opencode, native()),
+                &req,
+            )
+            .expect("mcp launch");
+        let inline = launch
+            .env
+            .iter()
+            .find(|(key, _)| key.to_string_lossy() == "OPENCODE_CONFIG_CONTENT")
+            .map(|(_, value)| value.to_string_lossy().into_owned())
+            .expect("opencode inline config");
+        let parsed: serde_json::Value = serde_json::from_str(&inline).expect("env json");
+        let expected = scoped_tools(scope)
+            .into_iter()
+            .map(|tool| {
+                serde_json::json!({
+                    "action": format!("forge_{tool}"),
+                    "resource": "*",
+                    "effect": "allow",
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(parsed["permissions"], serde_json::json!(expected));
     }
 }
 

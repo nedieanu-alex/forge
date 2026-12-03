@@ -8,7 +8,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use forge_core::engine::{EngineEvent, EngineKind, ResumeToken, TurnEnd};
-use forge_engines::backend::{EngineBackend, TimeoutPolicy, Turn, TurnMode, TurnRequest};
+use forge_core::hydra::{McpCap, McpScope};
+use forge_engines::backend::{
+    EngineBackend, McpAttach, TimeoutPolicy, Turn, TurnMode, TurnRequest,
+};
 use forge_engines::cli_backend::CliBackend;
 use forge_engines::detect::CliDetector;
 use forge_engines::registry::CliRegistry;
@@ -144,6 +147,70 @@ async fn smoke(kind: EngineKind) {
         end,
         TurnEnd::Completed { exit_code: Some(0) },
         "{kind:?} resume"
+    );
+}
+
+/// Copy the test-double MCP server into this test's temporary project so its call log
+/// is temporary too. The server writes `<its own exe path>.calls.jsonl`.
+fn copy_mcp_stub(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    let source = PathBuf::from(env!("CARGO_BIN_EXE_forge-fake-engine"));
+    let exe = dir.join(if cfg!(windows) {
+        "forge-mcp-stub.exe"
+    } else {
+        "forge-mcp-stub"
+    });
+    std::fs::copy(&source, &exe).expect("copy MCP stub");
+    let mut log = exe.clone().into_os_string();
+    log.push(".calls.jsonl");
+    (exe, PathBuf::from(log))
+}
+
+/// Prove the exact claude launch path pre-allows the scoped Forge MCP tool. This costs
+/// tokens and is intentionally ignored in normal test runs.
+#[tokio::test]
+#[ignore = "live: runs the real claude CLI and costs tokens"]
+async fn live_claude_lead_can_call_forge_mcp_tool() {
+    let kind = EngineKind::Claude;
+    let dir = project_dir(kind).join("mcp-lead");
+    std::fs::create_dir_all(&dir).expect("create MCP live project");
+    let project = ProjectDirs::open(&dir).expect("open project");
+    let fence = ProcessFence::for_project(&project).expect("fence");
+    let registry = CliRegistry::builtin();
+    let spec = registry.spec(kind).expect("registry row");
+    let Some(detected) = CliDetector::new(fence.clone()).detect_one(spec).await else {
+        eprintln!("live_claude_lead_can_call_forge_mcp_tool: SKIPPED, claude not installed");
+        return;
+    };
+    let backend = CliBackend::new(detected, fence).expect("backend");
+    let (stub_exe, stub_log) = copy_mcp_stub(&dir);
+
+    let mut req = request(
+        kind,
+        "Use the forge MCP server tool named codegraph_explore exactly once, with query \"live probe\". Do not use any other tool. When it returns, reply exactly: done",
+        None,
+    );
+    req.mode = TurnMode::Build;
+    req.mcp = Some(McpAttach {
+        exe: stub_exe,
+        data_dir: dir.clone(),
+        cap: McpCap::try_from("0123456789abcdef0123456789abcdef").expect("cap"),
+        scope: McpScope::IndexOnly,
+        max_wait_s: 10,
+    });
+
+    let mut turn = backend.start_turn(req).await.expect("start claude turn");
+    let events = drain(&mut turn).await;
+    let end = turn.wait().await.expect("claude turn end");
+    assert_eq!(end, TurnEnd::Completed { exit_code: Some(0) });
+    let log = std::fs::read_to_string(&stub_log).unwrap_or_else(|err| {
+        panic!(
+            "claude did not call the pre-allowed MCP tool; log {} unreadable: {err}; events: {events:?}",
+            stub_log.display()
+        )
+    });
+    assert!(
+        log.contains("\"method\":\"tools/call\"") && log.contains("codegraph_explore"),
+        "MCP stub log does not contain a codegraph_explore tools/call: {log}"
     );
 }
 

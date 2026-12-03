@@ -457,6 +457,22 @@ impl CliRegistry {
                     args.push(OsString::from(format!("mcp_servers.forge.args=[{values}]")));
                     args.push(OsString::from("-c"));
                     args.push(OsString::from("mcp_servers.forge.tool_timeout_sec=600"));
+                    let tools = mcp.scope.tool_names();
+                    let enabled = tools
+                        .iter()
+                        .map(|tool| toml_basic_string(tool))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    args.push(OsString::from("-c"));
+                    args.push(OsString::from(format!(
+                        "mcp_servers.forge.enabled_tools=[{enabled}]"
+                    )));
+                    for tool in tools {
+                        args.push(OsString::from("-c"));
+                        args.push(OsString::from(format!(
+                            "mcp_servers.forge.tools.{tool}.approval_mode=\"approve\""
+                        )));
+                    }
                 }
                 McpMode::EnvJson | McpMode::Unsupported => {}
             }
@@ -560,6 +576,18 @@ fn claude_mcp_json(mcp: &McpAttach) -> String {
 fn opencode_mcp_json(mcp: &McpAttach) -> String {
     let mut command = vec![mcp.exe.to_string_lossy().into_owned()];
     command.extend(mcp.server_args());
+    let permissions = mcp
+        .scope
+        .tool_names()
+        .into_iter()
+        .map(|tool| {
+            serde_json::json!({
+                "action": format!("forge_{tool}"),
+                "resource": "*",
+                "effect": "allow",
+            })
+        })
+        .collect::<Vec<_>>();
     serde_json::json!({
         "mcp": {
             "servers": {
@@ -568,7 +596,8 @@ fn opencode_mcp_json(mcp: &McpAttach) -> String {
                     "command": command,
                 }
             }
-        }
+        },
+        "permissions": permissions,
     })
     .to_string()
 }

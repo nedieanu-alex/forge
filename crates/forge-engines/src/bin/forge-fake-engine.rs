@@ -2,7 +2,7 @@
 //! build a child/grandchild process tree without using a shell.
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -40,6 +40,8 @@ struct Config {
     long_line: Option<usize>,
     echo_stdin: bool,
     console_state: Option<PathBuf>,
+    mcp_stub_log: Option<PathBuf>,
+    mcp_stub: bool,
 }
 
 fn parse_args(args: &[OsString]) -> Result<Config, String> {
@@ -56,6 +58,8 @@ fn parse_args(args: &[OsString]) -> Result<Config, String> {
         long_line: None,
         echo_stdin: false,
         console_state: None,
+        mcp_stub_log: None,
+        mcp_stub: false,
     };
     let mut index = 0;
     while index < args.len() {
@@ -115,6 +119,13 @@ fn parse_args(args: &[OsString]) -> Result<Config, String> {
             "--echo-stdin" => config.echo_stdin = true,
             "--console-state" => {
                 config.console_state = Some(PathBuf::from(value("--console-state")?));
+            }
+            "--mcp-stub-log" => {
+                config.mcp_stub_log = Some(PathBuf::from(value("--mcp-stub-log")?));
+            }
+            "mcp-serve" => config.mcp_stub = true,
+            "--data-dir" | "--cap" | "--tool-groups" | "--max-wait-s" => {
+                let _ignored = value(&flag)?;
             }
             other => return Err(format!("unknown flag {other}")),
         }
@@ -230,9 +241,133 @@ fn write_stderr(bytes: usize) {
     let _ = stderr.flush();
 }
 
+fn write_json_line<W: Write>(writer: &mut W, value: &serde_json::Value) -> Result<(), String> {
+    let mut bytes = serde_json::to_vec(value).map_err(|err| format!("encode mcp frame: {err}"))?;
+    bytes.push(b'\n');
+    writer
+        .write_all(&bytes)
+        .and_then(|()| writer.flush())
+        .map_err(|err| format!("write mcp frame: {err}"))
+}
+
+fn mcp_error(id: &serde_json::Value, code: i32, message: &str) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": code, "message": message},
+    })
+}
+
+fn serve_mcp_stub(log_path: &std::path::Path) -> Result<(), String> {
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut stdout = stdout.lock();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|err| format!("read mcp frame: {err}"))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let frame: serde_json::Value = match serde_json::from_str(&line) {
+            Ok(frame) => frame,
+            Err(err) => {
+                write_json_line(
+                    &mut stdout,
+                    &mcp_error(
+                        &serde_json::Value::Null,
+                        -32700,
+                        &format!("parse error: {err}"),
+                    ),
+                )?;
+                continue;
+            }
+        };
+        let Some(id) = frame.get("id") else {
+            continue;
+        };
+        let method = frame.get("method").and_then(serde_json::Value::as_str);
+        let response = match method {
+            Some("initialize") => {
+                let requested = frame
+                    .get("params")
+                    .and_then(|params| params.get("protocolVersion"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("2025-06-18");
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": requested,
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "forge-stub", "version": "0"},
+                    },
+                })
+            }
+            Some("ping") => serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+            Some("tools/list") => serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "tools": [{
+                        "name": "codegraph_explore",
+                        "description": "Read-only code index probe",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"query": {"type": "string"}},
+                            "additionalProperties": true,
+                        },
+                    }],
+                },
+            }),
+            Some("tools/call") => {
+                let mut log = match std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(log_path)
+                {
+                    Ok(log) => log,
+                    Err(err) => {
+                        return Err(format!("open mcp stub log {}: {err}", log_path.display()));
+                    }
+                };
+                if let Err(err) = log
+                    .write_all(line.as_bytes())
+                    .and_then(|()| log.write_all(b"\n"))
+                {
+                    return Err(format!("write mcp stub log {}: {err}", log_path.display()));
+                }
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{"type": "text", "text": "{\"ok\":true}"}],
+                        "isError": false,
+                    },
+                })
+            }
+            Some(other) => mcp_error(id, -32601, &format!("unknown method {other:?}")),
+            None => mcp_error(id, -32600, "invalid JSON-RPC request"),
+        };
+        write_json_line(&mut stdout, &response)?;
+    }
+    Ok(())
+}
+
 fn run() -> Result<i32, String> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let config = parse_args(&args)?;
+    if config.mcp_stub {
+        let log_path = match &config.mcp_stub_log {
+            Some(path) => path.clone(),
+            None => {
+                let exe = std::env::current_exe().map_err(|err| format!("current exe: {err}"))?;
+                let mut path = exe.into_os_string();
+                path.push(".calls.jsonl");
+                PathBuf::from(path)
+            }
+        };
+        serve_mcp_stub(&log_path)?;
+        return Ok(config.exit_code);
+    }
     write_pid(&config)?;
     write_console_state(&config)?;
     emit(&config);

@@ -29,7 +29,25 @@ expression: "serde_json::Value::Object(out.clone())"
       "-c",
       "mcp_servers.forge.args=[\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--tool-groups\",\"heads,index\",\"--max-wait-s\",\"55\"]",
       "-c",
-      "mcp_servers.forge.tool_timeout_sec=600"
+      "mcp_servers.forge.tool_timeout_sec=600",
+      "-c",
+      "mcp_servers.forge.enabled_tools=[\"subagent_create\",\"subagent_wait\",\"subagent_send\",\"subagent_list\",\"subagent_interrupt\",\"subagent_close\",\"subagent_merge\",\"codegraph_explore\"]",
+      "-c",
+      "mcp_servers.forge.tools.subagent_create.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.subagent_wait.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.subagent_send.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.subagent_list.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.subagent_interrupt.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.subagent_close.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.subagent_merge.approval_mode=\"approve\"",
+      "-c",
+      "mcp_servers.forge.tools.codegraph_explore.approval_mode=\"approve\""
     ],
     "env": []
   },
@@ -44,7 +62,7 @@ expression: "serde_json::Value::Object(out.clone())"
       "say pong"
     ],
     "env": [
-      "OPENCODE_CONFIG_CONTENT={\"mcp\":{\"servers\":{\"forge\":{\"command\":[\"C:/Forge/forge.exe\",\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--tool-groups\",\"heads,index\",\"--max-wait-s\",\"55\"],\"type\":\"local\"}}}}"
+      "OPENCODE_CONFIG_CONTENT={\"mcp\":{\"servers\":{\"forge\":{\"command\":[\"C:/Forge/forge.exe\",\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--tool-groups\",\"heads,index\",\"--max-wait-s\",\"55\"],\"type\":\"local\"}}},\"permissions\":[{\"action\":\"forge_subagent_create\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_wait\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_send\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_list\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_interrupt\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_close\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_merge\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_codegraph_explore\",\"effect\":\"allow\",\"resource\":\"*\"}]}"
     ]
   }
 }
