@@ -218,6 +218,29 @@ impl Shell {
         self.ide.show_source_control();
     }
 
+    /// Open a file in the IDE editor. Tests use this to put the shell in the same state
+    /// as an Explorer click before driving real egui input events.
+    #[doc(hidden)]
+    pub fn open_ide_file_for_test(&mut self, path: PathBuf) -> Result<(), String> {
+        self.ide.open_file_for_test(path)
+    }
+
+    /// Whether the active IDE editor has unsaved changes. Test-only observability for
+    /// input-path regression tests.
+    #[doc(hidden)]
+    pub fn ide_active_dirty_for_test(&self) -> bool {
+        self.ide.active_dirty_for_test()
+    }
+
+    /// Gutter mark on one active-editor line; test-only observability.
+    #[doc(hidden)]
+    pub fn ide_active_gutter_mark_for_test(
+        &self,
+        line: usize,
+    ) -> Option<crate::editor::GutterMark> {
+        self.ide.active_gutter_mark_for_test(line)
+    }
+
     fn layout_state(&self) -> ProjectLayoutState {
         let (explorer_width, right_width, bottom_height) = self.ide.sizes();
         ProjectLayoutState {

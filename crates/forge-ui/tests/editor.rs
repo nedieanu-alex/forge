@@ -176,6 +176,35 @@ fn save_preserves_crlf() {
 }
 
 #[test]
+fn click_focuses_editor_and_text_input_edits() {
+    let ctx = Context::default();
+    let path = temp_file("click-focus.rs", b"fn main() {}\n");
+    let mut editor = Editor::open(&path).expect("open editor");
+    editor_frame(&ctx, &mut editor, 0.0, vec![]);
+    let pos = Pos2::new(120.0, 20.0);
+    editor_frame(&ctx, &mut editor, 0.05, vec![Event::PointerMoved(pos)]);
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    editor_frame(&ctx, &mut editor, 0.1, vec![button(true)]);
+    editor_frame(&ctx, &mut editor, 0.15, vec![button(false)]);
+    editor_frame(
+        &ctx,
+        &mut editor,
+        0.2,
+        vec![Event::Text("// typed".to_owned())],
+    );
+    assert!(
+        editor.document().is_dirty(),
+        "clicking the editor must focus it so text input edits the buffer"
+    );
+    cleanup(&path);
+}
+
+#[test]
 fn save_unedited_mixed_endings_is_byte_identical() {
     let original = b"one\r\ntwo\nthree\r\n";
     let path = temp_file("mixed-endings.txt", original);
@@ -334,6 +363,11 @@ fn gutter_marks_agent_vs_user_vs_deleted() {
     let before_running = "a\nold\nend\n";
     let marks = compute_gutter_marks(Some(before_running), None, Some(head), running_current);
     assert_eq!(marks.at(1), Some(GutterMark::Agent), "{marks:?}");
+
+    // Absent from HEAD and both checkpoints, but present now: the latest turn did not
+    // create it, so the new file is a user edit rather than an all-green agent file.
+    let marks = compute_gutter_marks(Some(""), Some(""), Some(""), "user new\n");
+    assert_eq!(marks.at(0), Some(GutterMark::User), "{marks:?}");
 }
 #[test]
 fn highlight_is_budgeted_per_frame() {

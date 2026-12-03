@@ -65,10 +65,8 @@ pub struct Stamp {
 
 impl Stamp {
     fn for_bytes(bytes: &[u8]) -> Self {
-        let mut hasher = DefaultHasher::new();
-        hasher.write(bytes);
         Self {
-            hash: hasher.finish(),
+            hash: hash_disk_bytes(bytes),
         }
     }
 
@@ -79,6 +77,12 @@ impl Stamp {
             Err(err) => Err(err),
         }
     }
+}
+
+pub(crate) fn hash_disk_bytes(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(bytes);
+    hasher.finish()
 }
 
 /// Errors opening a document.
@@ -376,6 +380,11 @@ impl Document {
     /// Read-only reason, if any.
     pub fn read_only(&self) -> Option<ReadOnlyReason> {
         self.read_only
+    }
+
+    /// Content fingerprint this buffer was loaded or last saved with.
+    pub(crate) fn disk_fingerprint(&self) -> Option<u64> {
+        self.stamp.map(|stamp| stamp.hash)
     }
 
     /// Presentation state for banners and status text.

@@ -13,7 +13,8 @@ use forge_core::index::{IndexCall, IndexView};
 use forge_core::ipc::EngineInfo;
 use forge_core::ipc_index::IndexResponse;
 use forge_core::ipc_repo::{
-    BranchList, ChangeOutcome, FileDiff, RepoError, RepoOutcome, RepoReply, RepoRequest, RepoStatus,
+    BranchList, ChangeOutcome, FileDiff, RepoBlobRef, RepoError, RepoOutcome, RepoReply,
+    RepoRequest, RepoStatus,
 };
 use forge_core::ipc_term::{TermId, TermInfo, TermSize, TermSpec};
 use forge_core::{Event, Project, ProjectId, Session, SessionId, now_ms};
@@ -284,6 +285,7 @@ pub struct FakePort {
     head_diffs: std::collections::HashMap<forge_core::hydra::HeadId, forge_core::hydra::HeadDiff>,
     repo_requests: Vec<RepoRequest>,
     repo_replies: VecDeque<Result<RepoOutcome, RepoError>>,
+    blob_replies: Vec<(RepoBlobRef, String, Vec<u8>)>,
     index_calls: Vec<IndexCall>,
     index_view: IndexView,
 }
@@ -317,6 +319,7 @@ impl FakePort {
             head_diffs: std::collections::HashMap::new(),
             repo_requests: Vec::new(),
             repo_replies: VecDeque::new(),
+            blob_replies: Vec::new(),
             index_calls: Vec::new(),
             index_view: IndexView {
                 backend: forge_core::index::IndexKind::None,
@@ -403,6 +406,12 @@ impl FakePort {
     /// value of the matching shape, so screenshot and shell wiring tests stay simple.
     pub fn push_repo_reply(&mut self, result: Result<RepoOutcome, RepoError>) {
         self.repo_replies.push_back(result);
+    }
+
+    /// Answer one blob request with bytes, regardless of where other repo replies are queued.
+    pub fn push_blob_reply(&mut self, reference: RepoBlobRef, path: &str, data: &[u8]) {
+        self.blob_replies
+            .push((reference, path.to_owned(), data.to_vec()));
     }
 
     /// Seed the daemon-wide index view `Status` returns.
@@ -770,10 +779,28 @@ impl AgentPort for FakePort {
     }
 
     fn repo(&mut self, request: RepoRequest) -> PortCommandId {
-        let result = self
-            .repo_replies
-            .pop_front()
-            .unwrap_or_else(|| Ok(default_repo_outcome(&request)));
+        let blob_result = match &request {
+            RepoRequest::Blob {
+                reference, path, ..
+            } => self
+                .blob_replies
+                .iter()
+                .position(|(r, p, _)| r == reference && p == path)
+                .map(|index| self.blob_replies.remove(index))
+                .map(|(reference, path, data)| {
+                    Ok(RepoOutcome::Blob {
+                        reference,
+                        path,
+                        data,
+                    })
+                }),
+            _ => None,
+        };
+        let result = blob_result.unwrap_or_else(|| {
+            self.repo_replies
+                .pop_front()
+                .unwrap_or_else(|| Ok(default_repo_outcome(&request)))
+        });
         self.repo_requests.push(request.clone());
         self.issue(
             PortOperation::Repo,

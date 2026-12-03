@@ -230,6 +230,12 @@ impl GutterJob {
         }
     }
 
+    /// Whether the current input key is debouncing or awaiting a worker result.
+    pub fn needs_wakeup(&self) -> bool {
+        self.requested != Some(self.seen_key)
+            || self.marks.as_ref().map(|(key, _)| *key) != Some(self.seen_key)
+    }
+
     /// Latest non-stale marks.
     pub fn marks(&self) -> Option<&GutterMarks> {
         self.marks.as_ref().map(|(_, marks)| marks)
