@@ -98,6 +98,10 @@ pub struct AgentState {
     pub last_seq: u64,
     /// Sessions deleted through the UI. A replayed `session.updated` must not resurrect them.
     pub deleted_sessions: std::collections::HashSet<SessionId>,
+    /// The store kv's last-opened root, waiting for the shell to open it through the port.
+    pub pending_open_root: Option<PathBuf>,
+    /// Whether the last-project kv was ever requested (the shell asks once per run).
+    pub last_project_requested: bool,
 }
 
 impl Default for AgentState {
@@ -119,6 +123,8 @@ impl Default for AgentState {
             pending_sends: HashMap::new(),
             last_seq: 0,
             deleted_sessions: std::collections::HashSet::new(),
+            pending_open_root: None,
+            last_project_requested: false,
         }
     }
 }
@@ -240,6 +246,12 @@ impl AgentState {
                     {
                         self.selected = self.sessions.first().map(|row| row.session.id);
                     }
+                }
+            }
+            (PortOperation::LoadLastProject, Ok(PortOutcome::LastProjectLoaded { root })) => {
+                // A project the user opened while the kv read was in flight wins.
+                if self.project.is_none() {
+                    self.pending_open_root = root.clone();
                 }
             }
             (PortOperation::CreateSession, Ok(PortOutcome::SessionCreated { session })) => {

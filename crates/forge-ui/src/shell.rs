@@ -139,6 +139,7 @@ impl Shell {
     /// choice in the store kv).
     pub fn open_project(&mut self, root: PathBuf) {
         if let Some(port) = &mut self.port {
+            port.save_last_project(root.clone());
             port.open_project(root);
         }
     }
@@ -297,6 +298,14 @@ impl Shell {
             return;
         }
         if let Some(port) = &mut self.port {
+            // Startup, once: the link thread reads the kv and the outcome opens the project.
+            if !self.state.last_project_requested {
+                port.load_last_project();
+                self.state.last_project_requested = true;
+            }
+            if let Some(root) = self.state.pending_open_root.take() {
+                port.open_project(root);
+            }
             if self.state.sessions_stale
                 && let Some(project) = &self.state.project
             {
