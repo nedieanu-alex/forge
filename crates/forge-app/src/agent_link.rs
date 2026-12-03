@@ -925,7 +925,7 @@ mod tests {
 
         fn start_turn<'a>(
             &'a self,
-            _project: &'a Path,
+            project: &'a Path,
             _engine: EngineKind,
             req: TurnRequest,
         ) -> std::pin::Pin<
@@ -935,6 +935,10 @@ mod tests {
                 let (tx, rx) = mpsc::channel(8);
                 let interrupted = Arc::new(AtomicBool::new(false));
                 let turn_interrupted = Arc::clone(&interrupted);
+                if req.prompt.contains("HANG_HEAD") {
+                    std::fs::write(project.join("closed-head-diff.txt"), "closed head diff\n")
+                        .expect("head fixture write");
+                }
                 tokio::spawn(async move {
                     if req.prompt.contains("SPAWN_HEAD")
                         && let Some(attach) = req.mcp.clone()
@@ -1535,6 +1539,126 @@ mod tests {
                     .is_some_and(|head| head.row.phase == HeadPhase::Paused)
             }),
             "interrupt did not pause the head in UI state"
+        );
+    }
+
+    #[test]
+    fn diff_view_opens_for_closed_head() {
+        use forge_core::agent::SessionPatch;
+        use forge_core::hydra::{HeadCall, HeadPhase, RecipeId};
+
+        let data = scratch("hydra_closed_head_diff");
+        let _daemon = InProcessDaemon::start(&data);
+        let project_root = data.root().join("hydra-project");
+        std::fs::create_dir_all(&project_root).expect("project dir");
+        git(&project_root, &["init", "-b", "main"]);
+        git(&project_root, &["config", "user.email", "test@example.com"]);
+        git(&project_root, &["config", "user.name", "test"]);
+        std::fs::write(project_root.join("tracked.txt"), "one").expect("write");
+        git(&project_root, &["add", "tracked.txt"]);
+        git(&project_root, &["commit", "-m", "initial"]);
+
+        let mut port = AgentLink::connect(&data);
+        let mut state = forge_ui::agent::state::AgentState::default();
+        port.open_project(project_root);
+        assert!(
+            pump(&mut port, &mut state, 15, |s| s.project.is_some()),
+            "project never opened"
+        );
+        port.create_session(state.project.as_ref().expect("project").id);
+        assert!(
+            pump(&mut port, &mut state, 10, |s| s.selected.is_some()),
+            "session never created"
+        );
+        let lead = state.selected.expect("lead session");
+        let mut settings = state
+            .sessions
+            .iter()
+            .find(|row| row.session.id == lead)
+            .map(|row| row.settings.clone())
+            .unwrap_or_default();
+        settings.pair = Some(RecipeId::try_from("opus-codex").expect("recipe"));
+        port.update_session(
+            lead,
+            SessionPatch {
+                title: None,
+                settings: Some(settings.clone()),
+            },
+        );
+        assert!(
+            pump(&mut port, &mut state, 10, |s| {
+                s.sessions
+                    .iter()
+                    .find(|row| row.session.id == lead)
+                    .is_some_and(|row| row.settings.pair.is_some())
+            }),
+            "pair setting never persisted"
+        );
+        port.start_turn(forge_ui::agent::state::build_start_turn(
+            lead,
+            "SPAWN_HEAD".to_owned(),
+            &settings,
+            Vec::new(),
+            None,
+        ));
+        assert!(
+            pump(&mut port, &mut state, 20, |s| {
+                s.heads.get(&lead).is_some_and(|model| {
+                    model
+                        .rows()
+                        .any(|head| head.row.phase == HeadPhase::Running)
+                })
+            }),
+            "the lead turn never spawned a running head into UI state"
+        );
+        let head = state
+            .heads
+            .get(&lead)
+            .and_then(|model| model.rows().next())
+            .expect("head row")
+            .row
+            .id;
+
+        port.head_call(
+            lead,
+            HeadCall::Close {
+                head,
+                discard: true,
+            },
+        );
+        assert!(
+            pump(&mut port, &mut state, 15, |s| {
+                s.heads
+                    .get(&lead)
+                    .and_then(|model| model.head(head))
+                    .is_some_and(|head| head.row.phase == HeadPhase::Closed)
+            }),
+            "close did not reach UI state"
+        );
+
+        port.head_call(lead, HeadCall::Diff { head });
+        assert!(
+            pump(&mut port, &mut state, 15, |s| {
+                s.diff_view.as_ref().is_some_and(|view| view.head() == head)
+            }),
+            "closed-head diff never opened in UI state; error: {:?}",
+            state
+                .session_ui
+                .get(&lead)
+                .and_then(|ui| ui.last_error.as_deref())
+        );
+        let view = state.diff_view.as_ref().expect("diff view");
+        assert!(
+            view.files()
+                .iter()
+                .any(|file| file.path == "closed-head-diff.txt"),
+            "closed-head diff files: {:?}",
+            view.files()
+        );
+        assert!(
+            view.patch().contains("+closed head diff"),
+            "closed-head patch: {}",
+            view.patch()
         );
     }
 
