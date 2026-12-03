@@ -590,6 +590,48 @@ mod tests {
         assert_eq!(steps, 2, "events: {events:?}");
     }
 
+    fn queue_user_tab(fake: &FakeCdp) {
+        fake.respond_for(
+            "Target.createTarget",
+            json!({"targetId":"user-target-test"}),
+        );
+        fake.respond_for(
+            "Target.attachToTarget",
+            json!({"sessionId":"cdp-user-test"}),
+        );
+    }
+
+    #[tokio::test]
+    async fn durable_user_step_strips_url_query() {
+        let (_temp, fake, services, project, store) = harness();
+        queue_user_tab(&fake);
+        let tab = services
+            .open_user_tab(project, None)
+            .await
+            .expect("open user tab");
+        services
+            .navigate_user_tab(
+                tab,
+                HttpUrl::new(
+                    "https://example.com/callback?code=oauth-secret#token=fragment-secret",
+                )
+                .expect("url"),
+            )
+            .await
+            .expect("user navigate");
+
+        let events = store
+            .events_after(None, Some(&Topic::project(project)), 100)
+            .expect("events");
+        let step = events
+            .iter()
+            .find(|event| event.kind == "browser.step")
+            .expect("step event");
+        let what = step.payload["step"]["what"].as_str().expect("step what");
+        assert!(!what.contains("oauth-secret"), "{what}");
+        assert!(!what.contains("fragment-secret"), "{what}");
+    }
+
     #[tokio::test]
     async fn durable_tab_event_strips_url_query() {
         let (_temp, fake, services, project, store) = harness();
