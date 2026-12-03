@@ -548,6 +548,45 @@ async fn steer_survives_screenshot_and_assert_reply() {
 }
 
 #[tokio::test]
+async fn steer_read_state_survives_dropped_event() {
+    let (_temp, fake, service) = fake_service(false);
+    queue_agent_tab(&fake, 1);
+    fake.respond_for("Accessibility.getFullAXTree", snapshot_nodes());
+    service
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com"),
+            },
+        )
+        .await
+        .expect("open tab");
+    service.steer(SESSION, "use the second page".into());
+    service
+        .call(caller(), BrowserCall::Snapshot)
+        .await
+        .expect("snapshot consumes steer");
+    let tab = service.view().tabs[0].id;
+    let sub = service
+        .subscribe(
+            tab,
+            forge_core::ipc_browser::ViewportHint {
+                width: 800,
+                height: 600,
+            },
+        )
+        .await
+        .expect("subscribe");
+    let snapshot = serde_json::to_value(&sub.snapshot).expect("snapshot json");
+    assert!(
+        snapshot
+            .get("steer_read_at")
+            .is_some_and(serde_json::Value::is_number),
+        "page refresh must carry steer read state: {snapshot}"
+    );
+}
+
+#[tokio::test]
 async fn failed_screencast_start_leaves_no_subscriber() {
     let (_temp, fake, service) = fake_service(false);
     queue_agent_tab(&fake, 1);
