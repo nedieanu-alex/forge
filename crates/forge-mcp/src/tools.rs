@@ -2,6 +2,7 @@
 
 use std::pin::Pin;
 
+use forge_core::browser::{BrowserCall, BrowserError, BrowserReply};
 use forge_core::hydra::{HeadCall, HeadReply, McpScope, WaitHeads};
 use forge_core::index::{ExploreTool, IndexCall, IndexError, IndexReply};
 use serde::Deserialize;
@@ -34,6 +35,17 @@ pub trait ToolBackend: Send {
         &'a self,
         call: IndexCall,
     ) -> BoxFuture<'a, Result<Result<IndexReply, IndexError>, ToolError>>;
+
+    /// Forward one browser call. Domain errors stay typed so install guidance survives.
+    fn browser<'a>(
+        &'a self,
+        call: BrowserCall,
+    ) -> BoxFuture<'a, Result<Result<BrowserReply, BrowserError>, ToolError>> {
+        let _ = call;
+        Box::pin(async {
+            Err(ToolError::new("browser tools are not available on this backend"))
+        })
+    }
 }
 
 /// A backend or tool-input failure shown to the calling agent as a tool error.
@@ -87,6 +99,15 @@ pub async fn tools_list<B: ToolBackend>(backend: &B) -> Result<Value, ToolError>
     }
     if scope.allows_index() {
         tools.push(explore_tool_schema(&backend.explore_tool()));
+    }
+    for name in scope
+        .tool_names()
+        .into_iter()
+        .filter(|name| name.starts_with("browser_"))
+    {
+        if let Some(schema) = crate::browser_tools::browser_tool_schema(name) {
+            tools.push(schema);
+        }
     }
     Ok(json!({ "tools": tools }))
 }
@@ -191,7 +212,7 @@ fn subagent_tool_schemas(roles: &[(String, String, forge_core::hydra::Access)]) 
     ]
 }
 
-fn object_schema(required: &[&str], properties: Value) -> Value {
+pub(crate) fn object_schema(required: &[&str], properties: Value) -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,

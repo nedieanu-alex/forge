@@ -192,6 +192,23 @@ async fn tool_call_result<B: ToolBackend>(
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    if name.starts_with("browser_") {
+        let call = match crate::browser_call_from_tool(name, arguments) {
+            Ok(call) => call,
+            Err(err) => return Ok(tool_error(err.message())),
+        };
+        if !backend.scope().browser_access().allows(&call) {
+            return Ok(tool_error("browser access does not permit this call"));
+        }
+        return Ok(match backend.browser(call).await {
+            Ok(Ok(reply)) => match crate::browser_reply_value(&reply) {
+                Ok(value) => value,
+                Err(err) => tool_error(err.message()),
+            },
+            Ok(Err(err)) => tool_error(&err.to_string()),
+            Err(err) => tool_error(err.message()),
+        });
+    }
     let explore_tool = backend.explore_tool();
     if name == explore_tool.name {
         let call = match tools::explore_call_from_tool(name, &explore_tool, arguments) {
