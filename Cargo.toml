@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*"]
+members = [".tmp/ckpt/proj","crates/*"]
 resolver = "3"
 
 [workspace.package]
