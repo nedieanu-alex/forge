@@ -474,25 +474,92 @@ async fn pty_spawns_shell_without_console_window() {
     terminals.close_all();
 }
 
+fn write_cargo_fixture(root: &Path) {
+    std::fs::write(
+        root.join("Cargo.toml"),
+        r#"[package]
+name = "pty-colour-fixture"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+"#,
+    )
+    .expect("fixture manifest");
+    std::fs::create_dir_all(root.join("src")).expect("fixture src");
+    std::fs::write(root.join("src").join("main.rs"), "fn main() {}\n").expect("fixture source");
+}
+
+fn escaped_bytes(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| match byte {
+            0x1b => "<ESC>".to_owned(),
+            b'\\' => "\\".to_owned(),
+            b'\r' => "<CR>".to_owned(),
+            b'\n' => "<LF>\n".to_owned(),
+            0x20..=0x7e => char::from(*byte).to_string(),
+            _ => format!("<{byte:02x}>"),
+        })
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "manual evidence run; uses the real cargo executable"]
-async fn cargo_build_with_colours() {
+async fn cargo_build_output_has_colours() {
+    if std::env::var_os("FORGE_TEST_INHERITED_NO_COLOR").is_none() {
+        let exe = std::env::current_exe().expect("test executable");
+        let output = std::process::Command::new(exe)
+            .arg("cargo_build_output_has_colours")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env("NO_COLOR", "1")
+            .env("FORGE_TEST_INHERITED_NO_COLOR", "1")
+            .output()
+            .expect("spawn no-colour test child");
+        assert!(
+            output.status.success(),
+            "terminal child with inherited NO_COLOR failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
     let root = project("cargo-colours");
+    write_cargo_fixture(&root);
     let (terminals, _busy) = service();
-    let shell = if cfg!(windows) {
-        Some("cmd.exe")
-    } else {
-        Some("/bin/sh")
-    };
+    let shell = if cfg!(windows) { None } else { Some("/bin/sh") };
     let term = terminals
-        .open(spec(&root, Some("cargo --version".into())), shell)
-        .expect("open command");
+        .open(spec(&root, None), shell)
+        .expect("open terminal");
     answer_conpty_probe(&terminals, term.id).await;
-    let output = wait_for_text(&terminals, term.id, "cargo ").await;
-    println!(
-        "cargo through PTY output:
-{output}"
-    );
+    terminals
+        .input(
+            term.id,
+            format!("cargo build --offline{}", newline()).as_bytes(),
+        )
+        .expect("type cargo build");
+    wait_for_text(&terminals, term.id, "Finished").await;
+    let snapshot = terminals.snapshot(term.id).expect("snapshot");
+    println!("raw PTY bytes:\n{}", escaped_bytes(&snapshot.data));
     terminals.close(term.id).expect("close");
     terminals.close_all();
+
+    let mut model = forge_term::TermModel::new(forge_term::TermSize::new(80, 24), 200);
+    model.feed(&snapshot.data);
+    let rows = model.visible_rows();
+    let green_status = rows.iter().flat_map(|row| &row.runs).any(|run| {
+        (run.text.contains("Compiling") || run.text.contains("Finished"))
+            && matches!(
+                run.style.fg,
+                Some(forge_term::TermColor::Ansi(2 | 10))
+                    | Some(forge_term::TermColor::Indexed(2 | 10))
+            )
+    });
+    assert!(
+        green_status,
+        "cargo status text was not green in the terminal model; raw PTY bytes:
+{}",
+        escaped_bytes(&snapshot.data)
+    );
 }

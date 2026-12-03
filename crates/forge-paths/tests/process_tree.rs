@@ -300,6 +300,30 @@ fn env_block_contains_fenced_temp() {
 }
 
 #[test]
+fn env_removals_hide_inherited_variables_before_overrides() {
+    assert!(std::env::var_os("PATH").is_some());
+    let dir = scratch("env-remove");
+    let mut process_spec = spec(&dir, &["echo-env", "PATH"]);
+    process_spec.env_removals.push(OsString::from("PATH"));
+    let mut child = spawn_in_process_tree(&process_spec).expect("spawn echo-env");
+    let mut stdout = child.take_stdout().expect("stdout pipe");
+    let mut text = String::new();
+    stdout.read_to_string(&mut text).expect("read stdout");
+    assert_eq!(child.wait().expect("wait").code, Some(0));
+    assert_eq!(text.lines().collect::<Vec<_>>(), [""]);
+
+    process_spec
+        .env_overrides
+        .push((OsString::from("PATH"), OsString::from("forge-sentinel")));
+    let mut child = spawn_in_process_tree(&process_spec).expect("spawn echo-env");
+    let mut stdout = child.take_stdout().expect("stdout pipe");
+    let mut text = String::new();
+    stdout.read_to_string(&mut text).expect("read stdout");
+    assert_eq!(child.wait().expect("wait").code, Some(0));
+    assert_eq!(text.lines().collect::<Vec<_>>(), ["forge-sentinel"]);
+}
+
+#[test]
 fn grandchild_console_is_not_visible() {
     let dir = scratch("grandchild-console");
     let out = dir.join("state.txt");

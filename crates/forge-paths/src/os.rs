@@ -24,14 +24,16 @@ pub const BACKGROUND_CREATION_FLAGS: u32 = CHILD_CREATION_FLAGS | 0x0000_0200;
 #[cfg(windows)]
 const BREAKAWAY_FLAG: u32 = 0x0100_0000;
 
-/// One spawn request for a process whose whole tree Forge owns. `env_overrides` overlays the
-/// inherited parent environment; it does not replace unrelated variables.
+/// One spawn request for a process whose whole tree Forge owns. `env_removals` hides inherited
+/// variables, then `env_overrides` overlays the result; unrelated variables stay inherited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSpec {
     /// The executable path or program name.
     pub program: OsString,
     /// Arguments passed without a shell.
     pub args: Vec<OsString>,
+    /// Inherited environment variables the child must not see.
+    pub env_removals: Vec<OsString>,
     /// Environment variables that replace same-named inherited variables.
     pub env_overrides: Vec<(OsString, OsString)>,
     /// The child's working folder.
@@ -910,16 +912,27 @@ mod wintree {
     }
 
     fn validate_env(spec: &ProcessSpec) -> io::Result<()> {
-        for (key, value) in &spec.env_overrides {
+        for key in spec
+            .env_removals
+            .iter()
+            .chain(spec.env_overrides.iter().map(|(key, _)| key))
+        {
             if key.is_empty()
                 || key
                     .encode_wide()
                     .any(|unit| unit == 0 || unit == u16::from(b'='))
-                || value.encode_wide().any(|unit| unit == 0)
             {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "environment overrides must not contain NUL or '=' in the name",
+                    "environment names must not be empty or contain NUL or '='",
+                ));
+            }
+        }
+        for (_, value) in &spec.env_overrides {
+            if value.encode_wide().any(|unit| unit == 0) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "environment values must not contain NUL",
                 ));
             }
         }
@@ -934,6 +947,10 @@ mod wintree {
             if entries
                 .iter()
                 .any(|(existing, _)| folded_key(existing) == folded)
+                || spec
+                    .env_removals
+                    .iter()
+                    .any(|removed| folded_key(removed) == folded)
             {
                 continue;
             }
@@ -1518,7 +1535,11 @@ mod unixtree {
         for arg in &spec.args {
             validate_os(arg, "argv values")?;
         }
-        for (key, value) in &spec.env_overrides {
+        for key in spec
+            .env_removals
+            .iter()
+            .chain(spec.env_overrides.iter().map(|(key, _)| key))
+        {
             if key.is_empty() || key.as_bytes().contains(&b'=') {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -1526,6 +1547,8 @@ mod unixtree {
                 ));
             }
             validate_os(key, "environment names")?;
+        }
+        for (_, value) in &spec.env_overrides {
             validate_os(value, "environment values")?;
         }
         Ok(())
@@ -1572,6 +1595,9 @@ mod unixtree {
             .stdout(stdio(spec.stdout))
             .stderr(stdio(spec.stderr))
             .process_group(0);
+        for key in &spec.env_removals {
+            cmd.env_remove(key);
+        }
         for (key, value) in &spec.env_overrides {
             cmd.env(key, value);
         }
@@ -1672,6 +1698,9 @@ mod unixtree {
             command.arg(arg);
         }
         command.cwd(&spec.cwd);
+        for key in &spec.env_removals {
+            command.env_remove(key);
+        }
         for (key, value) in &spec.env_overrides {
             command.env(key, value);
         }

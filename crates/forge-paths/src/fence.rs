@@ -235,6 +235,7 @@ impl ProcessFence {
                 .into_iter()
                 .map(|arg| arg.as_ref().to_os_string())
                 .collect(),
+            env_removals: Vec::new(),
             env_overrides: self
                 .vars
                 .iter()
