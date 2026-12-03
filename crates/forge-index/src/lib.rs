@@ -9,17 +9,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use forge_core::index::{ExploreTool, IndexError, IndexKind};
 
 pub mod codegraph;
+pub mod dirty;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 pub mod gitignore;
 pub mod install;
 pub mod none;
 pub mod pins;
+pub mod queue;
+pub mod service;
 
 pub use codegraph::CodeGraph;
 #[cfg(any(test, feature = "test-support"))]
 pub use fake::FakeIndex;
 pub use none::NoIndex;
+pub use service::{IndexService, ServiceConfig};
 
 /// Boxed future used by the object-safe backend trait.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

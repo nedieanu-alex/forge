@@ -15,6 +15,7 @@ pub mod client;
 mod frame;
 pub mod hub;
 pub mod hydra_wire;
+pub mod index_wire;
 mod lock;
 pub mod repo;
 mod server;
