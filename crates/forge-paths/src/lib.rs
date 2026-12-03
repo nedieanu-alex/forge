@@ -1,6 +1,6 @@
 //! Every path Forge uses. This crate is the only place that builds paths; no other crate
-//! builds an OS home/AppData path itself, and this crate never computes one either: every
-//! folder is derived from a folder the user chose (for example `--data-dir`).
+//! builds an OS home/AppData path itself. Data folders come from `--data-dir`, the pointer
+//! file, or the per-user operating-system default resolved here.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,9 @@ pub enum PathsError {
         #[source]
         source: io::Error,
     },
+    /// The operating system did not report its per-user application-data folder.
+    #[error("cannot find the per-user application-data folder: {0}")]
+    DefaultDataDir(#[source] io::Error),
     /// The Unix socket path would exceed the OS limit (103 bytes).
     #[error("socket path is longer than {MAX_SOCKET_PATH_BYTES} bytes: {0:?}")]
     SocketPathTooLong(PathBuf),
@@ -104,13 +107,13 @@ pub fn socket_path_for(root: &Path) -> Result<PathBuf, PathsError> {
     Ok(path)
 }
 
-/// The Forge data folder chosen by the user (`--data-dir`).
+/// The Forge data folder: small state only, however it was resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataDir(PathBuf);
 
 impl DataDir {
-    /// Resolve the folder given on the command line: make it absolute against the current
-    /// directory, create it if missing, and reject a path that is a file.
+    /// Open a resolved data folder: make it absolute against the current directory, create it
+    /// if missing, and reject a path that is a file.
     pub fn from_flag(path: &Path) -> Result<DataDir, PathsError> {
         let absolute = if path.is_absolute() {
             path.to_path_buf()
@@ -199,15 +202,5 @@ impl DataDir {
     /// `<root>/tmp`, created if missing.
     pub fn tmp_dir(&self) -> Result<PathBuf, PathsError> {
         self.sub_dir("tmp")
-    }
-
-    /// `<root>/cache`, created if missing.
-    pub fn cache_dir(&self) -> Result<PathBuf, PathsError> {
-        self.sub_dir("cache")
-    }
-
-    /// `<root>/tools`, created if missing.
-    pub fn tools_dir(&self) -> Result<PathBuf, PathsError> {
-        self.sub_dir("tools")
     }
 }

@@ -76,7 +76,6 @@ struct FileFormat {
 #[derive(Debug)]
 pub struct InstallMap {
     file: PathBuf,
-    data_root: PathBuf,
     entries: Vec<InstallRecord>,
 }
 
@@ -98,15 +97,12 @@ impl InstallMap {
                 return Err(PathsError::Io { path: file, source });
             }
         };
-        Ok(InstallMap {
-            file,
-            data_root: data.root().to_path_buf(),
-            entries,
-        })
+        Ok(InstallMap { file, entries })
     }
 
     /// Record an install, or update the entry with the same name and path. The path must be
-    /// absolute and inside the data folder or the project folder, unless the user chose it.
+    /// absolute and inside the project folder, unless the user chose it. The data folder is
+    /// small state only and is never an implicit install location.
     pub fn record(&mut self, new: NewInstall) -> Result<&InstallRecord, PathsError> {
         if !new.path.is_absolute() {
             return Err(PathsError::NotAbsolute(new.path));
@@ -195,9 +191,9 @@ impl InstallMap {
         self.save()
     }
 
-    /// Strictly below the data folder or the given project folder.
+    /// Strictly below the given project folder.
     fn allowed(&self, path: &Path, project_root: Option<&Path>) -> bool {
-        is_within(path, &self.data_root) || project_root.is_some_and(|root| is_within(path, root))
+        project_root.is_some_and(|root| is_within(path, root))
     }
 
     fn save(&self) -> Result<(), PathsError> {

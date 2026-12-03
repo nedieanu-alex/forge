@@ -1,4 +1,5 @@
-//! Finding the data folder: `--data-dir` flag, then the pointer file next to the exe, then ask.
+//! Finding the data folder: `--data-dir` flag, then the pointer file next to the exe, then the
+//! per-user application-data default.
 //!
 //! The pointer file is two lines at most: the absolute folder, then `c-confirmed` once the user
 //! confirmed a folder on the system drive (so that question is asked only once). The OS message
@@ -20,8 +21,8 @@ pub enum DataDirSource {
     Flag,
     /// The pointer file.
     Pointer,
-    /// The folder picker, just now.
-    Picked,
+    /// The per-user application-data default.
+    Default,
 }
 
 /// A resolved data folder.
@@ -158,57 +159,52 @@ pub fn clear_pointer(exe_dir: &Path) -> Result<(), PathsError> {
     }
 }
 
-/// Resolve without ever asking: flag, then a usable pointer. `None` means the caller must ask
-/// (or, for CLI subcommands, fail). A pointer to a folder that no longer exists gives `None`.
-pub fn resolve_no_prompt(
+/// Forge's default data folder: `<per-user app data>/Forge`. The operating-system lookup is
+/// in `os.rs`; this function only appends Forge's folder name.
+pub fn default_data_dir() -> Result<PathBuf, PathsError> {
+    Ok(crate::os::local_app_data_dir()
+        .map_err(PathsError::DefaultDataDir)?
+        .join("Forge"))
+}
+
+/// Resolve in the product order: flag, then a usable pointer, then `default_dir`. A missing,
+/// unreadable or stale pointer falls back to the default. The default must already be absolute.
+pub fn resolve_or_default(
     flag: Option<&Path>,
     exe_dir: &Path,
-) -> Result<Option<Resolved>, PathsError> {
+    default_dir: &Path,
+) -> Result<Resolved, PathsError> {
     if let Some(flag) = flag {
-        return Ok(Some(Resolved {
+        return Ok(Resolved {
             dir: DataDir::from_flag(flag)?,
             source: DataDirSource::Flag,
             needs_c_confirmation: false,
-        }));
+        });
     }
-    let Some(record) = read_pointer_record(exe_dir)? else {
-        return Ok(None);
-    };
-    if !record.path.is_dir() {
-        return Ok(None);
+    if let Some(record) = read_pointer_record(exe_dir)?
+        && record.path.is_dir()
+    {
+        let needs = !record.c_confirmed && is_on_system_drive(&record.path);
+        return Ok(Resolved {
+            dir: DataDir::from_flag(&record.path)?,
+            source: DataDirSource::Pointer,
+            needs_c_confirmation: needs,
+        });
     }
-    let needs = !record.c_confirmed && is_on_system_drive(&record.path);
-    Ok(Some(Resolved {
-        dir: DataDir::from_flag(&record.path)?,
-        source: DataDirSource::Pointer,
-        needs_c_confirmation: needs,
-    }))
+    if !default_dir.is_absolute() {
+        return Err(PathsError::NotAbsolute(default_dir.to_path_buf()));
+    }
+    Ok(Resolved {
+        dir: DataDir::from_flag(default_dir)?,
+        source: DataDirSource::Default,
+        needs_c_confirmation: false,
+    })
 }
 
-/// Resolve, calling `ask` when neither flag nor usable pointer exists. `ask` gets the old
-/// pointer target when it vanished (to start the picker there) and returns the chosen folder,
-/// or `None` if cancelled (then nothing is written and this returns `Ok(None)`). A picked
-/// folder is written to the pointer file at once, unconfirmed.
-pub fn resolve_or_ask(
-    flag: Option<&Path>,
-    exe_dir: &Path,
-    ask: impl FnOnce(Option<&Path>) -> Option<PathBuf>,
-) -> Result<Option<Resolved>, PathsError> {
-    if let Some(found) = resolve_no_prompt(flag, exe_dir)? {
-        return Ok(Some(found));
-    }
-    let old = read_pointer(exe_dir)?;
-    let Some(picked) = ask(old.as_deref()) else {
-        return Ok(None);
-    };
-    let dir = DataDir::from_flag(&picked)?;
-    write_pointer(exe_dir, &dir)?;
-    let needs = is_on_system_drive(dir.root());
-    Ok(Some(Resolved {
-        dir,
-        source: DataDirSource::Picked,
-        needs_c_confirmation: needs,
-    }))
+/// Resolve using the operating system's per-user application-data default.
+pub fn resolve(flag: Option<&Path>, exe_dir: &Path) -> Result<Resolved, PathsError> {
+    let default = default_data_dir()?;
+    resolve_or_default(flag, exe_dir, &default)
 }
 
 #[cfg(test)]
