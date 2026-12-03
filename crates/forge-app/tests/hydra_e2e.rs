@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::thread;
 use std::time::Duration;
 
+use forge_browser::service::{BrowserService, BrowserServiceConfig};
+use forge_browser::{FakeCdp, NoSignIns};
 use forge_core::agent::{AgentMode, SessionPatch, SessionSettings, StartTurn, TurnRow};
 use forge_core::engine::{
     Capabilities, EngineEvent, EngineKind, EngineSessionId, ResumeToken, TokenUsage, TurnEnd,
@@ -17,6 +19,7 @@ use forge_core::engine::{
 use forge_core::hydra::{HeadCall, HeadPhase, HeadReply, RecipeId};
 use forge_core::ipc::EngineInfo;
 use forge_core::{SessionId, Topic};
+use forge_daemon::browser_wire::BrowserFactory;
 use forge_daemon::client::{Client, ClientError};
 use forge_daemon::turns::{DrivenTurn, TurnDriver, TurnDriverError, TurnInterrupt};
 use forge_daemon::{DaemonConfig, DaemonError, serve};
@@ -95,12 +98,29 @@ fn git_success(repo: &Path, args: &[&str]) -> bool {
     command_output(&mut cmd, "probe git").status.success()
 }
 
+struct FakeBrowserFactory {
+    fake: Arc<FakeCdp>,
+}
+
+impl std::fmt::Debug for FakeBrowserFactory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeBrowserFactory").finish_non_exhaustive()
+    }
+}
+
+impl BrowserFactory for FakeBrowserFactory {
+    fn build(&self, config: BrowserServiceConfig) -> BrowserService {
+        BrowserService::with_cdp(config, self.fake.clone(), Arc::new(NoSignIns))
+    }
+}
+
 struct Harness {
     case: PathBuf,
     root: PathBuf,
     client: Client,
     store: Arc<SqliteStore>,
     driver: Arc<FakeDriver>,
+    browser_fake: Arc<FakeCdp>,
     lead: SessionId,
     stop: oneshot::Sender<()>,
     task: JoinHandle<Result<(), DaemonError>>,
@@ -149,9 +169,13 @@ async fn harness(name: &str, recipe: &str) -> Harness {
     let data = DataDir::from_flag(&case.join("data")).expect("data dir");
     let store = Arc::new(SqliteStore::open(&data.db_path()).expect("open store"));
     let driver = Arc::new(FakeDriver::new());
+    let browser_fake = Arc::new(FakeCdp::new());
     let mut config = DaemonConfig::new(data.clone());
     config.idle_exit = None;
     config.turn_driver = Some(driver.clone());
+    config.browser_factory = Some(Arc::new(FakeBrowserFactory {
+        fake: browser_fake.clone(),
+    }));
     let (stop, stop_rx) = oneshot::channel();
     let serve_store: Arc<dyn Store> = store.clone();
     let task = tokio::spawn(serve(config, serve_store, async move {
@@ -186,6 +210,7 @@ async fn harness(name: &str, recipe: &str) -> Harness {
         client,
         store,
         driver,
+        browser_fake,
         lead: session.session.id,
         stop,
         task,
@@ -730,11 +755,90 @@ fn run_lead_script(prompt: &str, attach: &McpAttach) -> Result<Vec<String>, Stri
         lead_interrupt_script(&mut mcp)
     } else if prompt.contains("E2E_LEAD_ESCAPE") {
         lead_escape_script(&mut mcp)
+    } else if prompt.contains("E2E_BROWSER") {
+        browser_script(&mut mcp)
     } else {
         Err("no e2e lead script marker in prompt".to_owned())
     };
     mcp.shutdown();
     result
+}
+
+fn browser_tool_text(mcp: &mut McpClient, name: &str, arguments: Value) -> Result<String, String> {
+    let result = mcp.rpc(
+        "tools/call",
+        json!({
+            "name": name,
+            "arguments": arguments,
+        }),
+    )?;
+    let text = result["content"][0]["text"]
+        .as_str()
+        .ok_or_else(|| format!("tool {name} returned no text: {result}"))?;
+    if result["isError"].as_bool().unwrap_or(false) {
+        return Err(format!("{name}: {text}"));
+    }
+    Ok(text.to_owned())
+}
+
+fn browser_script(mcp: &mut McpClient) -> Result<Vec<String>, String> {
+    let navigate = browser_tool_text(
+        mcp,
+        "browser_navigate",
+        json!({"url":"https://example.com/"}),
+    )?;
+    if !navigate.contains("Navigated to https://example.com/") {
+        return Err(format!("unexpected navigate reply: {navigate}"));
+    }
+    let snapshot = browser_tool_text(mcp, "browser_snapshot", json!({}))?;
+    if !snapshot.contains("button \"Save changes\" [ref=e1]") {
+        return Err(format!("snapshot lacked the fixture button: {snapshot}"));
+    }
+    let click = browser_tool_text(mcp, "browser_click", json!({"target":"e1"}))?;
+    if !click.contains("Clicked [e1]") {
+        return Err(format!("unexpected click reply: {click}"));
+    }
+    let assertion = browser_tool_text(
+        mcp,
+        "browser_assert",
+        json!({"kind":"url_contains","text":"example.com"}),
+    )?;
+    if !assertion.contains("pass") && !assertion.contains("passed") {
+        return Err(format!("assertion did not pass: {assertion}"));
+    }
+    Ok(vec!["browser script completed".to_owned()])
+}
+
+fn queue_browser_fixture(fake: &FakeCdp) {
+    fake.respond_for(
+        "Target.createBrowserContext",
+        json!({"browserContextId":"ctx-browser-e2e"}),
+    );
+    fake.respond_for(
+        "Target.createTarget",
+        json!({"targetId":"target-browser-e2e"}),
+    );
+    fake.respond_for(
+        "Target.attachToTarget",
+        json!({"sessionId":"cdp-browser-e2e"}),
+    );
+    fake.respond_for(
+        "Accessibility.getFullAXTree",
+        json!({
+            "nodes": [
+                {"nodeId":"1","role":{"value":"RootWebArea"},"name":{"value":"Fixture"},"childIds":["2"]},
+                {"nodeId":"2","backendDOMNodeId":22,"role":{"value":"button"},"name":{"value":"Save changes"},"childIds":[]}
+            ]
+        }),
+    );
+    fake.respond_for(
+        "DOM.getContentQuads",
+        json!({"quads":[[10.0,20.0,110.0,20.0,110.0,60.0,10.0,60.0]]}),
+    );
+    fake.respond_for(
+        "Runtime.evaluate",
+        json!({"result":{"value":"{\"url\":\"https://example.com/\",\"title\":\"Fixture\",\"text\":\"Save changes\"}"}}),
+    );
 }
 
 fn created_id(value: &Value) -> Result<i64, String> {
@@ -1027,9 +1131,14 @@ async fn head_cannot_write_outside_its_worktree() {
         !mcp.scope.allows_heads(),
         "heads must not receive Hydra tools"
     );
-    assert_eq!(
-        mcp.allowed_tools(),
-        vec!["mcp__forge__codegraph_explore".to_owned()]
+    let tools = mcp.allowed_tools();
+    assert!(tools.contains(&"mcp__forge__codegraph_explore".to_owned()));
+    assert!(tools.contains(&"mcp__forge__browser_click".to_owned()));
+    assert!(
+        tools
+            .iter()
+            .all(|tool| !tool.starts_with("mcp__forge__subagent_")),
+        "heads must not receive Hydra tools: {tools:?}"
     );
     assert_eq!(
         request.3.expect("head fence had TEMP"),
@@ -1054,5 +1163,39 @@ async fn head_cannot_write_outside_its_worktree() {
         .events_after(None, Some(&Topic::heads(h.lead)), 200)
         .expect("read head events");
     assert!(events.iter().any(|event| event.kind == "head.escape"));
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn browser_e2e_navigate_click_assert_over_mcp() {
+    let h = harness("browser", "opus-codex").await;
+    queue_browser_fixture(&h.browser_fake);
+    h.client
+        .start_turn(start_build(h.lead, "E2E_BROWSER"))
+        .await
+        .expect("start browser lead turn");
+    let turn = wait_lead_turn_end(&h).await;
+    assert!(matches!(turn.outcome, Some(TurnEnd::Completed { .. })));
+    let logs = h.driver.lead_logs();
+    assert!(
+        logs.iter().any(|line| line == "browser script completed"),
+        "browser MCP script failed: {logs:?}"
+    );
+    let navigations = h
+        .browser_fake
+        .calls()
+        .into_iter()
+        .filter(|call| call.method == "Page.navigate")
+        .collect::<Vec<_>>();
+    assert_eq!(navigations.len(), 1);
+    assert_eq!(navigations[0].params["url"], "https://example.com/");
+    assert!(
+        h.browser_fake
+            .calls()
+            .iter()
+            .any(|call| call.method == "Input.dispatchMouseEvent"
+                && call.params["type"] == "mousePressed"),
+        "click never reached CDP"
+    );
     h.finish().await;
 }

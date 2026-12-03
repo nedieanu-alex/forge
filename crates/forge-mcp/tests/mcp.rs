@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use forge_core::browser::{BrowserAccess, BrowserCall, BrowserError, BrowserReply};
 use forge_core::hydra::{
     CreateHead, HeadCall, HeadId, HeadReply, HeadsView, McpScope, WaitHeads, WaitMode, WaitResult,
     builtin_recipes,
@@ -23,6 +24,8 @@ struct FakeBackend {
     calls: Arc<Mutex<Vec<HeadCall>>>,
     index_reply: Arc<Mutex<Result<Result<IndexReply, IndexError>, String>>>,
     index_calls: Arc<Mutex<Vec<IndexCall>>>,
+    browser_reply: Arc<Mutex<Result<Result<BrowserReply, BrowserError>, String>>>,
+    browser_calls: Arc<Mutex<Vec<BrowserCall>>>,
 }
 
 impl FakeBackend {
@@ -36,11 +39,13 @@ impl FakeBackend {
 
     fn with_reply(reply: HeadReply) -> Self {
         FakeBackend {
-            scope: McpScope::HeadsAndIndex,
+            scope: McpScope::heads_and_index(),
             reply: Arc::new(Mutex::new(Ok(reply))),
             calls: Arc::new(Mutex::new(Vec::new())),
             index_reply: Arc::new(Mutex::new(Ok(Err(IndexError::NotInstalled)))),
             index_calls: Arc::new(Mutex::new(Vec::new())),
+            browser_reply: Arc::new(Mutex::new(Ok(Err(BrowserError::NotInstalled)))),
+            browser_calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -55,6 +60,17 @@ impl FakeBackend {
 
     fn index_calls(&self) -> Vec<IndexCall> {
         self.index_calls.lock().expect("index calls lock").clone()
+    }
+
+    fn set_browser_reply(&self, reply: Result<BrowserReply, BrowserError>) {
+        *self.browser_reply.lock().expect("browser reply lock") = Ok(reply);
+    }
+
+    fn browser_calls(&self) -> Vec<BrowserCall> {
+        self.browser_calls
+            .lock()
+            .expect("browser calls lock")
+            .clone()
     }
 
     fn set_error(&self, message: &str) {
@@ -94,6 +110,23 @@ impl ToolBackend for FakeBackend {
             self.index_reply
                 .lock()
                 .expect("index reply lock")
+                .clone()
+                .map_err(ToolError::new)
+        })
+    }
+
+    fn browser<'a>(
+        &'a self,
+        call: BrowserCall,
+    ) -> BoxFuture<'a, Result<Result<BrowserReply, BrowserError>, ToolError>> {
+        Box::pin(async move {
+            self.browser_calls
+                .lock()
+                .expect("browser calls lock")
+                .push(call);
+            self.browser_reply
+                .lock()
+                .expect("browser reply lock")
                 .clone()
                 .map_err(ToolError::new)
         })
@@ -372,7 +405,7 @@ fn wait_is_capped_below_tool_timeout() {
 
 #[tokio::test]
 async fn explore_tool_listed_for_index_cap() {
-    let backend = FakeBackend::listing().with_scope(McpScope::IndexOnly);
+    let backend = FakeBackend::listing().with_scope(McpScope::index_only());
     let mut harness = Harness::start(backend);
     let list = harness
         .rpc(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
@@ -391,7 +424,7 @@ async fn explore_tool_listed_for_index_cap() {
 
 #[tokio::test]
 async fn subagent_tools_hidden_without_pair_cap() {
-    let backend = FakeBackend::listing().with_scope(McpScope::IndexOnly);
+    let backend = FakeBackend::listing().with_scope(McpScope::index_only());
     let mut harness = Harness::start(backend.clone());
     let list = harness
         .rpc(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
@@ -421,7 +454,7 @@ async fn subagent_tools_hidden_without_pair_cap() {
 
 #[tokio::test]
 async fn explore_when_off_returns_install_hint() {
-    let backend = FakeBackend::listing().with_scope(McpScope::IndexOnly);
+    let backend = FakeBackend::listing().with_scope(McpScope::index_only());
     backend.set_index_reply(Err(IndexError::NotInstalled));
     let mut harness = Harness::start(backend.clone());
     let called = harness
@@ -442,6 +475,115 @@ async fn explore_when_off_returns_install_hint() {
         vec![IndexCall::Explore {
             query: "who owns indexing?".try_into().expect("query"),
         }]
+    );
+    assert_eq!(harness.finish().await, "");
+}
+
+#[tokio::test]
+async fn tools_list_full_vs_readonly_access() {
+    for (access, mutating) in [
+        (BrowserAccess::Full, true),
+        (BrowserAccess::ReadOnly, false),
+    ] {
+        let backend =
+            FakeBackend::listing().with_scope(McpScope::index_only().with_browser(access));
+        let mut harness = Harness::start(backend);
+        let list = harness
+            .rpc(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+            .await;
+        let names = list["result"]["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect::<Vec<_>>();
+        for read_only in [
+            "browser_navigate",
+            "browser_back",
+            "browser_snapshot",
+            "browser_wait_for",
+            "browser_assert",
+            "browser_screenshot",
+            "browser_console",
+            "browser_network",
+            "browser_set_device",
+        ] {
+            assert!(names.contains(&read_only), "{access:?} lacks {read_only}");
+        }
+        assert_eq!(names.contains(&"browser_click"), mutating, "{access:?}");
+        assert_eq!(names.contains(&"browser_type"), mutating, "{access:?}");
+        assert_eq!(names.contains(&"browser_press_key"), mutating, "{access:?}");
+        assert!(
+            !names.contains(&"browser_sign_in"),
+            "NoSignIns has no labels, so sign-in is hidden"
+        );
+        assert_eq!(harness.finish().await, "");
+    }
+}
+
+#[tokio::test]
+async fn not_installed_error_guides_install() {
+    let backend =
+        FakeBackend::listing().with_scope(McpScope::index_only().with_browser(BrowserAccess::Full));
+    backend.set_browser_reply(Err(BrowserError::NotInstalled));
+    let mut harness = Harness::start(backend);
+    let called = harness
+        .rpc(tool_call(
+            1,
+            "browser_navigate",
+            json!({"url":"https://example.com"}),
+        ))
+        .await;
+    assert_eq!(called["result"]["isError"], true);
+    let text = called["result"]["content"][0]["text"]
+        .as_str()
+        .expect("error text");
+    assert!(
+        text.contains("Chrome for Testing is not installed"),
+        "{text}"
+    );
+    assert!(
+        text.contains("forge browser install --dest <dir>"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Install in the Agent browser panel"),
+        "{text}"
+    );
+    assert_eq!(harness.finish().await, "");
+}
+
+#[tokio::test]
+async fn screenshot_reply_has_image_block_and_path() {
+    let backend =
+        FakeBackend::listing().with_scope(McpScope::index_only().with_browser(BrowserAccess::Full));
+    backend.set_browser_reply(Ok(BrowserReply::Shot {
+        png_path: std::path::PathBuf::from("shots/one.png"),
+        png: b"png-bytes".to_vec(),
+    }));
+    let mut harness = Harness::start(backend.clone());
+    let called = harness
+        .rpc(tool_call(
+            1,
+            "browser_screenshot",
+            json!({"full_page":true}),
+        ))
+        .await;
+    assert_eq!(called["result"]["isError"], false);
+    let content = called["result"]["content"].as_array().expect("content");
+    assert_eq!(content[0]["type"], "image");
+    assert_eq!(content[0]["mimeType"], "image/png");
+    assert!(content[0]["data"].as_str().expect("image data").len() > 8);
+    assert_eq!(content[1]["type"], "text");
+    assert!(
+        content[1]["text"]
+            .as_str()
+            .expect("path text")
+            .contains("shots/one.png")
+    );
+    assert_eq!(
+        backend.browser_calls(),
+        vec![BrowserCall::Screenshot { full_page: true }]
     );
     assert_eq!(harness.finish().await, "");
 }

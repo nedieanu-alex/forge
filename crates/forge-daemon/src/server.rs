@@ -21,6 +21,7 @@ use tokio::io::{BufReader, split};
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
+use crate::browser_wire::BrowserServices;
 use crate::frame::{FrameRead, read_frame, write_frame};
 use crate::hub::{EventHub, blocking};
 use crate::hydra_wire::{DaemonHeadTurns, HubHeadEvents, McpCaps};
@@ -50,6 +51,7 @@ struct Shared {
     repo: RepoService,
     terminals: Terminals,
     index: forge_index::IndexService,
+    browser: BrowserServices,
     store: Arc<dyn Store>,
     data: forge_paths::DataDir,
     token: Token,
@@ -199,6 +201,12 @@ pub async fn serve_locked(
             }
         }
     });
+    let browser = BrowserServices::new(
+        config.data.clone(),
+        Arc::clone(&store),
+        Arc::clone(&hub),
+        config.browser_factory.clone(),
+    );
     let shared = Arc::new(Shared {
         hub,
         turns,
@@ -207,6 +215,7 @@ pub async fn serve_locked(
         repo,
         terminals,
         index,
+        browser,
         data: config.data.clone(),
         store,
         token,
@@ -249,6 +258,7 @@ pub async fn serve_locked(
     tracing::info!("daemon stopping");
     shared.turns.shutdown().await;
     shared.index.shutdown().await;
+    shared.browser.shutdown().await;
     shared.terminals.close_all();
     shared.shutdown.send_replace(true);
     accept_task.abort();
@@ -490,6 +500,18 @@ async fn handle_one_request(
                 });
                 (sub, task)
             }
+            PendingStream::Browser {
+                sub,
+                tab,
+                subscription,
+            } => {
+                let task = tokio::spawn(async move {
+                    if wait.await.is_ok() {
+                        forward_browser(sub, tab, subscription, forward_out).await;
+                    }
+                });
+                (sub, task)
+            }
         };
         let mut subs = connection.subs.lock().await;
         if subs.closed {
@@ -522,6 +544,11 @@ enum PendingStream {
         sub: SubId,
         terminal: forge_core::ipc_term::TermId,
         receiver: mpsc::Receiver<crate::terminals::TermChunk>,
+    },
+    Browser {
+        sub: SubId,
+        tab: forge_core::browser::TabId,
+        subscription: forge_browser::BrowserSub,
     },
 }
 
@@ -686,16 +713,9 @@ async fn handle_request(
             ))
         }
         Request::Shutdown => Ok((Reply::ShuttingDown, None)),
-        Request::Browser { .. } => Ok((
-            Reply::Browser {
-                reply: forge_core::ipc_browser::BrowserResponse {
-                    result: Err(forge_core::browser::BrowserError::Backend(
-                        "browser service is not wired yet".into(),
-                    )),
-                },
-            },
-            None,
-        )),
+        Request::Browser { cap, request } => {
+            handle_browser_request(shared, connection, cap, request).await
+        }
         Request::Term { request } => handle_term_request(shared, connection, request).await,
         Request::Heads { cap, lead, call } => {
             let reply = match (cap, lead) {
@@ -723,6 +743,181 @@ async fn handle_request(
                 )),
             }?;
             Ok((Reply::Heads { reply }, None))
+        }
+    }
+}
+
+async fn handle_browser_request(
+    shared: &Shared,
+    connection: &ConnectionState,
+    cap: Option<forge_core::hydra::McpCap>,
+    request: forge_core::ipc_browser::BrowserRequest,
+) -> Result<(Reply, Pending), IpcError> {
+    use forge_core::browser::BrowserError;
+    use forge_core::ipc_browser::{BrowserRequest, BrowserServiceReply};
+
+    let outcome: Result<(BrowserServiceReply, Pending), BrowserError> = async {
+        match request {
+            BrowserRequest::Status => {
+                let (installed_version, binary) = shared.browser.status();
+                Ok((
+                    BrowserServiceReply::Status {
+                        installed_version,
+                        binary,
+                    },
+                    None,
+                ))
+            }
+            BrowserRequest::View { project } => shared
+                .browser
+                .view(project)
+                .await
+                .map(|view| (BrowserServiceReply::View { view }, None)),
+            BrowserRequest::Admin(admin) => {
+                if cap.is_some()
+                    && matches!(
+                        admin,
+                        forge_core::ipc_browser::BrowserAdmin::InstallPlan { .. }
+                            | forge_core::ipc_browser::BrowserAdmin::Install { .. }
+                    )
+                {
+                    return Err(BrowserError::Refused(
+                        "browser installation is a user action, not an MCP tool".into(),
+                    ));
+                }
+                shared
+                    .browser
+                    .admin(admin)
+                    .await
+                    .map(|reply| (BrowserServiceReply::Admin { reply }, None))
+            }
+            BrowserRequest::AgentCall { call } => {
+                let cap = cap.ok_or_else(|| {
+                    BrowserError::Refused("agent browser calls require a turn capability".into())
+                })?;
+                let (caller, session, _) = shared.browser.caller(&shared.caps, &cap)?;
+                let row = blocking(&shared.store, move |store| store.session_row(session))
+                    .await
+                    .map_err(|err| BrowserError::Backend(format!("store: {err}")))?;
+                shared
+                    .browser
+                    .agent_call(row.session.project, caller, *call)
+                    .await
+                    .map(|reply| (BrowserServiceReply::Call { reply }, None))
+            }
+            BrowserRequest::Control { tab, cmd } => shared
+                .browser
+                .control(tab, cmd)
+                .await
+                .map(|control| (BrowserServiceReply::Control { control }, None)),
+            BrowserRequest::Input { tab, input } => shared
+                .browser
+                .input(tab, input)
+                .await
+                .map(|()| (BrowserServiceReply::Ok, None)),
+            BrowserRequest::OpenUserTab { project, url } => shared
+                .browser
+                .open_user_tab(project, url)
+                .await
+                .map(|tab| (BrowserServiceReply::Tab { tab }, None)),
+            BrowserRequest::Subscribe { tab, hint } => {
+                let subscription = shared.browser.subscribe(tab, hint).await?;
+                let sub = connection.next_sub.fetch_add(1, Ordering::SeqCst);
+                Ok((
+                    BrowserServiceReply::Subscribed { sub },
+                    Some(PendingStream::Browser {
+                        sub,
+                        tab,
+                        subscription,
+                    }),
+                ))
+            }
+            BrowserRequest::Unsubscribe { sub } => {
+                let removed = connection.subs.lock().await.handles.remove(&sub);
+                match removed {
+                    Some(handle) => {
+                        handle.abort();
+                        Ok((BrowserServiceReply::Ok, None))
+                    }
+                    None => Err(BrowserError::Refused("unknown browser subscription".into())),
+                }
+            }
+            BrowserRequest::Steer { session, text } => shared
+                .browser
+                .steer(session, text)
+                .await
+                .map(|()| (BrowserServiceReply::Ok, None)),
+        }
+    }
+    .await;
+
+    match outcome {
+        Ok((service_reply, pending)) => Ok((
+            Reply::Browser {
+                reply: forge_core::ipc_browser::BrowserResponse {
+                    result: Ok(service_reply),
+                },
+            },
+            pending,
+        )),
+        Err(err) => Ok((
+            Reply::Browser {
+                reply: forge_core::ipc_browser::BrowserResponse { result: Err(err) },
+            },
+            None,
+        )),
+    }
+}
+
+async fn forward_browser(
+    sub: SubId,
+    tab: forge_core::browser::TabId,
+    subscription: forge_browser::BrowserSub,
+    out: mpsc::Sender<ServerMsg>,
+) {
+    let mut subscription = subscription;
+    let snapshot = subscription.snapshot.clone();
+    if out
+        .send(ServerMsg::Browser {
+            sub,
+            tab,
+            push: snapshot,
+        })
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let events = &mut subscription.events;
+    let frames = &mut subscription.frames;
+    let initial_frame = frames.borrow_and_update().clone();
+    if let Some(push) = initial_frame
+        && out
+            .send(ServerMsg::Browser { sub, tab, push })
+            .await
+            .is_err()
+    {
+        return;
+    }
+    loop {
+        tokio::select! {
+            event = events.recv() => {
+                let Some(push) = event else { break };
+                if out.send(ServerMsg::Browser { sub, tab, push }).await.is_err() {
+                    break;
+                }
+            }
+            changed = frames.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let frame = frames.borrow_and_update().clone();
+                if let Some(push) = frame
+                    && out.send(ServerMsg::Browser { sub, tab, push }).await.is_err()
+                {
+                    break;
+                }
+            }
         }
     }
 }

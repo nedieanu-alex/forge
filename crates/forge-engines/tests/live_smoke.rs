@@ -194,7 +194,7 @@ async fn live_claude_lead_can_call_forge_mcp_tool() {
         exe: stub_exe,
         data_dir: dir.clone(),
         cap: McpCap::try_from("0123456789abcdef0123456789abcdef").expect("cap"),
-        scope: McpScope::IndexOnly,
+        scope: McpScope::index_only(),
         max_wait_s: 10,
     });
 

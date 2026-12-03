@@ -3,8 +3,10 @@
 use std::process::ExitCode;
 
 use anyhow::Context as _;
+use forge_core::browser::{BrowserCall, BrowserError, BrowserReply};
 use forge_core::hydra::{HeadCall, HeadReply, McpCap, McpScope};
 use forge_core::index::{IndexCall, IndexError, IndexReply};
+use forge_core::ipc_browser::BrowserRequest;
 use forge_daemon::client::Client;
 use forge_mcp::{BoxFuture, ServerConfig, ToolBackend, ToolError};
 use forge_paths::DataDir;
@@ -83,13 +85,35 @@ impl ToolBackend for DaemonBackend {
                 .map_err(|err| ToolError::new(err.to_string()))
         })
     }
+
+    fn browser<'a>(
+        &'a self,
+        call: BrowserCall,
+    ) -> BoxFuture<'a, Result<Result<BrowserReply, BrowserError>, ToolError>> {
+        Box::pin(async move {
+            self.client
+                .browser(
+                    Some(self.cap.clone()),
+                    BrowserRequest::AgentCall {
+                        call: Box::new(call),
+                    },
+                )
+                .await
+                .map_err(|err| ToolError::new(err.to_string()))
+                .and_then(|response| match response.result {
+                    Ok(forge_core::ipc_browser::BrowserServiceReply::Call { reply }) => {
+                        Ok(Ok(reply))
+                    }
+                    Ok(_) => Err(ToolError::new(
+                        "browser service answered an agent call with the wrong reply",
+                    )),
+                    Err(err) => Ok(Err(err)),
+                })
+        })
+    }
 }
 
 /// Parse the internal `--tool-groups` value at the CLI boundary.
 pub fn parse_tool_groups(raw: &str) -> anyhow::Result<McpScope> {
-    match raw {
-        "index" => Ok(McpScope::IndexOnly),
-        "heads,index" => Ok(McpScope::HeadsAndIndex),
-        _ => anyhow::bail!("invalid --tool-groups {raw:?}"),
-    }
+    McpScope::from_tool_groups(raw).ok_or_else(|| anyhow::anyhow!("invalid --tool-groups {raw:?}"))
 }

@@ -11,6 +11,7 @@ use forge_core::ipc::{HELLO_TIMEOUT_MS, MAX_FRAME_BYTES};
 use forge_paths::{DataDir, PathsError};
 use forge_store::{Store, StoreError};
 
+pub mod browser_wire;
 pub mod client;
 mod frame;
 pub mod hub;
@@ -108,6 +109,8 @@ pub struct DaemonConfig {
     pub busy: BusyCounter,
     /// Engine driver override. `None` uses detected CLIs lazily.
     pub turn_driver: Option<Arc<dyn turns::TurnDriver>>,
+    /// Browser service factory override. `None` launches real Chrome lazily.
+    pub browser_factory: Option<Arc<dyn browser_wire::BrowserFactory>>,
 }
 
 impl DaemonConfig {
@@ -120,6 +123,7 @@ impl DaemonConfig {
             max_frame_bytes: MAX_FRAME_BYTES,
             busy: BusyCounter::new(),
             turn_driver: None,
+            browser_factory: None,
         }
     }
 }
