@@ -86,7 +86,12 @@ impl Repo {
     /// Discard a file's unstaged changes after writing the whole tree to a hidden safety ref.
     pub async fn discard_file(&self, repo: &Path, path: &str) -> Result<ChangeOutcome, GitError> {
         self.require_repo(repo).await?;
-        repo_path_arg(path)?;
+        let path_arg = repo_path_arg(path)?;
+        if symlinked_parent(repo, path)? {
+            return Err(GitError::UnsafePath(format!(
+                "{path} passes through a symlinked parent"
+            )));
+        }
         let safety_ref = self.safety_snapshot(repo).await?;
         let status = self.status(repo).await?;
         let untracked = status.entries.iter().any(|entry| {
@@ -104,11 +109,7 @@ impl Repo {
         } else {
             self.run_mutating(
                 repo,
-                &[
-                    OsString::from("restore"),
-                    OsString::from("--"),
-                    OsString::from(path),
-                ],
+                &[OsString::from("restore"), OsString::from("--"), path_arg],
                 None,
             )
             .await?;
@@ -220,6 +221,24 @@ fn patch_apply_mismatch(err: &GitError) -> bool {
         }
         _ => false,
     }
+}
+
+fn symlinked_parent(repo: &Path, path: &str) -> Result<bool, GitError> {
+    let rel = PathBuf::from(path);
+    let mut current = PathBuf::from(repo);
+    let components: Vec<_> = rel.components().collect();
+    for part in components.iter().take(components.len().saturating_sub(1)) {
+        current.push(part.as_os_str());
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() || std::fs::read_link(&current).is_ok() => {
+                return Ok(true);
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(err) => return Err(GitError::Io(err)),
+        }
+    }
+    Ok(false)
 }
 
 fn safe_file(repo: &Path, path: &str) -> Result<PathBuf, GitError> {

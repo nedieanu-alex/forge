@@ -66,9 +66,19 @@ impl Repo {
         let path_arg = repo_path_arg(path)?;
         let mut args = vec![
             OsString::from("--no-optional-locks"),
+            OsString::from("-c"),
+            OsString::from("core.quotepath=false"),
+            OsString::from("-c"),
+            OsString::from("diff.noprefix=false"),
+            OsString::from("-c"),
+            OsString::from("color.ui=false"),
+            OsString::from("-c"),
+            OsString::from("color.diff=false"),
             OsString::from("diff"),
             OsString::from("--no-color"),
             OsString::from("--no-ext-diff"),
+            OsString::from("--src-prefix=a/"),
+            OsString::from("--dst-prefix=b/"),
             OsString::from("-U3"),
         ];
         if side == DiffSide::Staged {

@@ -5,7 +5,7 @@ use egui::{
     vec2,
 };
 
-use crate::editor::find::{find_matches, replace_all};
+use crate::editor::find::replace_all;
 use crate::editor::gutter::GutterMark;
 use crate::editor::state::Editor;
 use crate::syntax::{HighlightSpan, SyntaxToken};
@@ -297,20 +297,18 @@ fn show_find_bar(ui: &mut Ui, editor: &mut Editor, theme: &Theme) {
                 toggle(ui, "Aa", &mut editor.find.options.case_sensitive, theme);
                 toggle(ui, ".*", &mut editor.find.options.regex, theme);
                 toggle(ui, "W", &mut editor.find.options.whole_word, theme);
-                let text = editor.document().text();
-                let matches = find_matches(&text, &editor.find.query, editor.find.options)
-                    .unwrap_or_default();
+                let match_count = editor.find_match_count();
                 if !editor.find.query.is_empty() {
                     ui.label(
-                        RichText::new(format!("{} matches", matches.len()))
+                        RichText::new(format!("{match_count} matches"))
                             .color(c.text_muted)
                             .size(theme.text.micro),
                     );
                 }
-                if ui.button("↓").clicked() && !matches.is_empty() {
-                    editor.find.current = (editor.find.current + 1) % matches.len();
+                if ui.button("↓").clicked() && match_count > 0 {
+                    editor.find.current = (editor.find.current + 1) % match_count;
                 }
-                if ui.button("↑").clicked() && !matches.is_empty() {
+                if ui.button("↑").clicked() && match_count > 0 {
                     editor.find.current = editor.find.current.saturating_sub(1);
                 }
                 if ui.button("×").clicked() {

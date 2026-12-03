@@ -112,6 +112,30 @@ fn find_replace_all() {
 }
 
 #[test]
+fn find_matches_not_recomputed_without_change() {
+    let mut editor = Editor::from_text("find.txt", "one two one\n");
+    editor.find.open = true;
+    editor.find.query = "one".to_owned();
+    let ctx = Context::default();
+    Theme::install_fonts(&ctx);
+    Theme::forge_dark().apply(&ctx);
+    editor_frame(&ctx, &mut editor, 0.0, Vec::new());
+    editor_frame(&ctx, &mut editor, 0.016, Vec::new());
+    assert_eq!(
+        editor.find.recomputations(),
+        1,
+        "unchanged frames must reuse the cached match set"
+    );
+    editor.set_cursor(editor.document().len_chars(), false);
+    editor.insert_text("one\n").expect("edit");
+    editor_frame(&ctx, &mut editor, 0.032, Vec::new());
+    assert_eq!(editor.find.recomputations(), 2);
+    editor.find.options.case_sensitive = true;
+    editor_frame(&ctx, &mut editor, 0.048, Vec::new());
+    assert_eq!(editor.find.recomputations(), 3);
+}
+
+#[test]
 fn save_detects_external_change() {
     let path = temp_file("conflict.txt", b"original\n");
     let mut editor = Editor::open(&path).expect("open");
@@ -149,6 +173,130 @@ fn save_preserves_crlf() {
     let bytes = fs::read(&path).expect("read saved");
     assert_eq!(bytes, b"one\r\ntwo\r\nthree\r\n");
     cleanup(&path);
+}
+
+#[test]
+fn save_unedited_mixed_endings_is_byte_identical() {
+    let original = b"one\r\ntwo\nthree\r\n";
+    let path = temp_file("mixed-endings.txt", original);
+    let mut editor = Editor::open(&path).expect("open");
+    assert_eq!(
+        editor.document().read_only(),
+        Some(forge_ui::editor::ReadOnlyReason::MixedLineEndings),
+        "mixed-ending files must be protected instead of silently rewritten"
+    );
+    assert_eq!(editor.save().expect("save result"), SaveOutcome::ReadOnly);
+    assert_eq!(fs::read(&path).expect("read saved"), original);
+    cleanup(&path);
+}
+
+#[test]
+fn lone_cr_is_preserved() {
+    let original = b"let text = \"a\rb\";\n";
+    let path = temp_file("lone-cr.rs", original);
+    let mut editor = Editor::open(&path).expect("open");
+    editor.set_cursor(editor.document().len_chars(), false);
+    editor.insert_text("// edit\n").expect("edit");
+    assert_eq!(editor.save().expect("save result"), SaveOutcome::Saved);
+    let mut expected = original.to_vec();
+    expected.extend_from_slice(b"// edit\n");
+    assert_eq!(fs::read(&path).expect("read saved"), expected);
+    cleanup(&path);
+}
+
+#[test]
+fn touch_without_change_is_not_a_conflict() {
+    let path = temp_file("touch.txt", b"same\n");
+    let mut editor = Editor::open(&path).expect("open");
+    editor.insert_text("mine\n").expect("edit");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("open for touch");
+    file.set_modified(SystemTime::now() + Duration::from_secs(2))
+        .expect("touch mtime");
+    drop(file);
+    assert_eq!(editor.save().expect("save result"), SaveOutcome::Saved);
+    cleanup(&path);
+}
+
+#[test]
+fn save_read_only_file_errors_before_writing() {
+    let path = temp_file("readonly.txt", b"original\n");
+    let mut editor = Editor::open(&path).expect("open");
+    editor.insert_text("mine\n").expect("edit");
+    let original_permissions = fs::metadata(&path).expect("metadata").permissions();
+    let mut permissions = original_permissions.clone();
+    permissions.set_readonly(true);
+    fs::set_permissions(&path, permissions).expect("make read-only");
+    let err = editor.save().expect_err("read-only target must error");
+    assert!(
+        err.to_string().contains("read-only"),
+        "expected a clear read-only error, got {err}"
+    );
+    assert_eq!(fs::read(&path).expect("read target"), b"original\n");
+    let _ = fs::set_permissions(&path, original_permissions);
+    cleanup(&path);
+}
+
+#[cfg(unix)]
+#[test]
+fn save_keeps_exec_bit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = temp_file("executable.sh", b"#!/bin/sh\necho hi\n");
+    let mut permissions = fs::metadata(&path).expect("metadata").permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&path, permissions).expect("chmod executable");
+    let mut editor = Editor::open(&path).expect("open");
+    editor.insert_text("# edit\n").expect("edit");
+    assert_eq!(editor.save().expect("save result"), SaveOutcome::Saved);
+    let mode = fs::metadata(&path)
+        .expect("metadata after save")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o111, 0o111, "mode after save: {mode:o}");
+    cleanup(&path);
+}
+
+#[cfg(unix)]
+#[test]
+fn save_through_symlink_keeps_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let target = temp_file("symlink-target.txt", b"original\n");
+    let link = target.with_file_name("symlink-link.txt");
+    symlink(&target, &link).expect("create symlink");
+    let mut editor = Editor::open(&link).expect("open symlink");
+    editor.insert_text("mine\n").expect("edit");
+    assert_eq!(editor.save().expect("save result"), SaveOutcome::Saved);
+    assert!(
+        fs::symlink_metadata(&link)
+            .expect("link metadata")
+            .file_type()
+            .is_symlink(),
+        "save replaced the symlink with a regular file"
+    );
+    assert_eq!(fs::read(&target).expect("read target"), b"mine\noriginal\n");
+    let _ = fs::remove_file(&link);
+    cleanup(&target);
+}
+
+#[test]
+fn save_preserves_hard_links() {
+    let target = temp_file("hardlink-target.txt", b"original\n");
+    let link = target.with_file_name("hardlink-link.txt");
+    fs::hard_link(&target, &link).expect("create hard link");
+    let mut editor = Editor::open(&target).expect("open");
+    editor.insert_text("mine\n").expect("edit");
+    assert_eq!(editor.save().expect("save result"), SaveOutcome::Saved);
+    assert_eq!(
+        fs::read(&link).expect("read link"),
+        b"mine\noriginal\n",
+        "save broke the hard link: the second name still has the old bytes"
+    );
+    let _ = fs::remove_file(&link);
+    cleanup(&target);
 }
 
 #[test]
