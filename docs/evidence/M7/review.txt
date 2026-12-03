@@ -1,0 +1,21 @@
+M7 independent review fix evidence
+Date: 2026-12-03 UTC
+Worker: trb/worker/e97d715867
+
+1. Fixed. finish_reply consumed steer, restart and user-drive notes even for Assert and Shot replies. Test: steer_survives_screenshot_and_assert_reply. It failed before with the snapshot text missing "[User steer]"; it passes after.
+2. Fixed. A failed Page.startScreencast left the subscriber registered. Test: failed_screencast_start_leaves_no_subscriber. It failed before because Page.stopScreencast never ran; it passes after.
+3. Fixed. Steer read state is recoverable after a dropped bounded Steer push. Added field: BrowserPush::Page::steer_read_at: Option<UnixMs>. Test: steer_read_state_survives_dropped_event. It failed before because the page snapshot had no steer_read_at key; it passes after.
+4. Fixed. Network.loadingFailed now completes the pending row with NetworkRow::error, and pending_network is capped at 2000 with oldest eviction. Tests: loading_failed_clears_pending_and_emits_row and pending_network_is_bounded. The first failed before with "network log is empty"; the second did not compile before because no bounded insertion behavior existed; both pass after.
+5. Fixed. reset_after_install clears the per-project published_steps high-water mark. Test: steps_publish_after_reinstall. It failed before with one stored browser.step instead of two; it passes after.
+6. Deferred. control() has no project check. Hardening only, deferred to the final security audit as instructed.
+7. Fixed. Durable browser.tab rows strip URL query and fragment. Navigate step text strips the same suffix for agent and user navigation. Tests: durable_tab_event_strips_url_query and durable_user_step_strips_url_query. Both failed before with oauth-secret and fragment-secret present; they pass after.
+8. Fixed. BrowserReply::Shot png serializes as base64 instead of a JSON number array. Test: shot_png_serializes_as_base64. It failed before with Array [Number(112), ...]; it passes after. screenshot_reply_has_image_block_and_path stays green.
+9. UI-link side. Fixed by the UI head, not this slice.
+10. UI-link side. Fixed by the UI head, not this slice.
+11. Fixed. can_back is derived from Page.getNavigationHistory after top-level frameNavigated. Test: can_back_true_after_second_navigation. It failed before with can_back false; it passes after.
+12. UI-link side. Fixed by the UI head, not this slice.
+
+Verification on this branch:
+- cargo fmt --check: PASS.
+- cargo clippy --workspace --all-targets -- -D warnings: PASS.
+- cargo nextest run -p forge-core -p forge-browser -p forge-daemon -p forge-mcp -p forge-app: 285 passed, 2 failed, 5 skipped out of 287. Both failures are forge-core IPC snapshot tests whose stored protocol value is 8 while b565baf already had PROTOCOL_VERSION 9. That mismatch predates this slice and is not caused by these changes. The server snapshot's new steer_read_at field was updated here; its remaining diff is only protocol 8 versus 9.
