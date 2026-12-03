@@ -137,11 +137,31 @@ fn chip(
     response
 }
 
+/// Responsive footer plan for the composer. The IDE right panel is narrower than the
+/// agentic composer's canvas width, so secondary chips collapse before they overlap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComposerFooterLayout {
+    /// Use compact chip and segmented-control labels/padding.
+    pub compact: bool,
+    /// Show the placeholder Agent chip.
+    pub show_agent: bool,
+}
+
+/// Width breakpoint in points. Below it the footer drops the Agent chip and compacts the rest.
+pub fn composer_footer_layout(width: f32) -> ComposerFooterLayout {
+    let compact = width < 460.0;
+    ComposerFooterLayout {
+        compact,
+        show_agent: !compact,
+    }
+}
+
 fn mode_segment(
     ui: &mut Ui,
     theme: &Theme,
     settings: &mut SessionSettings,
     output: &mut ComposerOutput,
+    compact: bool,
 ) {
     let c = theme.colors;
     let modes = [
@@ -173,7 +193,10 @@ fn mode_segment(
                     })
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(theme.radii.r6))
-                    .min_size(vec2(40.0, theme.sizes.small_btn - 4.0));
+                    .min_size(vec2(
+                        if compact { 30.0 } else { 40.0 },
+                        theme.sizes.small_btn - 4.0,
+                    ));
                 if ui.add_enabled(true, button).clicked() && settings.mode != mode {
                     settings.mode = mode;
                     output.settings_changed = true;
@@ -493,6 +516,7 @@ pub fn show_composer(
         .composer_max_width
         .min(ui.available_width())
         .max(240.0);
+    let footer = composer_footer_layout(width);
 
     ui.vertical_centered(|ui| {
         ui.set_width(width);
@@ -578,11 +602,19 @@ pub fn show_composer(
                         EngineKind::Claude => Some(c.engine_claude),
                         _ => Some(c.dot_idle),
                     };
-                    if let Some(pair_label) = pair::pair_chip_label(&settings) {
+                    if let Some(pair_label) = if footer.compact {
+                        pair::compact_pair_chip_label(&settings)
+                    } else {
+                        pair::pair_chip_label(&settings)
+                    } {
                         let pair_button = chip(ui, theme, &pair_label, any_installed, dot);
                         pair::pair_picker(&pair_button, theme, &mut settings, &mut output);
                     } else {
-                        let engine_label = engine_chip_label(&settings);
+                        let engine_label = if footer.compact {
+                            engine_display_name(settings.engine).to_owned()
+                        } else {
+                            engine_chip_label(&settings)
+                        };
                         let engine_button = chip(ui, theme, &engine_label, any_installed, dot);
                         if any_installed {
                             engine_picker(
@@ -610,9 +642,11 @@ pub fn show_composer(
                         effort_picker(&effort_button, theme, levels, &mut settings, &mut output);
                     }
 
-                    let _agent = chip(ui, theme, "Agent: default", false, None);
+                    if footer.show_agent {
+                        let _agent = chip(ui, theme, "Agent: default", false, None);
+                    }
 
-                    mode_segment(ui, theme, &mut settings, &mut output);
+                    mode_segment(ui, theme, &mut settings, &mut output, footer.compact);
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let running = send_button_is_stop(session_ui);

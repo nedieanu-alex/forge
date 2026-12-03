@@ -15,6 +15,7 @@ use badges::GitBadge;
 use tree::{DEFAULT_DIR_CAP, DirListing, ExplorerEntry, relative_key};
 use watch::{ExplorerCommand, ExplorerUpdate, ExplorerWorker};
 
+use crate::ide::paint;
 use crate::theme::{Theme, font_medium, font_regular};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(1000);
@@ -366,8 +367,14 @@ impl Explorer {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(theme.space.s8);
+                let (refresh_rect, _) = ui.allocate_exact_size(
+                    vec2(theme.sizes.icon_small, theme.sizes.icon_small),
+                    Sense::hover(),
+                );
+                paint::circular_arrow(ui, refresh_rect, c.text_muted, true);
+                ui.add_space(theme.space.s4);
                 ui.label(
-                    RichText::new("+ ⟳")
+                    RichText::new("+")
                         .font(font_regular(theme.text.small))
                         .color(c.text_muted),
                 );
@@ -414,7 +421,7 @@ impl Explorer {
         }
 
         let rows = self.visible_rows();
-        let row_height = (theme.text.small * theme.text.line + theme.space.s4).round();
+        let row_height = (theme.text.small * theme.text.line + theme.space.s6).round();
         let mut action = None;
         ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -491,14 +498,21 @@ impl Explorer {
                         .rect_filled(rect, CornerRadius::ZERO, c.selected);
                 }
                 let indent = theme.space.s8 + row.depth as f32 * theme.space.s14;
-                let label = if entry.is_dir {
-                    if self.expanded.contains(&entry.path) {
-                        format!("▾ {}", entry.name)
-                    } else {
-                        format!("▸ {}", entry.name)
-                    }
+                let label_x = if entry.is_dir {
+                    let expanded = self.expanded.contains(&entry.path);
+                    paint::expansion_triangle(
+                        ui,
+                        Pos2::new(
+                            rect.left() + indent + theme.sizes.tree_expander / 2.0,
+                            rect.center().y,
+                        ),
+                        expanded,
+                        theme.sizes.tree_expander,
+                        c.text_muted,
+                    );
+                    rect.left() + indent + theme.space.s10
                 } else {
-                    entry.name.clone()
+                    rect.left() + indent
                 };
                 let color = if entry.ignored {
                     c.text_disabled
@@ -508,9 +522,9 @@ impl Explorer {
                     c.text_2
                 };
                 ui.painter().text(
-                    Pos2::new(rect.left() + indent, rect.center().y),
+                    Pos2::new(label_x, rect.center().y),
                     Align2::LEFT_CENTER,
-                    label,
+                    &entry.name,
                     font_regular(theme.text.small),
                     color,
                 );

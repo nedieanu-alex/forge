@@ -134,6 +134,12 @@ pub struct Sizes {
     pub status_bar: f32,
     pub button: f32,
     pub icon_button: f32,
+    /// Small painted glyph-sized icon inside sidebar controls.
+    pub icon_small: f32,
+    /// Click target for one sidebar row action.
+    pub sidebar_action: f32,
+    /// Expansion triangle in the Explorer tree.
+    pub tree_expander: f32,
     pub sidebar: f32,
     pub right_panel: f32,
     pub composer_max_width: f32,
@@ -386,6 +392,9 @@ impl Theme {
                 status_bar: 24.0,
                 button: 28.0,
                 icon_button: 30.0,
+                icon_small: 12.0,
+                sidebar_action: 18.0,
+                tree_expander: 7.0,
                 sidebar: 250.0,
                 right_panel: 430.0,
                 composer_max_width: 700.0,

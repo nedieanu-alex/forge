@@ -61,6 +61,13 @@ pub fn pair_chip_label(settings: &SessionSettings) -> Option<String> {
     Some(format!("{} → {} ⌄", spec_name(&pair.lead), heads))
 }
 
+/// Narrow-composer pair label. The full recipe details remain visible in the picker.
+pub fn compact_pair_chip_label(settings: &SessionSettings) -> Option<String> {
+    let id = settings.pair.as_ref()?;
+    let pair = builtin_recipe(id)?;
+    Some(format!("Pair ×{} ⌄", pair.max_heads))
+}
+
 /// Popup rows for choosing a built-in pair recipe or turning the pair off.
 pub fn pair_picker(
     button: &egui::Response,
