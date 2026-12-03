@@ -195,12 +195,14 @@ impl Worktrees {
     }
 
     /// Remove a worktree and optionally delete its branch. Missing worktrees are already done.
+    /// When the branch is deleted, `keep_ref` receives its tip first.
     pub async fn remove(
         &self,
         repo: &Path,
         path: &Path,
         branch: &str,
         delete_branch: bool,
+        keep_ref: Option<&str>,
     ) -> Result<RemoveOutcome, GitError> {
         validate_branch(branch)?;
         let (repo, path) = validate_inside(repo, path)?;
@@ -227,6 +229,19 @@ impl Worktrees {
             .await?;
         let mut branch_deleted = false;
         if delete_branch && self.ref_exists(&repo, branch).await? {
+            if let Some(reference) = keep_ref {
+                self.runner
+                    .ok(
+                        &repo,
+                        &[
+                            OsString::from("update-ref"),
+                            OsString::from(reference),
+                            OsString::from(branch),
+                        ],
+                        None,
+                    )
+                    .await?;
+            }
             self.runner
                 .ok(
                     &repo,

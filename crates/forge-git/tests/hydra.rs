@@ -311,6 +311,82 @@ async fn hooks_dir_change_is_detected() {
 }
 
 #[tokio::test]
+async fn audit_detects_info_exclude_and_attributes_change() {
+    let repo = repo("audit-info-files");
+    let api = git_api(&repo);
+    let info = repo.join(".git/info");
+    std::fs::write(info.join("exclude"), "/.forge/\n").unwrap();
+    std::fs::write(info.join("attributes"), "*.bin binary\n").unwrap();
+    let snapshot = EscapeAudit::capture(&api, &repo, std::slice::from_ref(&repo))
+        .await
+        .unwrap();
+
+    std::fs::write(info.join("exclude"), "/.forge/\n/tmp-copy/\n").unwrap();
+    let report = snapshot.compare(&api).await.unwrap();
+    assert!(report.git_metadata_changed);
+
+    let snapshot = EscapeAudit::capture(&api, &repo, std::slice::from_ref(&repo))
+        .await
+        .unwrap();
+    std::fs::write(info.join("attributes"), "*.bin binary\n*.dat binary\n").unwrap();
+    let report = snapshot.compare(&api).await.unwrap();
+    assert!(report.git_metadata_changed);
+    assert!(report.escaped_paths.is_empty());
+}
+
+#[tokio::test]
+async fn audit_detects_worktree_config_and_main_ref_change() {
+    let repo = repo("audit-git-metadata");
+    let api = git_api(&repo);
+    let (_, _) = add_head(&repo, &api, "h1-worker").await;
+    let snapshot = EscapeAudit::capture(&api, &repo, std::slice::from_ref(&repo))
+        .await
+        .unwrap();
+
+    let worktree_meta = repo
+        .join(".git/worktrees")
+        .read_dir()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::write(
+        worktree_meta.join("config.worktree"),
+        "[core]\n\tbare = false\n",
+    )
+    .unwrap();
+    let report = snapshot.compare(&api).await.unwrap();
+    assert!(report.git_metadata_changed);
+
+    let snapshot = EscapeAudit::capture(&api, &repo, std::slice::from_ref(&repo))
+        .await
+        .unwrap();
+    std::fs::write(
+        repo.join(".git/config.worktree"),
+        "[core]
+	bare = false
+",
+    )
+    .unwrap();
+    let report = snapshot.compare(&api).await.unwrap();
+    assert!(report.git_metadata_changed);
+
+    let snapshot = EscapeAudit::capture(&api, &repo, std::slice::from_ref(&repo))
+        .await
+        .unwrap();
+    let tree = git(&repo, &["write-tree"]);
+    let parent = git(&repo, &["rev-parse", "HEAD"]);
+    let commit = git(
+        &repo,
+        &["commit-tree", &tree, "-p", &parent, "-m", "move main"],
+    );
+    git(&repo, &["update-ref", "refs/heads/main", &commit]);
+    let report = snapshot.compare(&api).await.unwrap();
+    assert!(report.git_metadata_changed);
+}
+
+#[tokio::test]
 async fn close_keeps_branch_with_unmerged_commits() {
     let repo = repo("close-keeps-branch");
     let api = git_api(&repo);
@@ -318,15 +394,28 @@ async fn close_keeps_branch_with_unmerged_commits() {
     std::fs::write(worktree.join("new.txt"), "new\n").unwrap();
     api.finalize_commit(&worktree, "head work").await.unwrap();
 
-    let removed = api.remove(&repo, &worktree, &branch, false).await.unwrap();
+    let removed = api
+        .remove(&repo, &worktree, &branch, false, None)
+        .await
+        .unwrap();
 
     assert!(!removed.branch_deleted);
     assert!(!worktree.exists());
     assert!(ref_exists(&repo, &branch));
 
-    let discarded = api.remove(&repo, &worktree, &branch, true).await.unwrap();
+    let discarded = api
+        .remove(
+            &repo,
+            &worktree,
+            &branch,
+            true,
+            Some("refs/forge/heads-closed/test-h1-worker"),
+        )
+        .await
+        .unwrap();
     assert!(discarded.branch_deleted);
     assert!(!ref_exists(&repo, &branch));
+    assert!(ref_exists(&repo, "refs/forge/heads-closed/test-h1-worker"));
 }
 
 #[tokio::test]

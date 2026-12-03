@@ -195,7 +195,7 @@ fn validate_slug(value: &str) -> Result<(), InvalidHeadSlug> {
     Ok(())
 }
 
-/// A unique-per-lead, path-safe head slug such as `h1-pagination-query`.
+/// A unique-per-project, path-safe head slug such as `h1-pagination-query`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct HeadSlug(String);
