@@ -847,7 +847,10 @@ pub enum BrowserInput {
         text: Option<String>,
     },
     /// Insert text directly.
-    Text(String),
+    Text {
+        /// Text to insert.
+        text: String,
+    },
 }
 
 /// Produce the single human-readable step description for one browser call. The service uses
@@ -923,6 +926,16 @@ mod tests {
         );
         assert!(Control::Agent.apply(ControlCmd::Resume).is_err());
         assert!(Control::User.apply(ControlCmd::Pause).is_err());
+    }
+
+    #[test]
+    fn browser_input_text_roundtrips_through_json() {
+        let input = BrowserInput::Text {
+            text: "hello".into(),
+        };
+        let json = serde_json::to_string(&input).expect("serialize text input");
+        let back: BrowserInput = serde_json::from_str(&json).expect("deserialize text input");
+        assert_eq!(back, input);
     }
 
     #[test]

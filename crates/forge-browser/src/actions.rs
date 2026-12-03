@@ -414,7 +414,7 @@ pub(crate) async fn forward_input(
             }
             send(cdp, session, "Input.dispatchKeyEvent", params).await?;
         }
-        BrowserInput::Text(text) => {
+        BrowserInput::Text { text } => {
             send(cdp, session, "Input.insertText", json!({"text": text})).await?;
         }
     }
