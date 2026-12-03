@@ -8,13 +8,14 @@ use crate::agent::{ModelChoice, SessionPatch, SessionRow, StartTurn, TurnId};
 use crate::engine::{Capabilities, EngineKind};
 use crate::hydra::{HeadCall, HeadReply, McpCap};
 use crate::index::IndexCall;
+use crate::ipc_browser::{BrowserRequest, BrowserResponse};
 use crate::ipc_index::IndexResponse;
 use crate::ipc_repo::{RepoReply, RepoRequest};
 use crate::ipc_term::{TermBytes, TermId, TermReply, TermRequest};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -180,6 +181,14 @@ pub enum Request {
         /// The terminal request.
         request: TermRequest,
     },
+    /// One browser request. `cap` identifies an agent turn through the MCP server;
+    /// without a cap the UI acts as the user.
+    Browser {
+        /// Turn-scoped capability for agent browser calls.
+        cap: Option<McpCap>,
+        /// The browser request.
+        request: BrowserRequest,
+    },
 }
 
 /// A message from the daemon to a client.
@@ -309,6 +318,11 @@ pub enum Reply {
     Term {
         /// The terminal reply.
         reply: TermReply,
+    },
+    /// Answer to `Browser`.
+    Browser {
+        /// The browser reply envelope.
+        reply: BrowserResponse,
     },
 }
 

@@ -14,14 +14,11 @@ test-support = []
 
 [dependencies]
 forge-core.workspace = true
+forge-install = { path = "../forge-install" }
 forge-paths.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-reqwest.workspace = true
-futures-util.workspace = true
-flate2 = "=1.1.11"
-ring = "=0.17.14"
 
 [dev-dependencies]
 insta.workspace = true

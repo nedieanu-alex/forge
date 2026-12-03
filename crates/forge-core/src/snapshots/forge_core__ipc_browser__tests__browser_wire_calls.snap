@@ -1,0 +1,41 @@
+---
+source: crates/forge-core/src/ipc_browser.rs
+expression: calls
+---
+[
+  {
+    "browser_op": "view",
+    "project": 3
+  },
+  {
+    "browser_op": "admin",
+    "admin": "install_plan",
+    "dest": "tools"
+  },
+  {
+    "browser_op": "agent_call",
+    "project": 3,
+    "call": {
+      "browser_call": "navigate",
+      "url": "https://example.com"
+    }
+  },
+  {
+    "browser_op": "agent_call",
+    "project": 3,
+    "call": {
+      "browser_call": "click",
+      "target": "e12"
+    }
+  },
+  {
+    "browser_op": "control",
+    "tab": 4,
+    "cmd": "take_over"
+  },
+  {
+    "browser_op": "open_user_tab",
+    "project": 3,
+    "url": "https://example.com"
+  }
+]

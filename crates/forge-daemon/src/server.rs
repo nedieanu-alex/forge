@@ -670,6 +670,16 @@ async fn handle_request(
             ))
         }
         Request::Shutdown => Ok((Reply::ShuttingDown, None)),
+        Request::Browser { .. } => Ok((
+            Reply::Browser {
+                reply: forge_core::ipc_browser::BrowserResponse {
+                    result: Err(forge_core::browser::BrowserError::Backend(
+                        "browser service is not wired yet".into(),
+                    )),
+                },
+            },
+            None,
+        )),
         Request::Term { request } => handle_term_request(shared, connection, request).await,
         Request::Heads { cap, lead, call } => {
             let reply = match (cap, lead) {
