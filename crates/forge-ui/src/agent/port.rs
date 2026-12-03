@@ -31,6 +31,8 @@ pub enum PortOperation {
     Engines,
     UpdateSession,
     DeleteSession,
+    /// Read the last opened project root from the store kv (on the link thread).
+    LoadLastProject,
 }
 
 /// A successful command outcome.
@@ -62,6 +64,10 @@ pub enum PortOutcome {
     },
     SessionUpdated {
         session: SessionRow,
+    },
+    /// The last opened project root, if the store kv holds one.
+    LastProjectLoaded {
+        root: Option<PathBuf>,
     },
     SessionDeleted {
         session: SessionId,
@@ -100,6 +106,10 @@ pub trait AgentPort: Send {
     fn engines(&mut self) -> PortCommandId;
     fn update_session(&mut self, session: SessionId, patch: SessionPatch) -> PortCommandId;
     fn delete_session(&mut self, session: SessionId) -> PortCommandId;
+    /// Read the last opened project root. The reply is `LastProjectLoaded`.
+    fn load_last_project(&mut self) -> PortCommandId;
+    /// Persist the opened project root. Fire-and-forget: no outcome comes back.
+    fn save_last_project(&mut self, root: PathBuf);
 
     /// Drain at most one small frame's worth of results and streamed events.
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent>;
@@ -249,6 +259,15 @@ impl AgentPort for FakePort {
         let turn = TurnId(self.next_turn);
         self.issue(PortOperation::StartTurn, PortOutcome::TurnStarted { turn })
     }
+
+    fn load_last_project(&mut self) -> PortCommandId {
+        self.issue(
+            PortOperation::LoadLastProject,
+            PortOutcome::LastProjectLoaded { root: None },
+        )
+    }
+
+    fn save_last_project(&mut self, _root: PathBuf) {}
 
     fn interrupt_turn(&mut self, turn: TurnId) -> PortCommandId {
         self.issue(

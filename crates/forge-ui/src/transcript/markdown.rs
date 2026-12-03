@@ -4,6 +4,8 @@
 //! every frame; parsing and syntax highlighting happen once per assistant block.
 
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::theme::{Theme, font_semibold};
@@ -84,30 +86,74 @@ pub enum MdBlock {
 }
 
 /// A parsed markdown document.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Streaming deltas mutate `source` and only mark the document dirty; the blocks are
+/// reparsed lazily by `sync`, at most once per frame from the render path.
+#[derive(Debug, Clone)]
 pub struct MdDoc {
     /// Original markdown.
     pub source: String,
-    /// Parsed blocks.
+    /// Parsed blocks. Stale while `dirty` is set; call `sync` before reading.
     pub blocks: Vec<MdBlock>,
+    dirty: bool,
 }
+
+impl PartialEq for MdDoc {
+    fn eq(&self, other: &Self) -> bool {
+        // Dirtyness is a cache detail, not document content.
+        self.source == other.source && self.blocks == other.blocks
+    }
+}
+
+/// Total markdown parses ever run, for tests that count parse work.
+#[doc(hidden)]
+pub static PARSE_COUNT: AtomicU64 = AtomicU64::new(0);
 
 impl MdDoc {
     /// Parse markdown with tables and strikethrough enabled.
     pub fn parse(source: &str) -> Self {
-        let mut options = Options::empty();
-        options.insert(Options::ENABLE_TABLES);
-        options.insert(Options::ENABLE_STRIKETHROUGH);
-        let events: Vec<Event<'static>> = Parser::new_ext(source, options)
-            .map(Event::into_static)
-            .collect();
-        let mut pos = 0usize;
-        let blocks = parse_blocks(&events, &mut pos, None);
+        let blocks = parse_markdown(source);
         MdDoc {
             source: source.to_owned(),
             blocks,
+            dirty: false,
         }
     }
+
+    /// Append streaming text without reparsing.
+    pub fn append_str(&mut self, delta: &str) {
+        self.source.push_str(delta);
+        self.dirty = true;
+    }
+
+    /// Replace the whole text without reparsing.
+    pub fn replace_source(&mut self, text: &str) {
+        self.source.clear();
+        self.source.push_str(text);
+        self.dirty = true;
+    }
+
+    /// Reparse when dirty. Returns whether a parse ran.
+    pub fn sync(&mut self) -> bool {
+        if !self.dirty {
+            return false;
+        }
+        self.blocks = parse_markdown(&self.source);
+        self.dirty = false;
+        true
+    }
+}
+
+fn parse_markdown(source: &str) -> Vec<MdBlock> {
+    PARSE_COUNT.fetch_add(1, Ordering::SeqCst);
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    let events: Vec<Event<'static>> = Parser::new_ext(source, options)
+        .map(Event::into_static)
+        .collect();
+    let mut pos = 0usize;
+    parse_blocks(&events, &mut pos, None)
 }
 
 fn parse_blocks(events: &[Event<'static>], pos: &mut usize, end: Option<TagEnd>) -> Vec<MdBlock> {

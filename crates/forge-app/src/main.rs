@@ -49,7 +49,6 @@ struct ForgeApp {
     started: Instant,
     frames: u32,
     screenshot: Option<ScreenshotDriver>,
-    data: Option<DataDir>,
     picker: Option<std::sync::mpsc::Receiver<PickerResult>>,
 }
 
@@ -83,38 +82,6 @@ fn spawn_picker(folder: bool) -> std::sync::mpsc::Receiver<PickerResult> {
     rx
 }
 
-/// The store key of the last opened project root.
-const LAST_PROJECT_KEY: &str = "ui.last_project_root";
-
-fn store_kv(data: &DataDir) -> Option<forge_store::SqliteStore> {
-    match forge_store::SqliteStore::open(&data.db_path()) {
-        Ok(store) => Some(store),
-        Err(err) => {
-            tracing::warn!("cannot open the store for ui kv: {err}");
-            None
-        }
-    }
-}
-
-fn load_last_project(data: &DataDir) -> Option<std::path::PathBuf> {
-    use forge_store::Store as _;
-    store_kv(data)?
-        .kv_get(LAST_PROJECT_KEY)
-        .ok()
-        .flatten()
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
-}
-
-fn save_last_project(data: &DataDir, root: &std::path::Path) {
-    use forge_store::Store as _;
-    if let Some(store) = store_kv(data)
-        && let Err(err) = store.kv_set(LAST_PROJECT_KEY, &root.to_string_lossy())
-    {
-        tracing::warn!("cannot save the last project root: {err}");
-    }
-}
-
 impl eframe::App for ForgeApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         frame.set_traffic_lights_position(ui.ctx(), egui::Rangef::new(0.0, 40.0), 9.0);
@@ -145,10 +112,9 @@ impl eframe::App for ForgeApp {
         if let Some(rx) = &self.picker {
             match rx.try_recv() {
                 Ok(PickerResult::Folder(Some(root))) => {
+                    // open_project issues both the store-kv save and the daemon open
+                    // through the port; the UI thread never touches SQLite.
                     self.shell.open_project(root.clone());
-                    if let Some(data) = &self.data {
-                        save_last_project(data, &root);
-                    }
                     self.picker = None;
                     ui.ctx().request_repaint();
                 }
@@ -372,12 +338,6 @@ fn run() -> anyhow::Result<ExitCode> {
                 link.set_repaint_context(cc.egui_ctx.clone());
                 shell.set_port(Box::new(link));
             }
-            if let Some(data) = &data
-                && !screenshot_run
-                && let Some(root) = load_last_project(data)
-            {
-                shell.open_project(root);
-            }
             tracing::info!(ms = started.elapsed().as_millis() as u64, "shell created");
             if let Some(driver) = &screenshot {
                 driver.attach(&cc.egui_ctx);
@@ -387,7 +347,6 @@ fn run() -> anyhow::Result<ExitCode> {
                 started,
                 frames: 0,
                 screenshot: screenshot.take(),
-                data: data.clone(),
                 picker: None,
             }))
         }),

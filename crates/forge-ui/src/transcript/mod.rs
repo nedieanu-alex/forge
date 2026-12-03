@@ -37,6 +37,8 @@ pub fn show_transcript(
     list: &mut VirtualList,
     theme: &Theme,
 ) -> TranscriptOutput {
+    // Streaming deltas only mark their block dirty; this is the one parse per frame.
+    model.sync_dirty();
     list.set_len(model.len());
     let padding = content_padding(theme);
     let viewport_height = ui.available_height();

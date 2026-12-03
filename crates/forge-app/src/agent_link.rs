@@ -59,6 +59,12 @@ enum LinkCommand {
         id: PortCommandId,
         session: SessionId,
     },
+    LoadLastProject {
+        id: PortCommandId,
+    },
+    SaveLastProject {
+        root: PathBuf,
+    },
 }
 
 impl LinkCommand {
@@ -74,6 +80,8 @@ impl LinkCommand {
             LinkCommand::Engines { .. } => PortOperation::Engines,
             LinkCommand::UpdateSession { .. } => PortOperation::UpdateSession,
             LinkCommand::DeleteSession { .. } => PortOperation::DeleteSession,
+            LinkCommand::LoadLastProject { .. } => PortOperation::LoadLastProject,
+            LinkCommand::SaveLastProject { .. } => PortOperation::LoadLastProject,
         }
     }
 
@@ -88,7 +96,9 @@ impl LinkCommand {
             | LinkCommand::Rewind { id, .. }
             | LinkCommand::UpdateSession { id, .. }
             | LinkCommand::DeleteSession { id, .. }
+            | LinkCommand::LoadLastProject { id }
             | LinkCommand::Engines { id } => id,
+            LinkCommand::SaveLastProject { .. } => PortCommandId(0),
         }
     }
 }
@@ -127,6 +137,49 @@ fn outcome(
             result,
         },
     );
+}
+
+/// The store key of the last opened project root.
+const LAST_PROJECT_KEY: &str = "ui.last_project_root";
+
+fn read_last_project(data: &DataDir) -> Option<PathBuf> {
+    use forge_store::Store as _;
+    let store = forge_store::SqliteStore::open(&data.db_path())
+        .map_err(|err| tracing::warn!("cannot open the store for ui kv: {err}"))
+        .ok()?;
+    store
+        .kv_get(LAST_PROJECT_KEY)
+        .ok()
+        .flatten()
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn write_last_project(data: &DataDir, root: &std::path::Path) {
+    use forge_store::Store as _;
+    if let Ok(store) = forge_store::SqliteStore::open(&data.db_path())
+        && let Err(err) = store.kv_set(LAST_PROJECT_KEY, &root.to_string_lossy())
+    {
+        tracing::warn!("cannot save the last project root: {err}");
+    }
+}
+
+/// Store-kv commands the worker answers locally. These never reach the daemon, and they
+/// run on the link thread so SQLite never blocks or races the UI thread.
+fn kv_command(data: &DataDir, command: &LinkCommand) -> Option<(PortCommandId, PortOutcome)> {
+    match command {
+        LinkCommand::LoadLastProject { id } => Some((
+            *id,
+            PortOutcome::LastProjectLoaded {
+                root: read_last_project(data),
+            },
+        )),
+        LinkCommand::SaveLastProject { root } => {
+            write_last_project(data, root);
+            None
+        }
+        _ => None,
+    }
 }
 
 /// The daemon-backed port. Dropping it stops its worker thread.
@@ -259,6 +312,15 @@ impl AgentPort for AgentLink {
         self.issue(|id| LinkCommand::DeleteSession { id, session })
     }
 
+    fn load_last_project(&mut self) -> PortCommandId {
+        self.issue(|id| LinkCommand::LoadLastProject { id })
+    }
+
+    fn save_last_project(&mut self, root: PathBuf) {
+        // Fire-and-forget: the write does not report back. A stopped link is a no-op.
+        let _ = self.tx.send(LinkCommand::SaveLastProject { root });
+    }
+
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent> {
         let deadline = Instant::now() + budget;
         let mut out = Vec::new();
@@ -288,6 +350,9 @@ async fn connect_pair(data: &DataDir) -> Result<(Client, Client), String> {
 
 async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, queue: EventQueue) {
     push(&queue, PortEvent::Connection(PortConnection::Connecting));
+    // The store keeps seqs monotonic across daemon restarts, so a reconnect continues the
+    // subscription where it ended instead of replaying the whole log into the UI again.
+    let mut last_seq = None;
     loop {
         let pair = connect_pair(&data).await;
         let (commands, mut events) = match pair {
@@ -306,7 +371,7 @@ async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, que
             &queue,
             PortEvent::Connection(PortConnection::Connected { pid }),
         );
-        if let Err(err) = events.subscribe(None, None).await {
+        if let Err(err) = events.subscribe(last_seq, None).await {
             push(
                 &queue,
                 PortEvent::Connection(PortConnection::Failed {
@@ -321,11 +386,18 @@ async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, que
                 command = rx.recv() => {
                     let Some(command) = command else { return };
                     if matches!(command, LinkCommand::Stop) { return; }
-                    spawn_command(Arc::clone(&commands), command, Arc::clone(&queue));
+                    if let Some((id, port_outcome)) = kv_command(&data, &command) {
+                        outcome(&queue, id, PortOperation::LoadLastProject, Ok(port_outcome));
+                    } else if !matches!(command, LinkCommand::SaveLastProject { .. }) {
+                        spawn_command(Arc::clone(&commands), command, Arc::clone(&queue));
+                    }
                 }
                 event = events.next_event() => {
                     match event {
-                        Ok((_, event)) => push(&queue, PortEvent::Daemon(event)),
+                        Ok((_, event)) => {
+                            last_seq = Some(event.seq);
+                            push(&queue, PortEvent::Daemon(event));
+                        }
                         Err(err) => {
                             push(&queue, PortEvent::Connection(PortConnection::Failed {
                                 message: format!("daemon event stream ended: {err}"),
@@ -397,6 +469,9 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
                 .await
                 .map(|()| PortOutcome::SessionDeleted { session })
                 .map_err(|e| e.to_string()),
+            LinkCommand::LoadLastProject { .. } | LinkCommand::SaveLastProject { .. } => {
+                unreachable!("store-kv commands are answered by the worker")
+            }
         };
         outcome(&queue, id, operation, result);
     });
@@ -406,6 +481,40 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
 #[allow(clippy::expect_used)]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn link_answers_load_last_project_from_the_kv() {
+        let root = std::env::temp_dir().join(format!("forge-link-kv-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("tempdir");
+        let data = DataDir::from_flag(&root).expect("data dir");
+        let project_root = Path::new("/some/project");
+        write_last_project(&data, project_root);
+        let command = LinkCommand::LoadLastProject {
+            id: PortCommandId(7),
+        };
+        let answered = kv_command(&data, &command);
+        match answered {
+            Some((PortCommandId(7), PortOutcome::LastProjectLoaded { root: Some(root) })) => {
+                assert_eq!(root, project_root);
+            }
+            other => panic!("the link must answer LoadLastProject from the kv: {other:?}"),
+        }
+        // And the UI startup path with an empty store answers None, not an error.
+        let empty =
+            std::env::temp_dir().join(format!("forge-link-kv-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).expect("tempdir");
+        let data = DataDir::from_flag(&empty).expect("data dir");
+        let answered = kv_command(&data, &command);
+        assert!(
+            matches!(
+                answered,
+                Some((_, PortOutcome::LastProjectLoaded { root: None }))
+            ),
+            "an empty kv answers with no root"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&empty);
+    }
     use std::sync::Arc;
     use std::time::Instant;
 
