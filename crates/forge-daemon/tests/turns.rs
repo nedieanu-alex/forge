@@ -19,7 +19,7 @@ use forge_daemon::BusyCounter;
 use forge_daemon::client::{Client, ClientError};
 use forge_daemon::turns::{DrivenTurn, TurnDriver, TurnDriverError, TurnInterrupt};
 use forge_engines::backend::{BoxFuture, TurnMode, TurnRequest};
-use forge_store::SqliteStore;
+use forge_store::{SqliteStore, Store};
 use tokio::sync::mpsc;
 
 const CAPS: Capabilities = Capabilities {
@@ -616,6 +616,46 @@ async fn rewind_restores_files_and_next_prompt_notes_it() {
         requests[1].1.prompt
     );
     h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn open_turns_are_closed_on_daemon_start() {
+    let data = data_dir("open-turns-start");
+    let store = Arc::new(SqliteStore::open(&data.db_path()).expect("sqlite store"));
+    let root = project_root("open-turns-start");
+    let project = store.upsert_project(&root, "open-turns").unwrap();
+    let session = store.create_session(project.id, "crashed").unwrap();
+    let request = start_turn(session.id, AgentMode::Build, EngineKind::Claude);
+    let open = store.begin_turn(&request, 1_000).unwrap();
+    assert!(open.ended_ms.is_none());
+
+    let mut cfg = config(&data);
+    cfg.turn_driver = Some(Arc::new(FakeDriver::new(Behavior::Hang)));
+    let daemon = start(cfg, store.clone()).await;
+
+    let rows = store.turns(session.id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].outcome, Some(TurnEnd::Interrupted));
+    assert!(rows[0].ended_ms.is_some());
+    let events = store
+        .events_after(None, Some(&Topic::session(session.id)), 100)
+        .unwrap();
+    let terminal = events
+        .iter()
+        .filter(|event| event.kind == "turn.ended")
+        .collect::<Vec<_>>();
+    assert_eq!(terminal.len(), 1, "{events:?}");
+    assert_eq!(terminal[0].payload["turn"], open.id.0);
+    assert!(
+        events.iter().any(|event| {
+            event.kind == "turn.notice"
+                && event.payload["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("Forge was closed during this turn"))
+        }),
+        "{events:?}"
+    );
+    daemon.stop().await.unwrap();
 }
 
 #[tokio::test]

@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use forge_core::agent::{AgentEvent, SessionPatch, SessionRow, StartTurn, TurnId, TurnRow};
+use forge_core::agent::{
+    AgentEvent, SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow,
+};
 use forge_core::engine::{
     EngineErrorKind, EngineEvent, EngineKind, ResumeToken, TokenUsage, TurnEnd,
 };
@@ -255,6 +257,51 @@ impl TurnService {
                 running: Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    /// Close rows left open by a daemon that exited before terminal bookkeeping ran.
+    pub async fn close_open_turns(&self) -> Result<(), StoreError> {
+        let open = blocking(&self.inner.store, |s| s.open_turns()).await?;
+        for row in open {
+            let turn = row.id;
+            let session = row.session;
+            let completion = TurnCompletion {
+                outcome: TurnEnd::Interrupted,
+                usage: TokenUsage::default(),
+                resume_token: row.resume_token.clone(),
+                checkpoint_ref: row.checkpoint_ref.clone(),
+                ended_ms: now_ms(),
+            };
+            blocking(&self.inner.store, move |s| s.end_turn(turn, &completion)).await?;
+            self.inner
+                .hub
+                .publish(NewEvent {
+                    topic: Topic::session(session),
+                    kind: "turn.notice".to_owned(),
+                    payload: serde_json::json!({
+                        "message": "Forge was closed during this turn"
+                    }),
+                })
+                .await?;
+            self.inner
+                .hub
+                .publish(
+                    AgentEvent::TurnEnded {
+                        turn,
+                        end: TurnEnd::Interrupted,
+                        usage: TokenUsage::default(),
+                    }
+                    .to_new_event(session),
+                )
+                .await?;
+            if let Ok(row) = blocking(&self.inner.store, move |s| s.session_row(session)).await {
+                self.inner
+                    .hub
+                    .publish(AgentEvent::SessionUpdated(row).to_new_event(session))
+                    .await?;
+            }
+        }
+        Ok(())
     }
 
     /// Open or create a project and report its git branch when the root itself is a work tree.

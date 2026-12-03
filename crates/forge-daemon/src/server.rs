@@ -107,6 +107,7 @@ pub async fn serve_locked(
         checkpointer,
         config.busy.clone(),
     );
+    turns.close_open_turns().await?;
     let shared = Arc::new(Shared {
         hub,
         turns,
