@@ -76,6 +76,7 @@ impl GitRunner {
             cmd.args(args);
             cmd.env("GIT_EDITOR", "true");
             cmd.env("GIT_TERMINAL_PROMPT", "0");
+            cmd.env("GIT_LITERAL_PATHSPECS", "1");
             if let Some(index) = index {
                 cmd.env("GIT_INDEX_FILE", index);
             }
