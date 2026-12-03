@@ -5,7 +5,7 @@
 - Git checkpoints in hidden refs after each turn, with Rewind (files only; next prompt carries a note). Rewind is refused while any session in the project runs. Folders that are not git repos get no checkpoints.
 - Store schema v2: turns, per-session settings and last-active time, resume tokens, last project.
 - `forge-ui`: single frameless title bar, 3-pane shell, sessions sidebar, virtualized transcript (grouped tool calls, plan cards with Approve, markdown, tree-sitter code highlighting, Ask cost footer), composer with engine/model/effort/mode chips and Send/Stop, popups, rewind dialog. Inter Medium embedded.
-- Proof: 10k-message transcript p99 508 µs of CPU frame time; `agentic_flow_with_fake_engine` end to end; evidence in `docs/evidence/M3/`. Open: user sign-off of the screens, UI review fixes (pending), Cursor Build mode (`--force`) needs a decision, macOS not compiled.
+- Proof: 10k-message transcript p99 508 µs of CPU frame time; `agentic_flow_with_fake_engine` end to end; evidence in `docs/evidence/M3/`. Workspace: 383 tests pass, 14 skipped; clippy and fmt clean. Open: user sign-off of the screens, Cursor Build mode (`--force`) needs a decision, macOS not compiled.
 
 ## 2026-12-03: M2 Engines (done on Windows)
 - `forge-core::engine`: one event stream for every engine (session, text/thinking deltas and finals, tool calls, cumulative usage in microdollars, plan usage, errors, exactly one exit).

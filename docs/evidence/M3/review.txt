@@ -1,19 +1,14 @@
-M3 evidence: independent review (one pass, 12 findings). Status as of 2026-12-03.
+M3 evidence: independent review (one pass, 12 findings). Status as of 2026-12-03, after the UI review fixes (549cc6c).
 
-Backend (fixed, each with a failing-first test; merged in 798a70a)
- 1. Checkpoint snapshots dropped tracked files that match .gitignore, so Rewind would delete them -> FIXED (156106b; rewind_keeps_tracked_ignored_files)
- 2. A killed daemon left turns open and sessions stuck busy -> FIXED (3d7e7f6; open_turns_are_closed_on_daemon_start)
- 3. A slow turn start blocked an interrupt on the same connection -> FIXED (3ca0549; interrupt_is_not_blocked_by_slow_start_on_same_connection)
- 4. Deleting a session could race a starting turn on the same work tree -> FIXED (cfc7b66; delete takes the same claim as a start)
- 5. Rewind could run while another session in the project was running -> FIXED (cfc7b66; refused while any turn is active in the project, starts refused while rewinding, D71)
- 6. An interrupt right after turn.started could be missed -> FIXED (cfc7b66; interrupt control installed before turn.started is published; interrupt_right_after_turn_started_is_honoured)
- 7. The rewind note was cleared before the turn row existed, so a failed start lost it -> FIXED (cfc7b66; rewind_note_survives_failed_start)
-
-UI (in progress; TODO(Lead): update when merged)
- 8. Event replay could show duplicates; fold events once by seq -> PENDING
- 9. A failed turn start cleared the user's prompt; keep it -> PENDING
-10. SQLite was reached from the UI thread; move it off -> PENDING
-11. Markdown was parsed more than once per frame; parse once and cache -> PENDING
-
-Open (needs the user)
-12. Cursor Build mode launches with --force, which Cursor documents as "allow commands unless denied"; unverified, the CLI is not installed -> OPEN (D61)
+ 1. Rewind deleted tracked-but-ignored files -> FIXED (rewind_keeps_tracked_ignored_files)
+ 2. Event subscription replayed the whole log and resurrected sessions -> FIXED (reconnect_does_not_duplicate_blocks, replayed_update_does_not_resurrect_deleted_or_foreign_session)
+ 3. Orphaned open turns after a daemon crash -> FIXED (open_turns_are_closed_on_daemon_start)
+ 4. Requests were serialized per connection -> FIXED (interrupt_is_not_blocked_by_slow_start_on_same_connection)
+ 5. Prompt lost on a failed start, error shown on the wrong session -> FIXED (failed_start_keeps_draft_and_errors_on_sending_session, turn_started_clears_draft_after_accepted_send)
+ 6. Delete and rewind were not exclusive with a start -> FIXED (delete_claims_session_against_concurrent_start, rewind_refused_while_other_session_in_project_runs)
+ 7. Stop during startup was dropped -> FIXED (interrupt_right_after_turn_started_is_honoured)
+ 8. Rewind note lost on a failed start -> FIXED (rewind_note_survives_failed_start)
+ 9. Cursor Build mode uses --force, which Cursor documents as "allow commands unless denied"; unverified, the CLI is not installed -> OPEN, needs the user's decision (D61)
+10. The UI thread opened SQLite -> FIXED (link_answers_load_last_project_from_the_kv)
+11. Markdown was re-parsed on every delta -> FIXED (streaming_deltas_parse_once_per_frame)
+12. An interrupt test asserted less than its name claimed -> STRENGTHENED

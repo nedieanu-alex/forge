@@ -4,8 +4,14 @@ Counts
   S1 contracts / store v2 / mode policy: forge-core, forge-store, forge-engines  118+ pass
   After review fixes: forge-git, forge-daemon, forge-store, forge-app           149 passed
   forge-ui, forge-app                                                           114 passed
-UI review fixes (event replay dedup by seq, prompt kept on failed start, no SQLite on the UI thread,
-markdown parse once per frame): pending. TODO(Lead): add counts when merged.
+Final (after the UI review fixes, 549cc6c):
+  cargo nextest run --workspace                                    383 passed, 14 skipped
+  cargo clippy --workspace --all-targets -- -D warnings            clean
+  cargo fmt --check                                                clean
+  release target/release/forge.exe built for the user to test
+UI review fix tests: reconnect_does_not_duplicate_blocks, replayed_update_does_not_resurrect_deleted_or_foreign_session,
+  failed_start_keeps_draft_and_errors_on_sending_session, turn_started_clears_draft_after_accepted_send,
+  link_answers_load_last_project_from_the_kv, streaming_deltas_parse_once_per_frame
 
 Key tests
   Build/Plan/Ask enforcement
