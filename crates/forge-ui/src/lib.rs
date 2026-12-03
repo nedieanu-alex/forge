@@ -9,6 +9,8 @@ pub mod heads;
 pub mod heads_panel;
 pub mod icons;
 pub mod ide;
+pub mod index_chip;
+pub mod index_install;
 pub mod popups;
 pub mod project_menu;
 pub mod sample;

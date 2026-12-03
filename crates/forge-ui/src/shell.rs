@@ -19,6 +19,8 @@ use crate::heads_panel::{HeadsAction, head_action_call, show_heads_panel};
 use crate::ide::{
     IdeAction, IdeLayout, IdeProject, LayoutMode, PanelVisibility, ProjectLayoutState,
 };
+use crate::index_chip::IndexAction;
+use crate::index_install::{InstallAction, InstallDialog, show_install_dialog};
 use crate::popups::{self, DialogChoice};
 use crate::sample::sample_state;
 use crate::sessions::{SessionsOutput, show_sessions};
@@ -104,6 +106,13 @@ pub struct Shell {
     attach_clicked: bool,
     /// A turn approval that should go out once: (session, plan turn n).
     pending_approve: Option<(SessionId, u32)>,
+    /// The install dialog's "Choose folder…" was clicked this frame.
+    index_dest_clicked: bool,
+    /// Suggested install parent (`<data>/tools`); the picker starts here and the dialog
+    /// pre-fills it. Set once by the app, which alone knows the data folder.
+    index_default_dest: Option<PathBuf>,
+    /// Sample-screenshot hook: keep the index chip popup open every frame.
+    sample_index_popup: bool,
 }
 
 impl Shell {
@@ -131,6 +140,9 @@ impl Shell {
             open_folder_clicked: false,
             attach_clicked: false,
             pending_approve: None,
+            index_dest_clicked: false,
+            index_default_dest: None,
+            sample_index_popup: false,
         }
     }
 
@@ -146,6 +158,13 @@ impl Shell {
         shell.sample_mode = true;
         shell.state = sample_state();
         shell
+    }
+
+    /// Keep the index chip popup open. Used only by the hidden screenshot path.
+    pub fn open_sample_index_popup(&mut self) {
+        if self.sample_mode {
+            self.sample_index_popup = true;
+        }
     }
 
     /// Open the sample head diff. Used only by the hidden screenshot path.
@@ -274,6 +293,73 @@ impl Shell {
         std::mem::take(&mut self.attach_clicked)
     }
 
+    /// Was the install dialog's "Choose folder…" clicked since the last `take`?
+    pub fn take_index_dest_click(&mut self) -> bool {
+        std::mem::take(&mut self.index_dest_clicked)
+    }
+
+    /// The app sets the suggested install parent once (`<data>/tools`); the dialog pre-fills
+    /// it and the native picker starts there.
+    pub fn set_index_default_dest(&mut self, dest: PathBuf) {
+        self.index_default_dest = Some(dest);
+    }
+
+    /// The start folder for the install destination picker.
+    pub fn index_picker_start(&self) -> Option<PathBuf> {
+        self.state
+            .index
+            .install_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.dest.clone())
+            .or_else(|| self.index_default_dest.clone())
+    }
+
+    /// The native picker resolved: remember the folder and ask the daemon for a fresh plan.
+    pub fn set_index_dest(&mut self, dest: PathBuf) {
+        if let Some(dialog) = &mut self.state.index.install_dialog {
+            dialog.dest = Some(dest.clone());
+            dialog.plan = None;
+            dialog.error = None;
+            // A new folder re-decides the system-drive question.
+            dialog.c_confirmed = false;
+        }
+        if let Some(port) = &mut self.port {
+            port.index_call(forge_core::index::IndexCall::InstallPlan { dest });
+        }
+    }
+
+    fn apply_index_action(&mut self, action: IndexAction) {
+        match action {
+            IndexAction::OpenInstall => {
+                let dialog = InstallDialog {
+                    dest: self.index_default_dest.clone(),
+                    ..InstallDialog::default()
+                };
+                let dest = dialog.dest.clone();
+                self.state.index.install_dialog = Some(dialog);
+                if let (Some(dest), Some(port)) = (dest, self.port.as_mut()) {
+                    port.index_call(forge_core::index::IndexCall::InstallPlan { dest });
+                }
+            }
+            IndexAction::SyncNow | IndexAction::Reindex => {
+                if let (Some(project), Some(port)) = (
+                    self.state.project.as_ref().map(|project| project.id),
+                    self.port.as_mut(),
+                ) {
+                    port.index_call(forge_core::index::IndexCall::Refresh {
+                        project,
+                        full: action == IndexAction::Reindex,
+                    });
+                }
+            }
+            IndexAction::SetAuto(auto) => {
+                if let Some(port) = &mut self.port {
+                    port.index_call(forge_core::index::IndexCall::SetAuto { auto });
+                }
+            }
+        }
+    }
+
     fn right_visible_for_width(&self, ctx: &egui::Context) -> bool {
         if self.sample_mode {
             return true;
@@ -331,7 +417,7 @@ impl Shell {
         }
 
         let c = self.theme.colors;
-        let status = Panel::bottom("forge_status_bar")
+        let status_out = Panel::bottom("forge_status_bar")
             .exact_size(self.theme.sizes.status_bar)
             .show_separator_line(false)
             .frame(
@@ -346,10 +432,13 @@ impl Shell {
                     Some(&self.state),
                     self.sample_mode,
                     self.mode == LayoutMode::Ide,
-                );
-            })
-            .response
-            .rect;
+                    self.sample_index_popup,
+                )
+            });
+        let status = status_out.response.rect;
+        if let Some(action) = status_out.inner {
+            self.apply_index_action(action);
+        }
 
         let mut sessions_output = SessionsOutput::default();
         let ide_mode = self.app == AppKind::Code && self.mode == LayoutMode::Ide;
@@ -536,6 +625,16 @@ impl Shell {
                 let command = port.load_transcript(session);
                 self.state.track_transcript_load(command, session);
             }
+            if self.state.project.is_some()
+                && matches!(
+                    self.state.connection,
+                    crate::agent::port::PortConnection::Connected { .. }
+                )
+                && !self.state.index.status_requested
+            {
+                port.index_call(forge_core::index::IndexCall::Status);
+                self.state.index.status_requested = true;
+            }
             if let Some(session) = self.state.selected {
                 let pair_on = self
                     .state
@@ -693,6 +792,38 @@ impl Shell {
                 }
                 DialogChoice::Cancelled => self.state.rewind_dialog = None,
                 DialogChoice::Pending => {}
+            }
+        }
+        if self.state.index.install_dialog.is_some() {
+            let action = {
+                let dialog = self.state.index.install_dialog.as_mut();
+                match dialog {
+                    Some(dialog) => show_install_dialog(ui, &self.theme, dialog),
+                    None => InstallAction::Pending,
+                }
+            };
+            match action {
+                InstallAction::Pending => {}
+                InstallAction::PickFolder => self.index_dest_clicked = true,
+                InstallAction::Cancel => self.state.index.install_dialog = None,
+                InstallAction::Install {
+                    dest,
+                    version,
+                    c_confirmed,
+                } => {
+                    if let Some(port) = &mut self.port {
+                        port.index_call(forge_core::index::IndexCall::Install {
+                            dest,
+                            version,
+                            c_confirmed,
+                        });
+                        self.state.index.installing = true;
+                        if let Some(dialog) = &mut self.state.index.install_dialog {
+                            dialog.installing = true;
+                            dialog.error = None;
+                        }
+                    }
+                }
             }
         }
         if let Some(session) = self.state.delete_dialog {

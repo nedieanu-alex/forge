@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 forge-core.workspace = true
+forge-paths.workspace = true
 forge-term.workspace = true
 serde.workspace = true
 egui.workspace = true

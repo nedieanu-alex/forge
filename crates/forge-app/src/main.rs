@@ -60,18 +60,33 @@ enum PickerResult {
     Folder(Option<std::path::PathBuf>),
     /// The composer's Attach file… chose a file. `None` means cancelled.
     File(Option<std::path::PathBuf>),
+    /// The install dialog's Choose folder… chose a CodeGraph parent folder.
+    IndexDest(Option<std::path::PathBuf>),
 }
 
 /// Native pickers block; they run on a background thread and report through a channel.
 fn spawn_picker(folder: bool) -> std::sync::mpsc::Receiver<PickerResult> {
+    spawn_picker_at(folder, None)
+}
+
+fn spawn_picker_at(
+    folder: bool,
+    start: Option<std::path::PathBuf>,
+) -> std::sync::mpsc::Receiver<PickerResult> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("forge-picker".into())
         .spawn(move || {
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(start) = start
+                && start.is_dir()
+            {
+                dialog = dialog.set_directory(start);
+            }
             let picked = if folder {
-                rfd::FileDialog::new().pick_folder()
+                dialog.pick_folder()
             } else {
-                rfd::FileDialog::new().pick_file()
+                dialog.pick_file()
             };
             let result = if folder {
                 PickerResult::Folder(picked)
@@ -79,6 +94,25 @@ fn spawn_picker(folder: bool) -> std::sync::mpsc::Receiver<PickerResult> {
                 PickerResult::File(picked)
             };
             let _ = tx.send(result);
+        })
+        .ok();
+    rx
+}
+
+fn spawn_index_dest_picker(
+    start: Option<std::path::PathBuf>,
+) -> std::sync::mpsc::Receiver<PickerResult> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("forge-picker".into())
+        .spawn(move || {
+            let mut dialog = rfd::FileDialog::new();
+            if let Some(start) = start
+                && start.is_dir()
+            {
+                dialog = dialog.set_directory(start);
+            }
+            let _ = tx.send(PickerResult::IndexDest(dialog.pick_folder()));
         })
         .ok();
     rx
@@ -111,6 +145,9 @@ impl eframe::App for ForgeApp {
         if self.shell.take_attach_click() && self.picker.is_none() {
             self.picker = Some(spawn_picker(false));
         }
+        if self.shell.take_index_dest_click() && self.picker.is_none() {
+            self.picker = Some(spawn_index_dest_picker(self.shell.index_picker_start()));
+        }
         if let Some(rx) = &self.picker {
             match rx.try_recv() {
                 Ok(PickerResult::Folder(Some(root))) => {
@@ -125,7 +162,14 @@ impl eframe::App for ForgeApp {
                     self.picker = None;
                     ui.ctx().request_repaint();
                 }
-                Ok(PickerResult::Folder(None)) | Ok(PickerResult::File(None)) => {
+                Ok(PickerResult::IndexDest(Some(dest))) => {
+                    self.shell.set_index_dest(dest);
+                    self.picker = None;
+                    ui.ctx().request_repaint();
+                }
+                Ok(PickerResult::Folder(None))
+                | Ok(PickerResult::File(None))
+                | Ok(PickerResult::IndexDest(None)) => {
                     self.picker = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -339,11 +383,20 @@ fn run() -> anyhow::Result<ExitCode> {
             } else {
                 Shell::new(&cc.egui_ctx)
             };
+            if !screenshot_run
+                && let Some(data) = &data
+                && let Ok(tools) = data.tools_dir()
+            {
+                shell.set_index_default_dest(tools);
+            }
             if screenshot_run && std::env::var_os("FORGE_SHOT_IDE").is_some() {
                 shell.set_layout_mode(forge_ui::ide::LayoutMode::Ide);
             }
             if screenshot_run && std::env::var_os("FORGE_SHOT_HEADS_DIFF").is_some() {
                 shell.open_sample_heads_diff();
+            }
+            if screenshot_run && std::env::var_os("FORGE_SHOT_INDEX").is_some() {
+                shell.open_sample_index_popup();
             }
             if screenshot_run && std::env::var_os("FORGE_SHOT_SCM").is_some() {
                 shell.set_layout_mode(forge_ui::ide::LayoutMode::Ide);

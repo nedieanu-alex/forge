@@ -323,6 +323,18 @@ pub fn sample_state() -> AgentState {
         row.settings.pair = RecipeId::try_from("opus-codex").ok();
     }
     state.heads.insert(SessionId(1), sample_heads_model());
+    // The sample index is synced, matching the canvas's green status-bar chip.
+    state.index.backend = forge_core::index::IndexKind::CodeGraph;
+    state.index.version = Some("1.6.7".to_owned());
+    state.index.auto = true;
+    state.index.phases.insert(
+        ProjectId(1),
+        forge_core::index::IndexPhase::Ready {
+            files: 412,
+            symbols: 3_806,
+            synced_ms: forge_core::now_ms() as i64 - 120_000,
+        },
+    );
     state.selected = Some(SessionId(1));
     state.engines = engines();
     state.ui_for(SessionId(1)).transcript_load = crate::agent::state::TranscriptLoad::Loaded;

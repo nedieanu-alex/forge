@@ -87,6 +87,66 @@ impl Default for SessionUi {
     }
 }
 
+/// What the UI knows about the code index: the last daemon-wide view, live per-project
+/// phases folded from `index.phase` hub events, and the local install-dialog surface.
+/// The daemon is the truth; everything here is derived and replaced on refresh.
+pub struct IndexState {
+    /// Installed backend kind (`None` until the first status reply).
+    pub backend: forge_core::index::IndexKind,
+    /// Backend version once installed.
+    pub version: Option<String>,
+    /// Automatic indexing flag; default on, matching the daemon's own default.
+    pub auto: bool,
+    /// Per-project phases: status replies replace them, hub events update single entries.
+    pub phases: HashMap<forge_core::ProjectId, forge_core::index::IndexPhase>,
+    /// Whether a status call was issued on this connection.
+    pub status_requested: bool,
+    /// An install command is in flight; the chip shows Installing until its reply.
+    pub installing: bool,
+    /// Open install-dialog surface, if any.
+    pub install_dialog: Option<crate::index_install::InstallDialog>,
+}
+
+impl Default for IndexState {
+    fn default() -> Self {
+        IndexState {
+            backend: forge_core::index::IndexKind::None,
+            version: None,
+            auto: true,
+            phases: HashMap::new(),
+            status_requested: false,
+            installing: false,
+            install_dialog: None,
+        }
+    }
+}
+
+impl IndexState {
+    /// Replace the derived snapshot from a daemon-wide view reply.
+    pub fn apply_view(&mut self, view: &forge_core::index::IndexView) {
+        self.backend = view.backend;
+        self.version = view.version.clone();
+        self.auto = view.auto;
+        self.phases = view.projects.iter().cloned().collect();
+    }
+
+    /// The open project's phase, or the backend-only state when nothing is open.
+    pub fn phase(&self, project: Option<forge_core::ProjectId>) -> forge_core::index::IndexPhase {
+        if let Some(project) = project
+            && let Some(phase) = self.phases.get(&project)
+        {
+            return phase.clone();
+        }
+        match self.backend {
+            forge_core::index::IndexKind::None => forge_core::index::IndexPhase::NotInstalled,
+            forge_core::index::IndexKind::CodeGraph if !self.auto => {
+                forge_core::index::IndexPhase::Off
+            }
+            forge_core::index::IndexKind::CodeGraph => forge_core::index::IndexPhase::Off,
+        }
+    }
+}
+
 /// Everything the agentic screen knows, fed only by port events.
 pub struct AgentState {
     /// Daemon link state for the status bar.
@@ -134,6 +194,8 @@ pub struct AgentState {
     pub heads_requested: std::collections::HashSet<SessionId>,
     /// Open centre-pane diff view.
     pub diff_view: Option<DiffViewState>,
+    /// Code-index status for the status-bar chip and install dialog.
+    pub index: IndexState,
 }
 
 impl Default for AgentState {
@@ -161,6 +223,7 @@ impl Default for AgentState {
             heads: HashMap::new(),
             heads_requested: std::collections::HashSet::new(),
             diff_view: None,
+            index: IndexState::default(),
         }
     }
 }
@@ -245,9 +308,10 @@ impl AgentState {
         match event {
             PortEvent::Connection(connection) => {
                 if matches!(connection, PortConnection::Connected { .. }) {
-                    // A reconnect reuses the same event seqs, but head snapshots are command
-                    // responses rather than topic replay; ask for them once per connection.
+                    // A reconnect reuses the same event seqs, but head and index snapshots are
+                    // command responses rather than topic replay; ask once per connection.
                     self.heads_requested.clear();
+                    self.index.status_requested = false;
                 }
                 self.connection = connection.clone();
             }
@@ -353,6 +417,61 @@ impl AgentState {
                     }
                 }
                 _ => {}
+            }
+            return;
+        }
+        if operation == PortOperation::Index {
+            if let Ok(PortOutcome::Index { call, reply }) = result {
+                match (&reply.result, call) {
+                    (
+                        Ok(forge_core::index::IndexReply::View { view })
+                        | Ok(forge_core::index::IndexReply::Installed { view }),
+                        _,
+                    ) => {
+                        self.index.apply_view(view);
+                        self.index.installing = false;
+                        if matches!(
+                            reply.result,
+                            Ok(forge_core::index::IndexReply::Installed { .. })
+                        ) {
+                            self.index.install_dialog = None;
+                        }
+                    }
+                    (Ok(forge_core::index::IndexReply::Plan { plan }), _) => {
+                        if let Some(dialog) = &mut self.index.install_dialog
+                            && dialog.dest.as_ref() == Some(&plan.dest)
+                        {
+                            dialog.plan = Some(plan.clone());
+                        }
+                    }
+                    (
+                        Ok(forge_core::index::IndexReply::Ok),
+                        forge_core::index::IndexCall::SetAuto { auto },
+                    ) => {
+                        self.index.auto = *auto;
+                    }
+                    (Err(err), _) => {
+                        let message = err.to_string();
+                        if matches!(call, forge_core::index::IndexCall::Install { .. }) {
+                            self.index.installing = false;
+                            if let Some(dialog) = &mut self.index.install_dialog {
+                                dialog.installing = false;
+                                dialog.error = Some(message.clone());
+                            }
+                        }
+                        if let Some(id) = self.selected {
+                            self.ui_for(id).last_error = Some(message);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Err(message) = result {
+                self.index.installing = false;
+                if let Some(dialog) = &mut self.index.install_dialog {
+                    dialog.installing = false;
+                    dialog.error = Some(message.clone());
+                }
             }
             return;
         }
@@ -528,6 +647,22 @@ impl AgentState {
             && !tracked
         {
             self.no_checkpoints = true;
+        }
+        if event.kind == "index.phase" {
+            let project = event
+                .payload
+                .get("project")
+                .and_then(|value| value.get("0"))
+                .or_else(|| event.payload.get("project"))
+                .and_then(serde_json::Value::as_i64)
+                .map(forge_core::ProjectId);
+            let phase = event.payload.get("phase").cloned().and_then(|value| {
+                serde_json::from_value::<forge_core::index::IndexPhase>(value).ok()
+            });
+            if let (Some(project), Some(phase)) = (project, phase) {
+                self.index.phases.insert(project, phase);
+            }
+            return;
         }
         if let Some(lead) = topic_heads(&event.topic) {
             if let Ok(head_event) =

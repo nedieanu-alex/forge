@@ -9,7 +9,9 @@ use forge_core::agent::{
     SessionPatch, SessionRow, SessionSettings, SessionStatus, StartTurn, TurnId,
 };
 use forge_core::hydra::{HeadCall, HeadReply};
+use forge_core::index::{IndexCall, IndexView};
 use forge_core::ipc::EngineInfo;
+use forge_core::ipc_index::IndexResponse;
 use forge_core::ipc_repo::{
     BranchList, ChangeOutcome, FileDiff, RepoError, RepoOutcome, RepoReply, RepoRequest, RepoStatus,
 };
@@ -61,6 +63,8 @@ pub enum PortOperation {
     Heads,
     /// One source-control repository request.
     Repo,
+    /// One user-scoped code-index operation.
+    Index,
 }
 
 /// A successful command outcome.
@@ -154,6 +158,12 @@ pub enum PortOutcome {
         request: RepoRequest,
         reply: RepoReply,
     },
+    /// A code-index reply. `call` is echoed so install, plan and status replies correlate
+    /// without fragile ordering.
+    Index {
+        call: IndexCall,
+        reply: IndexResponse,
+    },
 }
 
 /// Connection state of the port's daemon client.
@@ -231,6 +241,10 @@ pub trait AgentPort: Send + 'static {
     /// Run one source-control repository request. The reply is `Repo`.
     fn repo(&mut self, request: RepoRequest) -> PortCommandId;
 
+    /// Run one user-scoped code-index operation. The reply is `Index`.
+    /// `Explore` stays capability-scoped for agents and is not part of the UI surface.
+    fn index_call(&mut self, call: IndexCall) -> PortCommandId;
+
     /// Drain at most one small frame's worth of results and streamed events.
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent>;
 }
@@ -270,6 +284,8 @@ pub struct FakePort {
     head_diffs: std::collections::HashMap<forge_core::hydra::HeadId, forge_core::hydra::HeadDiff>,
     repo_requests: Vec<RepoRequest>,
     repo_replies: VecDeque<Result<RepoOutcome, RepoError>>,
+    index_calls: Vec<IndexCall>,
+    index_view: IndexView,
 }
 
 impl Default for FakePort {
@@ -301,6 +317,13 @@ impl FakePort {
             head_diffs: std::collections::HashMap::new(),
             repo_requests: Vec::new(),
             repo_replies: VecDeque::new(),
+            index_calls: Vec::new(),
+            index_view: IndexView {
+                backend: forge_core::index::IndexKind::None,
+                version: None,
+                auto: true,
+                projects: Vec::new(),
+            },
         }
     }
 
@@ -380,6 +403,17 @@ impl FakePort {
     /// value of the matching shape, so screenshot and shell wiring tests stay simple.
     pub fn push_repo_reply(&mut self, result: Result<RepoOutcome, RepoError>) {
         self.repo_replies.push_back(result);
+    }
+
+    /// Seed the daemon-wide index view `Status` returns.
+    pub fn with_index_view(mut self, view: IndexView) -> Self {
+        self.index_view = view;
+        self
+    }
+
+    /// Index calls the UI issued, in order.
+    pub fn index_calls(&self) -> &[IndexCall] {
+        &self.index_calls
     }
 
     fn issue(&mut self, operation: PortOperation, outcome: PortOutcome) -> PortCommandId {
@@ -746,6 +780,51 @@ impl AgentPort for FakePort {
             PortOutcome::Repo {
                 request,
                 reply: RepoReply { result },
+            },
+        )
+    }
+
+    fn index_call(&mut self, call: IndexCall) -> PortCommandId {
+        use forge_core::index::{IndexKind, IndexReply};
+        self.index_calls.push(call.clone());
+        let reply = match &call {
+            IndexCall::Status => Ok(IndexReply::View {
+                view: self.index_view.clone(),
+            }),
+            IndexCall::InstallPlan { dest } => Ok(IndexReply::Plan {
+                plan: forge_core::index::InstallPlan {
+                    version: "1.6.7".to_owned(),
+                    url: "https://github.com/colbymchenry/codegraph/releases/download/v1.6.7"
+                        .to_owned(),
+                    size: 56_032_608,
+                    dest: dest.clone(),
+                    sha256: "0".repeat(64),
+                },
+            }),
+            IndexCall::Install { .. } => {
+                self.index_view.backend = IndexKind::CodeGraph;
+                self.index_view.version = Some("1.6.7".to_owned());
+                Ok(IndexReply::Installed {
+                    view: self.index_view.clone(),
+                })
+            }
+            IndexCall::Refresh { .. } => Ok(IndexReply::Ok),
+            IndexCall::SetAuto { auto } => {
+                self.index_view.auto = *auto;
+                Ok(IndexReply::Ok)
+            }
+            IndexCall::Explore { query } => Ok(IndexReply::Explored {
+                explored: forge_core::index::Explored::new(
+                    format!("fake index answer for {}", query.as_str()),
+                    false,
+                ),
+            }),
+        };
+        self.issue(
+            PortOperation::Index,
+            PortOutcome::Index {
+                call,
+                reply: IndexResponse { result: reply },
             },
         )
     }

@@ -35,7 +35,13 @@ rfd.workspace = true
 insta.workspace = true
 forge-engines = { path = "../forge-engines" }
 forge-term.workspace = true
+ring = "=0.17.14"
+tokio.workspace = true
 
 [[bin]]
 name = "forge"
 path = "src/main.rs"
+
+[[bin]]
+name = "forge-test-codegraph"
+path = "src/bin/forge-test-codegraph.rs"

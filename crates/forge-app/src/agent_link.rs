@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use forge_core::agent::{SessionPatch, StartTurn, TurnId};
 use forge_core::hydra::HeadCall;
+use forge_core::index::IndexCall;
 use forge_core::ipc_repo::RepoRequest;
 use forge_core::ipc_term::{TermId, TermSize, TermSpec};
 use forge_core::{Event, ProjectId, SessionId, Topic};
@@ -117,6 +118,11 @@ enum LinkCommand {
         lead: SessionId,
         call: HeadCall,
     },
+    // Code-index operations (M6 S5); user-scoped like the head group.
+    Index {
+        id: PortCommandId,
+        call: IndexCall,
+    },
     // Source-control operations (M5 S6).
     Repo {
         id: PortCommandId,
@@ -151,6 +157,7 @@ impl LinkCommand {
             LinkCommand::TermSnapshot { .. } => PortOperation::TermSnapshot,
             LinkCommand::Heads { .. } => PortOperation::Heads,
             LinkCommand::Repo { .. } => PortOperation::Repo,
+            LinkCommand::Index { .. } => PortOperation::Index,
         }
     }
 
@@ -177,6 +184,7 @@ impl LinkCommand {
             | LinkCommand::TermSnapshot { id, .. }
             | LinkCommand::Heads { id, .. }
             | LinkCommand::Repo { id, .. }
+            | LinkCommand::Index { id, .. }
             | LinkCommand::Engines { id } => *id,
             LinkCommand::SaveLastProject { .. } | LinkCommand::SaveProjectLayout { .. } => {
                 PortCommandId(0)
@@ -512,6 +520,10 @@ impl AgentPort for AgentLink {
         self.issue(|id| LinkCommand::Repo { id, request })
     }
 
+    fn index_call(&mut self, call: IndexCall) -> PortCommandId {
+        self.issue(|id| LinkCommand::Index { id, call })
+    }
+
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent> {
         let deadline = Instant::now() + budget;
         let mut out = Vec::new();
@@ -792,6 +804,14 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
                 .repo(request.clone())
                 .await
                 .map(|reply| PortOutcome::Repo { request, reply })
+                .map_err(|e| e.to_string()),
+            LinkCommand::Index { call, .. } => client
+                .index(call.clone())
+                .await
+                .map(|reply| PortOutcome::Index {
+                    call: call.clone(),
+                    reply,
+                })
                 .map_err(|e| e.to_string()),
             LinkCommand::LoadTranscript { .. }
             | LinkCommand::LoadLastProject { .. }

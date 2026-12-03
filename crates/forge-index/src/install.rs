@@ -133,7 +133,33 @@ pub async fn install_codegraph(
     data: &DataDir,
     options: InstallOptions,
 ) -> Result<InstallOutcome, IndexError> {
-    install_codegraph_from(data, &InstallSource::production(), options).await
+    let (source, pin) = production_source_and_pin()?;
+    install_inner(data, &source, options, pin, None).await
+}
+
+/// The production source and pin. `FORGE_INDEX_INSTALL_SOURCE` (plus `_SHA256` and `_SIZE`)
+/// is a hidden test hook that retargets the download at a loopback fake release server: the
+/// HTTPS-or-loopback rule still applies, the override is read per install call, and nothing
+/// in production sets it. Tests need it because the compile-time pin can never match a fake
+/// archive's digest.
+fn production_source_and_pin() -> Result<(InstallSource, PinSpec), IndexError> {
+    let pin = current_pin().ok_or_else(|| {
+        IndexError::Refused("CodeGraph has no pinned build for this platform".into())
+    })?;
+    let mut spec = PinSpec::from(pin);
+    let mut source = InstallSource::production();
+    if let Ok(base) = std::env::var("FORGE_INDEX_INSTALL_SOURCE") {
+        source = InstallSource::new(base)?;
+        if let Ok(sha256) = std::env::var("FORGE_INDEX_INSTALL_SHA256") {
+            spec.sha256 = sha256;
+        }
+        if let Ok(size) = std::env::var("FORGE_INDEX_INSTALL_SIZE") {
+            spec.size = size.parse().map_err(|_| {
+                IndexError::Refused("FORGE_INDEX_INSTALL_SIZE is not a byte count".into())
+            })?;
+        }
+    }
+    Ok((source, spec))
 }
 
 /// Install pinned CodeGraph from an explicit source. The network is touched only inside this
