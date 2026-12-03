@@ -35,6 +35,8 @@
   --color-dot-idle: #3F3F46;        /* NEW Colors.dot_idle: older-session dot */
   --color-engine-claude: #E8875B;   /* NEW Colors.engine_claude: engine dot */
   --color-thinking: #8E8E95;        /* NEW Colors.thinking: collapsed thinking line */
+  --color-line-number: #55555A;     /* NEW Colors.line_number: editor line numbers */
+  --color-line-highlight: rgba(255, 255, 255, 0.05); /* NEW Colors.line_highlight: current editor line */
 
   /* syntax: code blocks, from IDE.dc.html (NEW group Theme.syntax) */
   --syntax-keyword: #C4A7E7;        /* NEW */
@@ -82,6 +84,10 @@
   --size-chip-dot-small: 6px;       /* NEW Sizes.chip_dot_small: agents-running chip */
   --size-chip-dot: 7px;             /* NEW Sizes.chip_dot: session status */
   --size-chip-dot-large: 8px;       /* NEW Sizes.chip_dot_large: composer engine chip */
+  --size-tab-bar: 34px;             /* NEW Sizes.tab_bar: IDE editor tabs */
+  --size-breadcrumb: 26px;          /* NEW Sizes.breadcrumb: editor breadcrumb row */
+  --size-gutter: 3px;               /* NEW Sizes.gutter: editor diff lane */
+  --size-line-number-col: 48px;     /* NEW Sizes.line_number_col */
 
   /* type: Theme.text (TextSizes), px; line is a multiplier */
   --text-base: 13px;                /* TextSizes.base */
@@ -95,6 +101,8 @@
   --text-line: 1.45;                /* TextSizes.line */
   --text-chip: 11.5px;              /* NEW TextSizes.chip (same value as meta, named for chips) */
   --text-chip-small: 10.5px;        /* NEW TextSizes.chip_small */
+  --text-editor: 12.5px;            /* NEW TextSizes.editor */
+  --text-editor-line: 20px;         /* NEW TextSizes.editor_line */
 
   /* fonts: Theme::install_fonts; weights 400/500/600 (D21, D69) */
   --font-ui: "Inter", sans-serif;                       /* FONT regular: font_regular() */

@@ -50,6 +50,10 @@ pub struct Colors {
     pub engine_claude: Color32,
     /// Collapsed thinking lines in a transcript.
     pub thinking: Color32,
+    /// Editor line numbers.
+    pub line_number: Color32,
+    /// Editor current-line wash.
+    pub line_highlight: Color32,
 }
 
 impl Colors {
@@ -126,6 +130,14 @@ pub struct Sizes {
     pub chip_dot: f32,
     /// Engine dot in composer chips.
     pub chip_dot_large: f32,
+    /// IDE editor tab strip height.
+    pub tab_bar: f32,
+    /// IDE breadcrumb row height.
+    pub breadcrumb: f32,
+    /// Editor gutter diff lane width.
+    pub gutter: f32,
+    /// Editor line-number column width.
+    pub line_number_col: f32,
 }
 
 /// Type sizes in points.
@@ -146,6 +158,10 @@ pub struct TextSizes {
     pub chip: f32,
     /// Small chip text, for role chips in the Heads panel.
     pub chip_small: f32,
+    /// Editor monospace type size.
+    pub editor: f32,
+    /// Editor line height in points.
+    pub editor_line: f32,
 }
 
 /// All tokens of one theme.
@@ -213,6 +229,8 @@ impl Theme {
                 dot_idle: hex(0x3F3F46),
                 engine_claude: hex(0xE8875B),
                 thinking: hex(0x8E8E95),
+                line_number: hex(0x55555A),
+                line_highlight: Color32::from_white_alpha(13),
             },
             syntax: SyntaxColors {
                 keyword: hex(0xC4A7E7),
@@ -260,6 +278,10 @@ impl Theme {
                 chip_dot_small: 6.0,
                 chip_dot: 7.0,
                 chip_dot_large: 8.0,
+                tab_bar: 34.0,
+                breadcrumb: 26.0,
+                gutter: 3.0,
+                line_number_col: 48.0,
             },
             text: TextSizes {
                 base: 13.0,
@@ -273,6 +295,8 @@ impl Theme {
                 line: 1.45,
                 chip: 11.5,
                 chip_small: 10.5,
+                editor: 12.5,
+                editor_line: 20.0,
             },
         }
     }

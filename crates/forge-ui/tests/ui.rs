@@ -112,6 +112,11 @@ fn tokens_css_matches_theme() {
     color!("color-dot-idle", c.dot_idle);
     color!("color-engine-claude", c.engine_claude);
     color!("color-thinking", c.thinking);
+    color!("color-line-number", c.line_number);
+    expected.insert(
+        "color-line-highlight".to_owned(),
+        "rgba(255, 255, 255, 0.05)".to_owned(),
+    );
 
     color!("syntax-keyword", s.keyword);
     color!("syntax-string", s.string);
@@ -162,6 +167,10 @@ fn tokens_css_matches_theme() {
     number!("size-chip-dot-small", theme.sizes.chip_dot_small, "px");
     number!("size-chip-dot", theme.sizes.chip_dot, "px");
     number!("size-chip-dot-large", theme.sizes.chip_dot_large, "px");
+    number!("size-tab-bar", theme.sizes.tab_bar, "px");
+    number!("size-breadcrumb", theme.sizes.breadcrumb, "px");
+    number!("size-gutter", theme.sizes.gutter, "px");
+    number!("size-line-number-col", theme.sizes.line_number_col, "px");
 
     number!("text-base", theme.text.base, "px");
     number!("text-dense", theme.text.dense, "px");
@@ -174,11 +183,13 @@ fn tokens_css_matches_theme() {
     number!("text-line", theme.text.line, "");
     number!("text-chip", theme.text.chip, "px");
     number!("text-chip-small", theme.text.chip_small, "px");
+    number!("text-editor", theme.text.editor, "px");
+    number!("text-editor-line", theme.text.editor_line, "px");
 
     let css = css_tokens();
     assert_eq!(
         css.len(),
-        79,
+        87,
         "token count changed; update the Rust comparison"
     );
     assert_eq!(css, expected);
