@@ -1,1 +1,11 @@
-//! Pairs, roles, lead contract, subagent tools, worktree lifecycle and merge.
+//! Hydra head lifecycle service. The crate owns head domain orchestration only;
+//! daemon process ownership, IPC and MCP transport live outside it.
+
+mod prompt;
+mod service;
+
+pub use prompt::{head_prefix, lead_prefix};
+pub use service::{
+    BoxFuture, HeadEventSink, HeadService, HeadServiceError, HeadTurnError, HeadTurnLaunch,
+    HeadTurns,
+};

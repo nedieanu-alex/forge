@@ -14,6 +14,7 @@ use forge_store::{Store, StoreError};
 pub mod client;
 mod frame;
 pub mod hub;
+pub mod hydra_wire;
 mod lock;
 mod server;
 mod token;

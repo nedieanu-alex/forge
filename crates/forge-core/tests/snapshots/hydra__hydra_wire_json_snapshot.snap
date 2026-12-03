@@ -48,7 +48,7 @@ expression: values
     "spec": {
       "effort": "medium",
       "engine": "codex",
-      "model": "gpt-5.5"
+      "model": null
     }
   },
   "wait_call": {
@@ -96,7 +96,7 @@ expression: values
           "spec": {
             "effort": "medium",
             "engine": "codex",
-            "model": "gpt-5.5"
+            "model": null
           }
         }
       }
