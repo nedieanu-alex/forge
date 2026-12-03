@@ -18,4 +18,4 @@ Worker: trb/worker/e97d715867
 Verification on this branch:
 - cargo fmt --check: PASS.
 - cargo clippy --workspace --all-targets -- -D warnings: PASS.
-- cargo nextest run -p forge-core -p forge-browser -p forge-daemon -p forge-mcp -p forge-app: 286 passed, 2 failed, 5 skipped out of 288. Both failures are forge-core IPC snapshot tests whose stored protocol value is 8 while b565baf already had PROTOCOL_VERSION 9. That mismatch predates this slice and is not caused by these changes. The server snapshot's new steer_read_at field was updated here; its remaining diff is only protocol 8 versus 9.
+- cargo nextest run -p forge-core -p forge-browser -p forge-daemon -p forge-mcp -p forge-app: 286 passed, 2 failed, 5 skipped out of 288 at the time of the slice. Both failures were forge-core IPC snapshot tests whose stored protocol value was 8 while b565baf already had PROTOCOL_VERSION 9 (a pre-existing mismatch from the UI head's Navigate/SetDevice protocol bump). The stale protocol lines were fixed afterwards in commit 30ef86b; cargo nextest run -p forge-core then passed 40/40, including both snapshot tests.
