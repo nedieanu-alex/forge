@@ -9,7 +9,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -488,6 +488,66 @@ pub fn restrict_to_owner(dir: &std::path::Path) -> io::Result<()> {
     {
         let _ = dir;
         Ok(())
+    }
+}
+
+/// Bytes available to the current user on the filesystem containing `path`.
+pub fn available_space(path: &Path) -> io::Result<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.contains(&0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path must not contain NUL",
+            ));
+        }
+        wide.push(0);
+        let mut free = 0u64;
+        // SAFETY: `wide` is NUL-terminated and alive for the call; `free` is valid writable
+        // memory and the total-size out-pointers may be null.
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(free)
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "path must not contain NUL")
+        })?;
+        // SAFETY: statvfs is plain data with no ownership invariants, so zero initialization is
+        // valid; the struct remains valid writable memory for the call.
+        let mut stats = unsafe { std::mem::zeroed::<libc::statvfs>() };
+        // SAFETY: both pointers are valid for the call and no memory is kept afterwards.
+        if unsafe { libc::statvfs(c_path.as_ptr(), &mut stats) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let bytes = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
+        Ok(u64::try_from(bytes).unwrap_or(u64::MAX))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "available disk space is not implemented on this platform",
+        ))
     }
 }
 
@@ -2192,6 +2252,14 @@ mod tests {
         restrict_to_owner(&dir).unwrap();
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn available_space_reports_space_for_an_existing_folder() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/unit-tmp/os-space");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(available_space(&dir).unwrap() > 0);
     }
 
     #[test]

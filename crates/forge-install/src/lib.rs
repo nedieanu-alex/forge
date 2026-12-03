@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use forge_paths::DataDir;
 use forge_paths::install_map::{InstallMap, InstallRecord, InstalledBy, NewInstall};
+use forge_paths::os::available_space;
 use forge_paths::resolve::is_on_system_drive;
 use futures_util::StreamExt;
 use ring::digest;
@@ -269,6 +270,20 @@ pub async fn install_archive(
             "{} exists but is not a valid pinned {} install",
             final_dir.display(),
             archive.name
+        )));
+    }
+
+    let needed = archive.size.saturating_add(archive.unpacked_max);
+    let available = available_space(&options.dest).map_err(|err| {
+        InstallError::Refused(format!(
+            "could not check free space below {}: {err}",
+            options.dest.display()
+        ))
+    })?;
+    if available < needed {
+        return Err(InstallError::Refused(format!(
+            "not enough free space below {}: need {needed} bytes, have {available} bytes",
+            options.dest.display()
         )));
     }
 
