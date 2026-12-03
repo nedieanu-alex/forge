@@ -100,6 +100,10 @@ impl Store for MemStore {
         Ok(Vec::new())
     }
 
+    fn open_turns(&self) -> Result<Vec<TurnRow>, StoreError> {
+        Ok(Vec::new())
+    }
+
     fn last_resume_token(
         &self,
         _session: SessionId,

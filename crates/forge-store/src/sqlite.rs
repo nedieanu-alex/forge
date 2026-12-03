@@ -584,6 +584,18 @@ impl Store for SqliteStore {
         Ok(out)
     }
 
+    fn open_turns(&self) -> Result<Vec<TurnRow>, StoreError> {
+        let conn = self.lock()?;
+        let sql = format!("SELECT {TURN_COLUMNS} FROM turns WHERE ended_ms IS NULL ORDER BY id");
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map([], read_turn_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(turn_from_sql(row?)?);
+        }
+        Ok(out)
+    }
+
     fn last_resume_token(
         &self,
         session: SessionId,

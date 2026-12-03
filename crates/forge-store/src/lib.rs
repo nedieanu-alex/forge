@@ -87,6 +87,8 @@ pub trait Store: Send + Sync + 'static {
     fn end_turn(&self, turn: TurnId, completion: &TurnCompletion) -> Result<TurnRow, StoreError>;
     /// Turns of a session, oldest first.
     fn turns(&self, session: SessionId) -> Result<Vec<TurnRow>, StoreError>;
+    /// Every turn without a terminal row, oldest first.
+    fn open_turns(&self) -> Result<Vec<TurnRow>, StoreError>;
     /// The newest resume token for one engine in one session.
     fn last_resume_token(
         &self,

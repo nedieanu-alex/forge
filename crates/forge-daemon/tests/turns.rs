@@ -9,17 +9,21 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{config, data_dir, scratch_base, start};
-use forge_core::agent::{AgentMode, SessionRow, StartTurn};
+use forge_core::agent::{
+    AgentMode, SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow,
+};
 use forge_core::engine::{
     Capabilities, EngineEvent, EngineKind, EngineSessionId, ResumeToken, TokenUsage, TurnEnd,
 };
 use forge_core::ipc::{EngineInfo, IpcErrorCode};
-use forge_core::{SessionId, Topic};
+use forge_core::{
+    Event, EventSeq, NewEvent, Project, ProjectId, Session, SessionId, Topic, UnixMs,
+};
 use forge_daemon::BusyCounter;
 use forge_daemon::client::{Client, ClientError};
 use forge_daemon::turns::{DrivenTurn, TurnDriver, TurnDriverError, TurnInterrupt};
 use forge_engines::backend::{BoxFuture, TurnMode, TurnRequest};
-use forge_store::SqliteStore;
+use forge_store::{SqliteStore, Store};
 use tokio::sync::mpsc;
 
 const CAPS: Capabilities = Capabilities {
@@ -37,12 +41,14 @@ const CAPS: Capabilities = Capabilities {
 enum Behavior {
     Complete,
     Hang,
+    SlowStart,
+    FailStart,
 }
 
 #[derive(Debug)]
 struct FakeDriver {
     kinds: Vec<EngineKind>,
-    behavior: Behavior,
+    behavior: Mutex<Behavior>,
     requests: Mutex<Vec<(EngineKind, TurnRequest)>>,
     interrupt_count: Arc<AtomicUsize>,
     next_token: AtomicUsize,
@@ -56,7 +62,7 @@ impl FakeDriver {
     fn with_kinds(behavior: Behavior, kinds: Vec<EngineKind>) -> Self {
         FakeDriver {
             kinds,
-            behavior,
+            behavior: Mutex::new(behavior),
             requests: Mutex::new(Vec::new()),
             interrupt_count: Arc::new(AtomicUsize::new(0)),
             next_token: AtomicUsize::new(0),
@@ -149,8 +155,17 @@ impl TurnDriver for FakeDriver {
                 already: AtomicBool::new(false),
                 count: Arc::clone(&self.interrupt_count),
             });
-            match self.behavior {
-                Behavior::Complete => {
+            let behavior = *self.behavior.lock().unwrap();
+            if behavior == Behavior::FailStart {
+                return Err(TurnDriverError::Engine(
+                    forge_engines::error::EngineError::Process("fake start failed".into()),
+                ));
+            }
+            match behavior {
+                Behavior::Complete | Behavior::SlowStart => {
+                    if behavior == Behavior::SlowStart {
+                        tokio::time::sleep(Duration::from_millis(700)).await;
+                    }
                     let n = self.next_token.fetch_add(1, Ordering::SeqCst) + 1;
                     for event in complete_events(engine, format!("resume-{n}")) {
                         tx.send(event).await.map_err(|_| {
@@ -175,6 +190,7 @@ impl TurnDriver for FakeDriver {
                         ))
                     })?;
                 }
+                Behavior::FailStart => unreachable!("failed start returned above"),
             }
             Ok(DrivenTurn {
                 events: rx,
@@ -196,6 +212,168 @@ fn project_root(name: &str) -> PathBuf {
     root
 }
 
+struct ControlledStore {
+    inner: SqliteStore,
+    delete_entered: Option<std::sync::mpsc::Sender<()>>,
+    delete_release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    turn_started_delay: Option<Duration>,
+}
+
+impl ControlledStore {
+    fn plain(inner: SqliteStore) -> Self {
+        ControlledStore {
+            inner,
+            delete_entered: None,
+            delete_release: Mutex::new(None),
+            turn_started_delay: None,
+        }
+    }
+
+    fn gated_delete(
+        inner: SqliteStore,
+    ) -> (
+        Self,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let store = ControlledStore {
+            inner,
+            delete_entered: Some(entered_tx),
+            delete_release: Mutex::new(Some(release_rx)),
+            turn_started_delay: None,
+        };
+        (store, entered_rx, release_tx)
+    }
+
+    fn delaying_turn_started(inner: SqliteStore, delay: Duration) -> Self {
+        ControlledStore {
+            turn_started_delay: Some(delay),
+            ..Self::plain(inner)
+        }
+    }
+}
+
+impl Store for ControlledStore {
+    fn schema_version(&self) -> Result<u32, forge_store::StoreError> {
+        self.inner.schema_version()
+    }
+
+    fn append_event(
+        &self,
+        event: &NewEvent,
+        at_ms: UnixMs,
+    ) -> Result<Event, forge_store::StoreError> {
+        let stored = self.inner.append_event(event, at_ms)?;
+        if event.kind == "turn.started"
+            && let Some(delay) = self.turn_started_delay
+        {
+            std::thread::sleep(delay);
+        }
+        Ok(stored)
+    }
+
+    fn events_after(
+        &self,
+        after: Option<EventSeq>,
+        topic: Option<&Topic>,
+        limit: usize,
+    ) -> Result<Vec<Event>, forge_store::StoreError> {
+        self.inner.events_after(after, topic, limit)
+    }
+
+    fn last_event_seq(&self) -> Result<Option<EventSeq>, forge_store::StoreError> {
+        self.inner.last_event_seq()
+    }
+
+    fn upsert_project(&self, root: &Path, name: &str) -> Result<Project, forge_store::StoreError> {
+        self.inner.upsert_project(root, name)
+    }
+
+    fn projects(&self) -> Result<Vec<Project>, forge_store::StoreError> {
+        self.inner.projects()
+    }
+
+    fn create_session(
+        &self,
+        project: ProjectId,
+        title: &str,
+    ) -> Result<Session, forge_store::StoreError> {
+        self.inner.create_session(project, title)
+    }
+
+    fn sessions(&self, project: ProjectId) -> Result<Vec<Session>, forge_store::StoreError> {
+        self.inner.sessions(project)
+    }
+
+    fn session_row(&self, session: SessionId) -> Result<SessionRow, forge_store::StoreError> {
+        self.inner.session_row(session)
+    }
+
+    fn session_rows(&self, project: ProjectId) -> Result<Vec<SessionRow>, forge_store::StoreError> {
+        self.inner.session_rows(project)
+    }
+
+    fn begin_turn(
+        &self,
+        start: &StartTurn,
+        started_ms: UnixMs,
+    ) -> Result<TurnRow, forge_store::StoreError> {
+        self.inner.begin_turn(start, started_ms)
+    }
+
+    fn end_turn(
+        &self,
+        turn: TurnId,
+        completion: &TurnCompletion,
+    ) -> Result<TurnRow, forge_store::StoreError> {
+        self.inner.end_turn(turn, completion)
+    }
+
+    fn turns(&self, session: SessionId) -> Result<Vec<TurnRow>, forge_store::StoreError> {
+        self.inner.turns(session)
+    }
+
+    fn open_turns(&self) -> Result<Vec<TurnRow>, forge_store::StoreError> {
+        self.inner.open_turns()
+    }
+
+    fn last_resume_token(
+        &self,
+        session: SessionId,
+        engine: EngineKind,
+    ) -> Result<Option<ResumeToken>, forge_store::StoreError> {
+        self.inner.last_resume_token(session, engine)
+    }
+
+    fn update_session(
+        &self,
+        session: SessionId,
+        patch: &SessionPatch,
+    ) -> Result<SessionRow, forge_store::StoreError> {
+        self.inner.update_session(session, patch)
+    }
+
+    fn delete_session(&self, session: SessionId) -> Result<(), forge_store::StoreError> {
+        if let Some(entered) = &self.delete_entered {
+            let _ = entered.send(());
+            if let Some(release) = self.delete_release.lock().unwrap().take() {
+                let _ = release.recv();
+            }
+        }
+        self.inner.delete_session(session)
+    }
+
+    fn kv_get(&self, key: &str) -> Result<Option<String>, forge_store::StoreError> {
+        self.inner.kv_get(key)
+    }
+
+    fn kv_set(&self, key: &str, value: &str) -> Result<(), forge_store::StoreError> {
+        self.inner.kv_set(key, value)
+    }
+}
+
 struct Harness {
     daemon: common::Running,
     client: Client,
@@ -203,15 +381,21 @@ struct Harness {
     root: PathBuf,
     driver: Arc<FakeDriver>,
     busy: BusyCounter,
+    store: Arc<dyn Store>,
 }
 
 async fn harness(name: &str, driver: Arc<FakeDriver>) -> Harness {
     let data = data_dir(&format!("turns-{name}"));
     let store = Arc::new(SqliteStore::open(&data.db_path()).expect("sqlite store"));
+    harness_with_store(name, driver, store).await
+}
+
+async fn harness_with_store(name: &str, driver: Arc<FakeDriver>, store: Arc<dyn Store>) -> Harness {
+    let data = data_dir(&format!("turns-{name}"));
     let mut cfg = config(&data);
     cfg.turn_driver = Some(driver.clone());
     let busy = cfg.busy.clone();
-    let daemon = start(cfg, store).await;
+    let daemon = start(cfg, store.clone()).await;
     let client = Client::connect(&daemon.data, "turn-test").await.unwrap();
     let root = project_root(name);
     let (project, _) = client.open_project(root.clone()).await.unwrap();
@@ -223,6 +407,7 @@ async fn harness(name: &str, driver: Arc<FakeDriver>) -> Harness {
         root,
         driver,
         busy,
+        store,
     }
 }
 
@@ -387,6 +572,128 @@ async fn second_start_on_busy_session_is_refused() {
 }
 
 #[tokio::test]
+async fn delete_claims_session_against_concurrent_start() {
+    let driver = Arc::new(FakeDriver::new(Behavior::Hang));
+    let data = data_dir("turns-delete-claims-store");
+    let inner = SqliteStore::open(&data.db_path()).expect("sqlite store");
+    let (controlled, entered_rx, release_tx) = ControlledStore::gated_delete(inner);
+    let h = harness_with_store("delete-claims", driver, Arc::new(controlled)).await;
+
+    let delete_request = h.client.delete_session(h.session.session.id);
+    let start_request = async {
+        tokio::task::spawn_blocking(move || entered_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let result = h
+            .client
+            .start_turn(start_turn(
+                h.session.session.id,
+                AgentMode::Build,
+                EngineKind::Claude,
+            ))
+            .await;
+        release_tx.send(()).unwrap();
+        result
+    };
+    let (deleted, started) = tokio::join!(delete_request, start_request);
+
+    assert_eq!(start_err(started), IpcErrorCode::SessionBusy);
+    deleted.unwrap();
+    h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn interrupt_is_not_blocked_by_slow_start_on_same_connection() {
+    let driver = Arc::new(FakeDriver::new(Behavior::SlowStart));
+    let h = harness("parallel-requests", driver).await;
+    let start_request = h.client.start_turn(start_turn(
+        h.session.session.id,
+        AgentMode::Build,
+        EngineKind::Claude,
+    ));
+    let interrupt_request = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::timeout(
+            Duration::from_millis(250),
+            h.client.interrupt_turn(TurnId(1)),
+        )
+        .await
+    };
+
+    let (started, interrupted) = tokio::join!(start_request, interrupt_request);
+
+    interrupted
+        .expect("interrupt waited behind the slow start")
+        .unwrap();
+    started.unwrap();
+    h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn interrupt_right_after_turn_started_is_honoured() {
+    let driver = Arc::new(FakeDriver::new(Behavior::Hang));
+    let data = data_dir("turns-startup-interrupt-store");
+    let inner = SqliteStore::open(&data.db_path()).expect("sqlite store");
+    let controlled = ControlledStore::delaying_turn_started(inner, Duration::from_millis(300));
+    let store: Arc<dyn Store> = Arc::new(controlled);
+    let store_poll = Arc::clone(&store);
+    let h = harness_with_store("startup-interrupt", driver, store).await;
+    let session = h.session.session.id;
+    let start_client = Client::connect(&h.daemon.data, "startup-interrupt-start")
+        .await
+        .unwrap();
+    let start_task = tokio::spawn(async move {
+        start_client
+            .start_turn(start_turn(session, AgentMode::Build, EngineKind::Claude))
+            .await
+    });
+
+    let started = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let events = store_poll
+                .events_after(None, Some(&Topic::session(session)), 20)
+                .unwrap();
+            if let Some(event) = events.iter().find(|event| event.kind == "turn.started") {
+                break event.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("turn.started was persisted");
+    let turn = TurnId(started.payload["turn"].as_i64().unwrap());
+
+    h.client.interrupt_turn(turn).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while h.driver.interrupt_count.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("interrupt reached the engine driver");
+    assert_eq!(start_task.await.unwrap().unwrap(), turn);
+    h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn rewind_note_survives_failed_start() {
+    let driver = Arc::new(FakeDriver::new(Behavior::FailStart));
+    let h = harness("rewind-note-failed-start", driver).await;
+    let session = h.session.session.id;
+    let key = format!("rewind-note:{}", session.0);
+    h.store.kv_set(&key, "0").unwrap();
+
+    let result = h
+        .client
+        .start_turn(start_turn(session, AgentMode::Build, EngineKind::Claude))
+        .await;
+    assert!(result.is_err());
+    assert_eq!(h.store.kv_get(&key).unwrap().as_deref(), Some("0"));
+    h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn interrupt_ends_turn_once_and_leaves_no_orphans() {
     let driver = Arc::new(FakeDriver::new(Behavior::Hang));
     let interrupts = Arc::clone(&driver.interrupt_count);
@@ -413,6 +720,20 @@ async fn interrupt_ends_turn_once_and_leaves_no_orphans() {
         "{kinds:?}"
     );
     assert_eq!(interrupts.load(Ordering::SeqCst), 1);
+    let duplicate_terminal = tokio::time::timeout(Duration::from_millis(150), async {
+        loop {
+            let (kind, _) = next_kind(&mut h.client).await;
+            if kind == "engine.exited" || kind == "turn.ended" {
+                break kind;
+            }
+        }
+    })
+    .await
+    .ok();
+    assert_eq!(duplicate_terminal, None);
+    let rows = h.store.turns(h.session.session.id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].ended_ms.is_some(), "turn row ended exactly once");
     for _ in 0..100 {
         if h.daemon_busy_count() == 0 {
             break;
@@ -420,6 +741,17 @@ async fn interrupt_ends_turn_once_and_leaves_no_orphans() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(h.daemon_busy_count(), 0);
+    let second = h
+        .client
+        .start_turn(start_turn(
+            h.session.session.id,
+            AgentMode::Build,
+            EngineKind::Claude,
+        ))
+        .await
+        .expect("a stale running-map entry must not block a later turn");
+    h.client.interrupt_turn(second).await.unwrap();
+    wait_turn_end(&mut h.client).await;
     h.daemon.stop().await.unwrap();
 }
 
@@ -560,6 +892,48 @@ async fn rewind_refused_while_running() {
 }
 
 #[tokio::test]
+async fn rewind_refused_while_other_session_in_project_runs() {
+    let driver = Arc::new(FakeDriver::new(Behavior::Complete));
+    let mut h = harness("rewind-project-busy", driver).await;
+    git(&h.root, &["init", "-b", "main"]);
+    std::fs::write(h.root.join("tracked.txt"), "one").unwrap();
+    git(&h.root, &["add", "tracked.txt"]);
+    git(&h.root, &["commit", "-m", "initial"]);
+    let project = h.session.session.project;
+    let rewound_session = h.client.create_session(project).await.unwrap();
+    h.client
+        .subscribe(None, Some(Topic::session(rewound_session.session.id)))
+        .await
+        .unwrap();
+    h.client
+        .start_turn(start_turn(
+            rewound_session.session.id,
+            AgentMode::Build,
+            EngineKind::Claude,
+        ))
+        .await
+        .unwrap();
+    wait_turn_end(&mut h.client).await;
+
+    *h.driver.behavior.lock().unwrap() = Behavior::Hang;
+    h.client
+        .start_turn(start_turn(
+            h.session.session.id,
+            AgentMode::Build,
+            EngineKind::Claude,
+        ))
+        .await
+        .unwrap();
+
+    let result = h.client.rewind(rewound_session.session.id, 0).await;
+    assert!(matches!(
+        result,
+        Err(ClientError::Rejected(err)) if err.code == IpcErrorCode::SessionBusy
+    ));
+    h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn rewind_restores_files_and_next_prompt_notes_it() {
     let driver = Arc::new(FakeDriver::new(Behavior::Complete));
     let mut h = harness("rewind-note", driver).await;
@@ -616,6 +990,46 @@ async fn rewind_restores_files_and_next_prompt_notes_it() {
         requests[1].1.prompt
     );
     h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn open_turns_are_closed_on_daemon_start() {
+    let data = data_dir("open-turns-start");
+    let store = Arc::new(SqliteStore::open(&data.db_path()).expect("sqlite store"));
+    let root = project_root("open-turns-start");
+    let project = store.upsert_project(&root, "open-turns").unwrap();
+    let session = store.create_session(project.id, "crashed").unwrap();
+    let request = start_turn(session.id, AgentMode::Build, EngineKind::Claude);
+    let open = store.begin_turn(&request, 1_000).unwrap();
+    assert!(open.ended_ms.is_none());
+
+    let mut cfg = config(&data);
+    cfg.turn_driver = Some(Arc::new(FakeDriver::new(Behavior::Hang)));
+    let daemon = start(cfg, store.clone()).await;
+
+    let rows = store.turns(session.id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].outcome, Some(TurnEnd::Interrupted));
+    assert!(rows[0].ended_ms.is_some());
+    let events = store
+        .events_after(None, Some(&Topic::session(session.id)), 100)
+        .unwrap();
+    let terminal = events
+        .iter()
+        .filter(|event| event.kind == "turn.ended")
+        .collect::<Vec<_>>();
+    assert_eq!(terminal.len(), 1, "{events:?}");
+    assert_eq!(terminal[0].payload["turn"], open.id.0);
+    assert!(
+        events.iter().any(|event| {
+            event.kind == "turn.notice"
+                && event.payload["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("Forge was closed during this turn"))
+        }),
+        "{events:?}"
+    );
+    daemon.stop().await.unwrap();
 }
 
 #[tokio::test]
