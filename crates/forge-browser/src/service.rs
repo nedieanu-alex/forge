@@ -353,7 +353,10 @@ impl BrowserService {
         self.inner.record_user_step(
             tab_id,
             "browser_navigate",
-            format!("Navigate to {}", url.as_str()),
+            format!(
+                "Navigate to {}",
+                forge_core::browser::strip_url_query_and_fragment(url.as_str())
+            ),
         );
         Ok(())
     }
