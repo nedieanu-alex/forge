@@ -570,12 +570,22 @@ async fn command_worker(
                             if let LinkCommand::View { project, .. } = command {
                                 state.set_project(project);
                             }
-                            tokio::spawn(execute_command(
-                                Arc::clone(&client),
-                                command,
-                                Arc::clone(&state),
-                                Arc::clone(&outbox),
-                            ));
+                            if matches!(command, LinkCommand::Install { .. }) {
+                                tokio::spawn(execute_command(
+                                    Arc::clone(&client),
+                                    command,
+                                    Arc::clone(&state),
+                                    Arc::clone(&outbox),
+                                ));
+                            } else {
+                                execute_command(
+                                    Arc::clone(&client),
+                                    command,
+                                    Arc::clone(&state),
+                                    Arc::clone(&outbox),
+                                )
+                                .await;
+                            }
                         }
                     }
                 }
@@ -754,16 +764,20 @@ async fn durable_worker(
     state: Arc<LinkState>,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let mut last_seq = None;
     loop {
         let Some(mut client) =
             connect_retry(&data, "forge-ui-browser-durable", &mut shutdown).await
         else {
             return;
         };
-        let Ok(status) = client.status().await else {
-            continue;
-        };
-        if let Err(err) = client.subscribe(status.last_seq, None).await {
+        if last_seq.is_none() {
+            let Ok(status) = client.status().await else {
+                continue;
+            };
+            last_seq = status.last_seq;
+        }
+        if let Err(err) = client.subscribe(last_seq, None).await {
             tracing::debug!(%err, "browser durable subscribe failed");
             continue;
         }
@@ -776,6 +790,7 @@ async fn durable_worker(
                 }
                 event = client.next_event() => {
                     let Ok((_sub, event)) = event else { break; };
+                    last_seq = Some(event.seq);
                     if durable_browser_project(&event).is_some()
                         && durable_browser_project(&event) == state.project()
                     {
@@ -870,6 +885,11 @@ mod tests {
             seq: 2,
             image: image([0, 255, 0]),
         });
+        queue.push(BrowserPortEvent::Frame {
+            tab: TabId(1),
+            seq: 1,
+            image: image([0, 0, 255]),
+        });
         queue.push(BrowserPortEvent::Console {
             tab: TabId(1),
             line: ConsoleLine {
@@ -883,6 +903,30 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert!(matches!(&events[0], BrowserPortEvent::Frame { seq: 2, .. }));
         assert!(matches!(events[1], BrowserPortEvent::Console { .. }));
+    }
+
+    #[test]
+    fn frame_push_decodes_before_becoming_a_port_event() {
+        let state = LinkState::default();
+        let events = map_browser_push(
+            TabId(4),
+            BrowserPush::Frame {
+                seq: 8,
+                w: 2,
+                h: 2,
+                jpeg: forge_core::browser::FrameBytes::new(jpeg([20, 30, 40])),
+            },
+            &state,
+        );
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            BrowserPortEvent::Frame {
+                tab: TabId(4),
+                seq: 8,
+                ..
+            }
+        ));
     }
 
     #[test]
