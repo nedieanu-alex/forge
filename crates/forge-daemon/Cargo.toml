@@ -21,3 +21,4 @@ serde_json.workspace = true
 getrandom.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+portable-pty.workspace = true

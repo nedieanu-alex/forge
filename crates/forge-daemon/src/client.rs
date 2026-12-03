@@ -405,6 +405,7 @@ async fn read_loop(
                 }
             }
             Ok(ServerMsg::Bye { .. }) | Err(_) => break,
+            Ok(ServerMsg::TermData { .. }) | Ok(ServerMsg::TermDropped { .. }) => {}
             Ok(ServerMsg::Welcome { .. }) => {}
         }
     }
