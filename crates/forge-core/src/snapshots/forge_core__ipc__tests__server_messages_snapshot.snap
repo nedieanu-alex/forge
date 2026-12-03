@@ -5,7 +5,7 @@ expression: msgs
 [
   {
     "t": "welcome",
-    "protocol": 4,
+    "protocol": 5,
     "daemon_pid": 42
   },
   {
@@ -240,7 +240,9 @@ expression: msgs
     "result": {
       "Ok": {
         "r": "heads",
-        "r": "opened"
+        "reply": {
+          "r": "opened"
+        }
       }
     }
   },
