@@ -5,7 +5,7 @@ expression: msgs
 [
   {
     "t": "welcome",
-    "protocol": 3,
+    "protocol": 4,
     "daemon_pid": 42
   },
   {
@@ -241,6 +241,25 @@ expression: msgs
       "Ok": {
         "r": "heads",
         "r": "opened"
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 14,
+    "result": {
+      "Ok": {
+        "r": "repo",
+        "result": {
+          "Ok": {
+            "kind": "status",
+            "branch": "main",
+            "head": "abc123",
+            "ahead": 1,
+            "behind": 2,
+            "entries": []
+          }
+        }
       }
     }
   },

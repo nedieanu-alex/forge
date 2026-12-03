@@ -22,6 +22,7 @@ use tokio::task::AbortHandle;
 use crate::frame::{FrameRead, read_frame, write_frame};
 use crate::hub::{EventHub, blocking};
 use crate::lock::InstanceLock;
+use crate::repo::RepoService;
 use crate::token::Token;
 use crate::transport::{BoxIo, Listener};
 use crate::turns::{CliTurnDriver, TurnDriverError, TurnError, TurnService};
@@ -37,6 +38,7 @@ const MAX_PRE_HELLO: u32 = 32;
 struct Shared {
     hub: Arc<EventHub>,
     turns: TurnService,
+    repo: RepoService,
     store: Arc<dyn Store>,
     token: Token,
     started_at_ms: i64,
@@ -121,7 +123,9 @@ pub async fn serve_locked(
         .clone()
         .unwrap_or_else(|| Arc::new(CliTurnDriver::new(config.data.clone())));
     let git_fence = ProcessFence::for_data(&config.data)?;
-    let checkpointer = Checkpointer::new(git_fence, config.data.tmp_dir()?.join("git"))?;
+    let git_scratch = config.data.tmp_dir()?.join("git");
+    let checkpointer = Checkpointer::new(git_fence.clone(), git_scratch.clone())?;
+    let repo_git = forge_git::Repo::new(git_fence, git_scratch)?;
     let turns = TurnService::new(
         Arc::clone(&store),
         Arc::clone(&hub),
@@ -130,9 +134,11 @@ pub async fn serve_locked(
         config.busy.clone(),
     );
     turns.close_open_turns().await?;
+    let repo = RepoService::new(repo_git, turns.clone());
     let shared = Arc::new(Shared {
         hub,
         turns,
+        repo,
         store,
         token,
         started_at_ms: now_ms(),
@@ -501,6 +507,10 @@ async fn handle_request(
             .await
             .map(|()| (Reply::Rewound, None))
             .map_err(|err| turn_error(&err)),
+        Request::Repo(request) => {
+            let reply = shared.repo.handle(request).await;
+            Ok((Reply::Repo(reply), None))
+        }
         Request::Shutdown => Ok((Reply::ShuttingDown, None)),
         // S1 ships the wire contract only; S3 wires HeadService here.
         Request::Heads { .. } => Err(ipc_error(

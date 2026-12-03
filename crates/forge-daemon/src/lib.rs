@@ -15,6 +15,7 @@ pub mod client;
 mod frame;
 pub mod hub;
 mod lock;
+pub mod repo;
 mod server;
 mod token;
 mod transport;

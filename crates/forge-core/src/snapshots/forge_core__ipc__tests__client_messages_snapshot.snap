@@ -6,7 +6,7 @@ expression: msgs
   {
     "t": "hello",
     "token": "sample-token",
-    "protocol": 3,
+    "protocol": 4,
     "client": "test"
   },
   {
@@ -162,6 +162,15 @@ expression: msgs
         "op": "interrupt",
         "head": 2
       }
+    }
+  },
+  {
+    "t": "request",
+    "id": 17,
+    "req": {
+      "op": "repo",
+      "repo_op": "status",
+      "project": 1
     }
   }
 ]

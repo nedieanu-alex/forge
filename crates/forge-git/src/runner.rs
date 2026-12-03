@@ -1,5 +1,7 @@
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use forge_paths::fence::ProcessFence;
@@ -40,6 +42,16 @@ impl GitRunner {
         args: &[OsString],
         index: Option<&Path>,
     ) -> Result<std::process::Output, GitError> {
+        self.raw_stdin(repo, args, index, None).await
+    }
+
+    pub(crate) async fn raw_stdin(
+        &self,
+        repo: &Path,
+        args: &[OsString],
+        index: Option<&Path>,
+        input: Option<Vec<u8>>,
+    ) -> Result<std::process::Output, GitError> {
         let fence = self.fence.clone();
         let repo = repo.to_path_buf();
         let args: Vec<OsString> = args.to_vec();
@@ -62,10 +74,30 @@ impl GitRunner {
                 cmd.arg("-c").arg("core.longpaths=true");
             }
             cmd.args(args);
+            cmd.env("GIT_EDITOR", "true");
+            cmd.env("GIT_TERMINAL_PROMPT", "0");
             if let Some(index) = index {
                 cmd.env("GIT_INDEX_FILE", index);
             }
-            cmd.output()
+            if let Some(input) = input {
+                cmd.stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                let mut child = cmd.spawn()?;
+                let stdin = child.stdin.take();
+                let writer = stdin.map(|mut pipe| {
+                    std::thread::spawn(move || {
+                        let _ = pipe.write_all(&input);
+                    })
+                });
+                let out = child.wait_with_output()?;
+                if let Some(writer) = writer {
+                    let _ = writer.join();
+                }
+                Ok(out)
+            } else {
+                cmd.output()
+            }
         })
         .await
         .map_err(|_| GitError::Join)?

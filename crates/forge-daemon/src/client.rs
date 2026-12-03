@@ -341,6 +341,17 @@ impl Client {
         }
     }
 
+    /// Run one source-control repository operation.
+    pub async fn repo(
+        &self,
+        request: forge_core::ipc_repo::RepoRequest,
+    ) -> Result<forge_core::ipc_repo::RepoReply, ClientError> {
+        match self.request(Request::Repo(request)).await? {
+            Reply::Repo(reply) => Ok(reply),
+            other => unexpected(other),
+        }
+    }
+
     /// Forward one Hydra head-service call. A lead turn passes its capability; the
     /// authenticated UI passes a lead session instead.
     pub async fn heads(

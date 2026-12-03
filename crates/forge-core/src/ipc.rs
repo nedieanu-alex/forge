@@ -7,10 +7,11 @@ use serde::{Deserialize, Serialize};
 use crate::agent::{ModelChoice, SessionPatch, SessionRow, StartTurn, TurnId};
 use crate::engine::{Capabilities, EngineKind};
 use crate::hydra::{HeadCall, HeadCap, HeadReply};
+use crate::ipc_repo::{RepoReply, RepoRequest};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -149,6 +150,8 @@ pub enum Request {
         /// Checkpoint number.
         checkpoint: u32,
     },
+    /// One source-control repository operation.
+    Repo(RepoRequest),
     /// Ask the daemon to exit.
     Shutdown,
     /// One Hydra head-service call. `cap` identifies a lead turn through the MCP
@@ -253,6 +256,8 @@ pub enum Reply {
     TurnInterrupted,
     /// Answer to `Rewind`.
     Rewound,
+    /// Answer to `Repo`.
+    Repo(RepoReply),
     /// Answer to `Shutdown`.
     ShuttingDown,
     /// Answer to `Heads`.
@@ -498,6 +503,12 @@ mod tests {
                     },
                 },
             },
+            ClientMsg::Request {
+                id: 17,
+                req: Request::Repo(crate::ipc_repo::RepoRequest::Status {
+                    project: ProjectId(1),
+                }),
+            },
         ];
         insta::assert_json_snapshot!(msgs);
     }
@@ -605,6 +616,20 @@ mod tests {
             ServerMsg::Response {
                 id: 13,
                 result: Ok(Reply::Heads(HeadReply::Opened)),
+            },
+            ServerMsg::Response {
+                id: 14,
+                result: Ok(Reply::Repo(crate::ipc_repo::RepoReply {
+                    result: Ok(crate::ipc_repo::RepoOutcome::Status(
+                        crate::ipc_repo::RepoStatus {
+                            branch: Some("main".into()),
+                            head: Some("abc123".into()),
+                            ahead: 1,
+                            behind: 2,
+                            entries: Vec::new(),
+                        },
+                    )),
+                })),
             },
             ServerMsg::Bye {
                 reason: IpcError {
