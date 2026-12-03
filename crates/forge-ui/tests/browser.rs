@@ -1,0 +1,525 @@
+//! Focused tests for the M7 browser view's pure state tables and latest-wins input paths.
+
+use egui::{Color32, ColorImage, Pos2, Rect, pos2, vec2};
+use forge_core::SessionId;
+use forge_core::browser::{BrowserInput, Control, ControlCmd, DevicePreset, TabId};
+use forge_core::ipc_browser::ViewportHint;
+use forge_ui::browser::install::{BrowserInstallState, phase_to_install_state};
+use forge_ui::browser::{
+    BrowserPane, BrowserPortEvent, BrowserPortOperation, MoveCoalescer, RecordedBrowserCommand,
+    control_buttons, device_letterbox, map_to_page, may_forward_input, steer_status,
+    tab_segment_counts as count_segments,
+};
+
+#[derive(Default)]
+struct RecordingBrowserPort {
+    commands: std::sync::Arc<std::sync::Mutex<Vec<RecordedBrowserCommand>>>,
+    next: u64,
+}
+
+impl RecordingBrowserPort {
+    fn record(&mut self, command: RecordedBrowserCommand) {
+        self.commands
+            .lock()
+            .unwrap_or_else(|err| panic!("recording lock: {err}"))
+            .push(command);
+    }
+
+    fn id(&mut self) -> forge_ui::browser::BrowserCommandId {
+        self.next += 1;
+        forge_ui::browser::BrowserCommandId(self.next)
+    }
+}
+
+impl forge_ui::browser::BrowserPort for RecordingBrowserPort {
+    fn view(&mut self, project: forge_core::ProjectId) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::View { project });
+        self.id()
+    }
+
+    fn control(&mut self, tab: TabId, cmd: ControlCmd) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::Control { tab, cmd });
+        self.id()
+    }
+
+    fn input(&mut self, tab: TabId, input: BrowserInput) {
+        self.record(RecordedBrowserCommand::Input { tab, input });
+    }
+
+    fn steer(
+        &mut self,
+        session: forge_core::SessionId,
+        text: String,
+    ) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::Steer { session, text });
+        self.id()
+    }
+
+    fn open_user_tab(
+        &mut self,
+        project: forge_core::ProjectId,
+        url: Option<forge_core::browser::HttpUrl>,
+    ) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::OpenUserTab { project, url });
+        self.id()
+    }
+
+    fn close_tab(&mut self, tab: TabId) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::CloseTab { tab });
+        self.id()
+    }
+
+    fn navigate(
+        &mut self,
+        tab: TabId,
+        url: forge_core::browser::HttpUrl,
+    ) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::Navigate { tab, url });
+        self.id()
+    }
+
+    fn set_device(
+        &mut self,
+        tab: TabId,
+        preset: DevicePreset,
+    ) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::SetDevice { tab, preset });
+        self.id()
+    }
+
+    fn install_plan(&mut self, dest: std::path::PathBuf) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::InstallPlan { dest });
+        self.id()
+    }
+
+    fn install(
+        &mut self,
+        dest: std::path::PathBuf,
+        version: String,
+        c_confirmed: bool,
+    ) -> forge_ui::browser::BrowserCommandId {
+        self.record(RecordedBrowserCommand::Install {
+            dest,
+            version,
+            c_confirmed,
+        });
+        self.id()
+    }
+
+    fn subscribe(&mut self, tab: TabId, hint: ViewportHint) {
+        self.record(RecordedBrowserCommand::Subscribe { tab, hint });
+    }
+
+    fn unsubscribe(&mut self, tab: TabId) {
+        self.record(RecordedBrowserCommand::Unsubscribe { tab });
+    }
+
+    fn drain_events(&mut self, _budget: std::time::Duration) -> Vec<BrowserPortEvent> {
+        Vec::new()
+    }
+}
+
+fn image() -> ColorImage {
+    ColorImage::filled([8, 8], Color32::TRANSPARENT)
+}
+
+#[test]
+fn map_to_page_roundtrip_per_preset() {
+    for preset in DevicePreset::ALL {
+        let spec = preset.spec();
+        let viewport = ViewportHint {
+            width: spec.width,
+            height: spec.height,
+        };
+        let rect = Rect::from_min_size(pos2(20.0, 10.0), vec2(400.0, 200.0));
+        assert_eq!(
+            map_to_page(rect, viewport, rect.left_top()),
+            Some((0, 0)),
+            "{preset:?} top-left"
+        );
+        assert_eq!(
+            map_to_page(rect, viewport, rect.right_bottom()),
+            Some((spec.width as i32, spec.height as i32)),
+            "{preset:?} bottom-right"
+        );
+        let centre = map_to_page(rect, viewport, rect.center());
+        assert_eq!(
+            centre,
+            Some((spec.width as i32 / 2, spec.height as i32 / 2)),
+            "{preset:?} centre"
+        );
+        assert_eq!(map_to_page(rect, viewport, pos2(0.0, 0.0)), None);
+    }
+}
+
+#[test]
+fn device_letterbox_for_every_preset() {
+    let area = Rect::from_min_size(Pos2::ZERO, vec2(1_000.0, 600.0));
+    for preset in DevicePreset::ALL {
+        let spec = preset.spec();
+        let rect = device_letterbox(area, preset);
+        assert!(area.contains_rect(rect), "{preset:?} stays inside");
+        let expected = spec.width as f32 / spec.height as f32;
+        let actual = rect.width() / rect.height();
+        assert!(
+            (actual - expected).abs() < 0.01,
+            "{preset:?}: {actual} vs {expected}"
+        );
+        assert_eq!(rect.center(), area.center(), "{preset:?} is centred");
+    }
+}
+
+#[test]
+fn control_buttons_for_every_control() {
+    let agent = control_buttons(Control::Agent);
+    assert_eq!(agent.pause_resume, Some(("❚❚ Pause", ControlCmd::Pause)));
+    assert_eq!(
+        agent.takeover_handback,
+        Some(("Take over", ControlCmd::TakeOver))
+    );
+    assert!(agent.stop);
+
+    let paused = control_buttons(Control::Paused);
+    assert_eq!(paused.pause_resume, Some(("▶ Resume", ControlCmd::Resume)));
+    assert_eq!(
+        paused.takeover_handback,
+        Some(("Take over", ControlCmd::TakeOver))
+    );
+
+    let user = control_buttons(Control::User);
+    assert_eq!(user.pause_resume, None);
+    assert_eq!(
+        user.takeover_handback,
+        Some(("Hand back", ControlCmd::HandBack))
+    );
+    assert!(user.stop);
+
+    let stopped = control_buttons(Control::Stopped);
+    assert_eq!(stopped.pause_resume, None);
+    assert_eq!(stopped.takeover_handback, None);
+    assert!(!stopped.stop);
+    assert!(stopped.restart);
+}
+
+#[test]
+fn input_not_forwarded_unless_taken_over() {
+    assert!(!may_forward_input(Control::Agent));
+    assert!(!may_forward_input(Control::Paused));
+    assert!(may_forward_input(Control::User));
+    assert!(!may_forward_input(Control::Stopped));
+}
+
+#[test]
+fn mouse_move_coalesced_to_latest() {
+    let mut coalescer = MoveCoalescer::default();
+    assert_eq!(
+        coalescer.push(1, 1, 1_000),
+        Some(BrowserInput::Move { x: 1, y: 1 })
+    );
+    assert_eq!(coalescer.push(2, 2, 1_005), None);
+    assert_eq!(coalescer.push(9, 8, 1_010), None);
+    assert_eq!(
+        coalescer.push(10, 10, 1_016),
+        Some(BrowserInput::Move { x: 10, y: 10 })
+    );
+    assert_eq!(
+        coalescer.push(10, 10, 1_032),
+        None,
+        "an unchanged hover position is not a new mouse move"
+    );
+}
+
+#[test]
+fn steer_box_states() {
+    assert_eq!(steer_status(None), "not read yet");
+    let at = (17 * 3_600 + 2 * 60 + 3) * 1_000;
+    assert_eq!(steer_status(Some(at)), "read 17:02:03");
+
+    let mut pane = BrowserPane::new();
+    pane.apply_events(vec![
+        BrowserPortEvent::Steer {
+            session: SessionId(1),
+            read_at: Some(at),
+        },
+        BrowserPortEvent::Steer {
+            session: SessionId(2),
+            read_at: Some(at + 1_000),
+        },
+    ]);
+    assert_eq!(pane.steer_reads.get(&SessionId(1)).copied(), Some(at));
+    assert_eq!(
+        pane.steer_reads.get(&SessionId(2)).copied(),
+        Some(at + 1_000)
+    );
+    pane.apply_events(vec![BrowserPortEvent::Steer {
+        session: SessionId(1),
+        read_at: None,
+    }]);
+    assert_eq!(pane.steer_reads.get(&SessionId(1)), None);
+    assert_eq!(
+        pane.steer_reads.get(&SessionId(2)).copied(),
+        Some(at + 1_000)
+    );
+}
+
+#[test]
+fn tab_segment_counts() {
+    let pane = BrowserPane::sample();
+    assert_eq!(count_segments(&pane.view), (2, 1));
+}
+
+#[test]
+fn latest_frame_replaces_older_and_repaints_once() {
+    let tab = TabId(7);
+    let mut pane = BrowserPane::new();
+    let repaint = pane.apply_events(vec![
+        BrowserPortEvent::Frame {
+            tab,
+            seq: 1,
+            image: image(),
+        },
+        BrowserPortEvent::Frame {
+            tab,
+            seq: 2,
+            image: image(),
+        },
+    ]);
+    assert!(repaint, "one dirty bit covers the whole two-frame batch");
+    assert_eq!(pane.frames.get(tab).map(|frame| frame.seq), Some(2));
+
+    let repaint = pane.apply_events(vec![BrowserPortEvent::Frame {
+        tab,
+        seq: 1,
+        image: image(),
+    }]);
+    assert!(!repaint, "a stale frame neither replaces nor repaints");
+    assert_eq!(pane.frames.get(tab).map(|frame| frame.seq), Some(2));
+}
+
+#[test]
+fn phase_to_install_state_table() {
+    use forge_core::browser::BrowserPhase;
+    assert_eq!(
+        phase_to_install_state(&BrowserPhase::NotInstalled),
+        BrowserInstallState::NotInstalled
+    );
+    assert_eq!(
+        phase_to_install_state(&BrowserPhase::Installing { pct: 42 }),
+        BrowserInstallState::Installing { pct: 42 }
+    );
+    for phase in [
+        BrowserPhase::Ready,
+        BrowserPhase::Starting,
+        BrowserPhase::Running { tabs: 2 },
+    ] {
+        assert_eq!(
+            phase_to_install_state(&phase),
+            BrowserInstallState::Installed
+        );
+    }
+    assert_eq!(
+        phase_to_install_state(&BrowserPhase::Crashed {
+            message: "gone".to_owned()
+        }),
+        BrowserInstallState::Crashed {
+            message: "gone".to_owned()
+        }
+    );
+}
+
+#[test]
+fn install_command_outcomes_update_dialog() {
+    use forge_core::ipc_browser::{BrowserAdminReply, BrowserServiceReply};
+    use forge_ui::browser::BrowserCommandId;
+
+    let mut pane = BrowserPane::new();
+    pane.install_open = true;
+    pane.install.installing = true;
+    pane.apply_events(vec![BrowserPortEvent::Command {
+        id: BrowserCommandId(1),
+        operation: BrowserPortOperation::Install,
+        result: Err("hash mismatch".to_owned()),
+    }]);
+    assert!(!pane.install.installing);
+    assert_eq!(pane.install.error.as_deref(), Some("hash mismatch"));
+
+    let dest = std::path::PathBuf::from("G:/Forge/.tools/chrome");
+    pane.apply_events(vec![BrowserPortEvent::Command {
+        id: BrowserCommandId(2),
+        operation: BrowserPortOperation::InstallPlan,
+        result: Ok(BrowserServiceReply::Admin {
+            reply: BrowserAdminReply::Plan {
+                version: "158.0.8127.107".to_owned(),
+                url: "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/win64/chrome-win64.zip".to_owned(),
+                size: 150 * 1024 * 1024,
+                dest: dest.clone(),
+                sha256: Some("abc".to_owned()),
+            },
+        }),
+    }]);
+    assert_eq!(pane.install.error, None);
+    assert_eq!(
+        pane.install.plan.as_ref().map(|plan| plan.version.as_str()),
+        Some("158.0.8127.107")
+    );
+
+    pane.install.installing = true;
+    pane.apply_events(vec![BrowserPortEvent::Command {
+        id: BrowserCommandId(3),
+        operation: BrowserPortOperation::Install,
+        result: Ok(BrowserServiceReply::Admin {
+            reply: BrowserAdminReply::Installed {
+                version: "158.0.8127.107".to_owned(),
+                binary: dest.join("chrome.exe"),
+            },
+        }),
+    }]);
+    assert!(!pane.install.installing);
+    assert!(!pane.install_open);
+}
+
+#[test]
+fn sample_browser_renders_canvas_copy_headlessly() {
+    use egui::{Context, RawInput};
+    use forge_ui::Shell;
+
+    fn collect(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::epaint::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let ctx = Context::default();
+    let mut shell = Shell::new_sample(&ctx);
+    shell.open_sample_browser();
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+        ..Default::default()
+    };
+    let mut full = ctx.run_ui(input, |ui| {
+        shell.show(ui);
+    });
+    full.textures_delta.clear();
+    let mut texts = Vec::new();
+    for clipped in &full.shapes {
+        collect(&clipped.shape, &mut texts);
+    }
+    for expected in [
+        "Agent browser",
+        "Agent tabs · 2",
+        "My tabs · 1",
+        "● LIVE",
+        "Agent is driving",
+        "❚❚ Pause",
+        "Take over",
+        "Stop",
+        "Console",
+        "Network",
+        "Elements",
+        "Recording",
+        "WHAT THE AGENT IS DOING",
+        "Saved sign-ins: none yet",
+    ] {
+        assert!(
+            texts.iter().any(|text| text == expected),
+            "missing {expected}"
+        );
+    }
+}
+
+#[test]
+fn page_input_reaches_the_port_after_takeover() {
+    use egui::{Context, Event, Pos2, RawInput, Rect, vec2};
+    use forge_ui::Shell;
+
+    let ctx = Context::default();
+    let mut shell = Shell::new_sample(&ctx);
+    shell.open_sample_browser();
+    let tab = TabId(1);
+    if let Some(pane) = shell.browser_pane_mut() {
+        pane.view.tabs[0].control = Control::User;
+        pane.selected = Some(tab);
+    }
+    let commands = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    shell.set_browser_port(Box::new(RecordingBrowserPort {
+        commands: commands.clone(),
+        next: 0,
+    }));
+
+    let pos = pos2(500.0, 450.0);
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let key = |pressed| Event::Key {
+        key: egui::Key::A,
+        physical_key: Some(egui::Key::A),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let frames = [
+        vec![Event::PointerMoved(pos)],
+        Vec::new(),
+        vec![button(true)],
+        vec![button(false)],
+        vec![key(true)],
+        vec![key(false)],
+    ];
+    for (index, events) in frames.into_iter().enumerate() {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+            time: Some(0.05 + index as f64 * 0.05),
+            events,
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(input, |ui| {
+            shell.show(ui);
+        });
+        full.textures_delta.clear();
+    }
+
+    let recorded = commands
+        .lock()
+        .unwrap_or_else(|err| panic!("recording lock: {err}"));
+    for expected in ["move", "mouse down", "mouse up", "key down"] {
+        let found = recorded.iter().any(|command| match command {
+            RecordedBrowserCommand::Input {
+                tab: recorded_tab,
+                input,
+            } if *recorded_tab == tab => matches!(
+                (expected, input),
+                ("move", BrowserInput::Move { .. })
+                    | ("mouse down", BrowserInput::Down { .. })
+                    | ("mouse up", BrowserInput::Up { .. })
+                    | ("key down", BrowserInput::Key { down: true, .. })
+            ),
+            _ => false,
+        });
+        assert!(found, "missing {expected}, got {:?}", *recorded);
+    }
+    assert!(
+        recorded.iter().any(|command| matches!(
+            command,
+            RecordedBrowserCommand::Input {
+                tab: recorded_tab,
+                input: BrowserInput::Key {
+                    down: true,
+                    key,
+                    code,
+                    ..
+                },
+            } if *recorded_tab == tab && key == "a" && code == "KeyA"
+        )),
+        "keyboard input uses DOM key and code names, got {:?}",
+        *recorded
+    );
+}

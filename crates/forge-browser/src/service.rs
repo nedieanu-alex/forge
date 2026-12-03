@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use forge_core::browser::{
     Assertion, BrowserAccess, BrowserCall, BrowserError, BrowserInput, BrowserPhase, BrowserPush,
-    BrowserReply, BrowserTabView, BrowserView, Control, ControlCmd, HttpUrl, Ref, StepOutcome,
-    TabId, TabOwner, describe,
+    BrowserReply, BrowserTabView, BrowserView, Control, ControlCmd, DevicePreset, HttpUrl, Ref,
+    StepOutcome, TabId, TabOwner, describe,
 };
 use forge_core::ipc_browser::{BrowserAdmin, BrowserAdminReply, ViewportHint};
 use forge_core::{ProjectId, SessionId, now_ms};
@@ -330,6 +330,52 @@ impl BrowserService {
         }
         let tab = self.inner.create_tab(TabOwner::User, url).await?;
         Ok(tab.id)
+    }
+
+    /// Navigate one user-controlled tab. This is a trusted local user action, not an agent call.
+    pub async fn navigate_user_tab(&self, tab_id: TabId, url: HttpUrl) -> Result<(), BrowserError> {
+        self.inner.check_running()?;
+        if !policy::top_level_url_allowed(&url) {
+            return Err(BrowserError::Refused(
+                "browser URLs must be http or https".into(),
+            ));
+        }
+        let tab = self.inner.tab(tab_id)?;
+        let _action = tab.action_lock.lock().await;
+        if lock(&tab.state).control != Control::User {
+            return Err(BrowserError::Refused(
+                "browser navigation is accepted only while the user controls the tab".into(),
+            ));
+        }
+        self.inner
+            .perform_call(&tab, BrowserCall::Navigate { url: url.clone() })
+            .await?;
+        self.inner.record_user_step(
+            tab_id,
+            "browser_navigate",
+            format!("Navigate to {}", url.as_str()),
+        );
+        Ok(())
+    }
+
+    /// Change one tab's device emulation as a trusted local user action.
+    pub async fn set_device(
+        &self,
+        tab_id: TabId,
+        preset: DevicePreset,
+    ) -> Result<(), BrowserError> {
+        self.inner.check_running()?;
+        let tab = self.inner.tab(tab_id)?;
+        let _action = tab.action_lock.lock().await;
+        self.inner
+            .perform_call(&tab, BrowserCall::SetDevice(preset))
+            .await?;
+        self.inner.record_user_step(
+            tab_id,
+            "browser_set_device",
+            format!("Switch to {preset:?}"),
+        );
+        Ok(())
     }
 
     /// Apply one user control command. The transition table is the pure `Control` domain type.

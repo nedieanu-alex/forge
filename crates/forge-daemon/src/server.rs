@@ -815,6 +815,16 @@ async fn handle_browser_request(
                 .input(tab, input)
                 .await
                 .map(|()| (BrowserServiceReply::Ok, None)),
+            BrowserRequest::Navigate { tab, url } => shared
+                .browser
+                .navigate_user_tab(tab, url)
+                .await
+                .map(|()| (BrowserServiceReply::Ok, None)),
+            BrowserRequest::SetDevice { tab, preset } => shared
+                .browser
+                .set_device(tab, preset)
+                .await
+                .map(|()| (BrowserServiceReply::Ok, None)),
             BrowserRequest::OpenUserTab { project, url } => shared
                 .browser
                 .open_user_tab(project, url)

@@ -9,9 +9,9 @@ use common::{config, data_dir, scratch_base, start};
 use forge_browser::cdp::{CdpEvent, CdpSession};
 use forge_browser::service::{BrowserService, BrowserServiceConfig, Caller};
 use forge_browser::{FakeCdp, NoSignIns};
-use forge_core::browser::{BrowserAccess, BrowserCall, BrowserPush, HttpUrl};
+use forge_core::browser::{BrowserAccess, BrowserCall, BrowserPush, DevicePreset, HttpUrl};
 use forge_core::hydra::McpScope;
-use forge_core::ipc_browser::ViewportHint;
+use forge_core::ipc_browser::{BrowserRequest, BrowserServiceReply, ViewportHint};
 use forge_core::{ProjectId, SessionId, Topic};
 use forge_daemon::browser_wire::{BrowserFactory, BrowserServices};
 use forge_daemon::client::Client;
@@ -55,6 +55,17 @@ fn queue_agent_tab(fake: &FakeCdp) {
     );
     fake.respond_for("Target.createTarget", json!({"targetId":"target-daemon"}));
     fake.respond_for("Target.attachToTarget", json!({"sessionId":"cdp-daemon"}));
+}
+
+fn queue_user_tab(fake: &FakeCdp) {
+    fake.respond_for(
+        "Target.createTarget",
+        json!({"targetId":"user-target-daemon"}),
+    );
+    fake.respond_for(
+        "Target.attachToTarget",
+        json!({"sessionId":"cdp-user-daemon"}),
+    );
 }
 
 fn caller(access: BrowserAccess) -> Caller {
@@ -102,6 +113,80 @@ async fn agent_session_comes_from_cap_not_params() {
             access: BrowserAccess::ReadOnly,
         }
     );
+}
+
+#[tokio::test]
+async fn user_navigate_and_device_requests_cross_ipc() {
+    let data = data_dir("user-navigate-ipc");
+    let store = Arc::new(SqliteStore::open(&data.db_path()).expect("store"));
+    let project_root = root("user-navigate-ipc");
+    let project = store
+        .upsert_project(&project_root, "user-navigate-ipc")
+        .expect("project");
+    let fake = Arc::new(FakeCdp::new());
+    queue_user_tab(&fake);
+    let mut daemon_config = config(&data);
+    daemon_config.browser_factory = Some(Arc::new(Factory { fake: fake.clone() }));
+    let daemon = start(daemon_config, store.clone()).await;
+    let client = Client::connect(&data, "browser-user-actions")
+        .await
+        .expect("client");
+
+    let opened = client
+        .browser(
+            None,
+            BrowserRequest::OpenUserTab {
+                project: project.id,
+                url: None,
+            },
+        )
+        .await
+        .expect("open reply");
+    let tab = match opened.result {
+        Ok(BrowserServiceReply::Tab { tab }) => tab,
+        other => panic!("unexpected open reply: {other:?}"),
+    };
+    let destination = url("https://example.com/user-next");
+    let navigated = client
+        .browser(
+            None,
+            BrowserRequest::Navigate {
+                tab,
+                url: destination.clone(),
+            },
+        )
+        .await
+        .expect("navigate reply");
+    assert!(matches!(navigated.result, Ok(BrowserServiceReply::Ok)));
+    let device = client
+        .browser(
+            None,
+            BrowserRequest::SetDevice {
+                tab,
+                preset: DevicePreset::Tablet,
+            },
+        )
+        .await
+        .expect("device reply");
+    assert!(matches!(device.result, Ok(BrowserServiceReply::Ok)));
+
+    let navigations = fake
+        .calls()
+        .into_iter()
+        .filter(|call| call.method == "Page.navigate")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        navigations.last().expect("navigation").params["url"],
+        destination.as_str()
+    );
+    let metrics = fake
+        .calls()
+        .into_iter()
+        .filter(|call| call.method == "Emulation.setDeviceMetricsOverride")
+        .collect::<Vec<_>>();
+    assert_eq!(metrics.last().expect("metrics").params["width"], 820);
+    drop(client);
+    daemon.stop().await.expect("stop daemon");
 }
 
 #[tokio::test]

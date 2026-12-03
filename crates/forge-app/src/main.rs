@@ -9,6 +9,7 @@
 
 mod agent_link;
 mod browser_cli;
+mod browser_link;
 mod cli;
 mod daemon_link;
 mod data_folder;
@@ -63,6 +64,8 @@ enum PickerResult {
     File(Option<std::path::PathBuf>),
     /// The install dialog's Choose folder… chose a CodeGraph parent folder.
     IndexDest(Option<std::path::PathBuf>),
+    /// The browser install dialog's Choose folder… chose a browser parent folder.
+    BrowserDest(Option<std::path::PathBuf>),
 }
 
 /// Native pickers block; they run on a background thread and report through a channel.
@@ -100,8 +103,9 @@ fn spawn_picker_at(
     rx
 }
 
-fn spawn_index_dest_picker(
+fn spawn_dest_picker(
     start: Option<std::path::PathBuf>,
+    wrap: fn(Option<std::path::PathBuf>) -> PickerResult,
 ) -> std::sync::mpsc::Receiver<PickerResult> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
@@ -113,7 +117,7 @@ fn spawn_index_dest_picker(
             {
                 dialog = dialog.set_directory(start);
             }
-            let _ = tx.send(PickerResult::IndexDest(dialog.pick_folder()));
+            let _ = tx.send(wrap(dialog.pick_folder()));
         })
         .ok();
     rx
@@ -147,7 +151,16 @@ impl eframe::App for ForgeApp {
             self.picker = Some(spawn_picker(false));
         }
         if self.shell.take_index_dest_click() && self.picker.is_none() {
-            self.picker = Some(spawn_index_dest_picker(self.shell.index_picker_start()));
+            self.picker = Some(spawn_dest_picker(
+                self.shell.index_picker_start(),
+                PickerResult::IndexDest,
+            ));
+        }
+        if self.shell.take_browser_dest_click() && self.picker.is_none() {
+            self.picker = Some(spawn_dest_picker(
+                self.shell.browser_picker_start(),
+                PickerResult::BrowserDest,
+            ));
         }
         if let Some(rx) = &self.picker {
             match rx.try_recv() {
@@ -168,9 +181,15 @@ impl eframe::App for ForgeApp {
                     self.picker = None;
                     ui.ctx().request_repaint();
                 }
+                Ok(PickerResult::BrowserDest(Some(dest))) => {
+                    self.shell.set_browser_dest(dest);
+                    self.picker = None;
+                    ui.ctx().request_repaint();
+                }
                 Ok(PickerResult::Folder(None))
                 | Ok(PickerResult::File(None))
-                | Ok(PickerResult::IndexDest(None)) => {
+                | Ok(PickerResult::IndexDest(None))
+                | Ok(PickerResult::BrowserDest(None)) => {
                     self.picker = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -340,6 +359,10 @@ fn run() -> anyhow::Result<ExitCode> {
         (Some(data), false) => Some(agent_link::AgentLink::connect(data)),
         _ => None,
     };
+    let mut browser_link = match (&data, screenshot_run) {
+        (Some(data), false) => Some(browser_link::BrowserLink::connect(data)),
+        _ => None,
+    };
 
     let mut viewport = viewport_builder(screenshot_run);
     match window_icon() {
@@ -394,9 +417,17 @@ fn run() -> anyhow::Result<ExitCode> {
                 shell.set_layout_mode(forge_ui::ide::LayoutMode::Ide);
                 shell.show_source_control();
             }
+            if screenshot_run && std::env::var_os("FORGE_SHOT_BROWSER").is_some() {
+                shell.open_sample_browser();
+                shell.set_browser_port(Box::new(forge_ui::browser::FakeBrowserPort::sample()));
+            }
             if let Some(link) = agent_link.take() {
                 link.set_repaint_context(cc.egui_ctx.clone());
                 shell.set_port(Box::new(link));
+            }
+            if let Some(link) = browser_link.take() {
+                link.set_repaint_context(cc.egui_ctx.clone());
+                shell.set_browser_port(Box::new(link));
             }
             tracing::info!(ms = started.elapsed().as_millis() as u64, "shell created");
             if let Some(driver) = &screenshot {

@@ -12,6 +12,7 @@ use forge_core::{SessionId, now_ms};
 
 use crate::agent::state::AgentState;
 use crate::agent::{AgentPort, PortEvent};
+use crate::browser::{BrowserAction, BrowserOutput, BrowserPane, BrowserPort, show_browser};
 use crate::composer::{ComposerOutput, show_composer};
 use crate::copy;
 use crate::heads::diff_view::show_diff_view;
@@ -99,6 +100,8 @@ pub struct Shell {
     sample_mode: bool,
     state: AgentState,
     port: Option<Box<dyn AgentPort>>,
+    browser_port: Option<Box<dyn BrowserPort>>,
+    browser: Option<BrowserPane>,
     filter: String,
     /// The project menu's "Open folder…" was clicked this frame.
     open_folder_clicked: bool,
@@ -108,6 +111,8 @@ pub struct Shell {
     pending_approve: Option<(SessionId, u32)>,
     /// The install dialog's "Choose folder…" was clicked this frame.
     index_dest_clicked: bool,
+    /// The browser install dialog's "Choose folder…" was clicked this frame.
+    browser_dest_clicked: bool,
     /// Sample-screenshot hook: keep the index chip popup open every frame.
     sample_index_popup: bool,
 }
@@ -155,11 +160,14 @@ impl Shell {
             sample_mode: false,
             state: AgentState::default(),
             port: None,
+            browser_port: None,
+            browser: None,
             filter: String::new(),
             open_folder_clicked: false,
             attach_clicked: false,
             pending_approve: None,
             index_dest_clicked: false,
+            browser_dest_clicked: false,
             sample_index_popup: false,
         }
     }
@@ -168,6 +176,29 @@ impl Shell {
     /// never waits on IPC.
     pub fn set_port(&mut self, port: Box<dyn AgentPort>) {
         self.port = Some(port);
+    }
+
+    /// Attach the browser bridge. Browser frames and control state drain independently of the
+    /// agent bridge so a screencast cannot starve session events.
+    pub fn set_browser_port(&mut self, port: Box<dyn BrowserPort>) {
+        self.browser_port = Some(port);
+    }
+
+    /// Open the sample browser view. Used only by the hidden screenshot path and tests.
+    pub fn open_sample_browser(&mut self) {
+        if self.sample_mode {
+            self.browser = Some(BrowserPane::sample());
+        }
+    }
+
+    /// Browser pane state, for tests.
+    pub fn browser_pane(&self) -> Option<&BrowserPane> {
+        self.browser.as_ref()
+    }
+
+    /// Mutable browser pane state, for tests.
+    pub fn browser_pane_mut(&mut self) -> Option<&mut BrowserPane> {
+        self.browser.as_mut()
     }
 
     /// A shell preloaded with the sample session, used only by headless tests and screenshots.
@@ -339,6 +370,37 @@ impl Shell {
         std::mem::take(&mut self.index_dest_clicked)
     }
 
+    /// Was the browser install dialog's "Choose folder…" clicked since the last `take`?
+    pub fn take_browser_dest_click(&mut self) -> bool {
+        std::mem::take(&mut self.browser_dest_clicked)
+    }
+
+    /// The start folder for the browser install destination picker.
+    pub fn browser_picker_start(&self) -> Option<PathBuf> {
+        self.browser
+            .as_ref()
+            .and_then(|pane| pane.install.dest.clone())
+            .or_else(|| {
+                self.state
+                    .project
+                    .as_ref()
+                    .and_then(|project| project_drive_tools(&project.root))
+            })
+    }
+
+    /// The native browser-install picker resolved: remember the folder and ask for a plan.
+    pub fn set_browser_dest(&mut self, dest: PathBuf) {
+        if let Some(pane) = &mut self.browser {
+            pane.install.dest = Some(dest.clone());
+            pane.install.plan = None;
+            pane.install.error = None;
+            pane.install.c_confirmed = false;
+        }
+        if let Some(port) = &mut self.browser_port {
+            port.install_plan(dest);
+        }
+    }
+
     /// The start folder for the install destination picker.
     pub fn index_picker_start(&self) -> Option<PathBuf> {
         self.state
@@ -416,6 +478,7 @@ impl Shell {
     /// Draw one frame into the root `ui`.
     pub fn show(&mut self, ui: &mut Ui) -> ShellOutput {
         self.drain_port();
+        self.drain_browser_port(ui.ctx());
         self.sync_project_layout();
         self.issue_followups();
 
@@ -428,6 +491,16 @@ impl Shell {
             self.bottom_visible,
             self.right_visible,
         );
+        let browser_counts = self
+            .browser
+            .as_ref()
+            .map(BrowserPane::tab_counts)
+            .unwrap_or((0, 0));
+        let mut browser_segment = self
+            .browser
+            .as_ref()
+            .map(|pane| pane.segment)
+            .unwrap_or_default();
         let mut input = TitleBarInput {
             app: &mut self.app,
             project_name,
@@ -438,8 +511,40 @@ impl Shell {
             right_visible: &mut self.right_visible,
             mode: &mut self.mode,
             dev_state: self.ide.dev_button_state(),
+            browser_open: self.browser.is_some(),
+            browser_counts,
+            browser_segment: &mut browser_segment,
         };
         let title = title_bar(ui, &self.theme, &mut input);
+        if let Some(pane) = &mut self.browser
+            && pane.segment != browser_segment
+        {
+            pane.segment = browser_segment;
+            pane.selected = None;
+        }
+        if title.browser_clicked {
+            if self.browser.is_some() {
+                if let (Some(pane), Some(port)) =
+                    (self.browser.as_ref(), self.browser_port.as_mut())
+                    && let Some(tab) = pane.subscribed_tab
+                {
+                    port.unsubscribe(tab);
+                }
+                self.browser = None;
+            } else if self.sample_mode {
+                self.browser = Some(BrowserPane::sample());
+            } else {
+                self.browser = Some(BrowserPane::new());
+                if let (Some(pane), Some(port), Some(project)) = (
+                    self.browser.as_mut(),
+                    self.browser_port.as_mut(),
+                    self.state.project.as_ref().map(|project| project.id),
+                ) && pane.take_view_needed()
+                {
+                    port.view(project);
+                }
+            }
+        }
         if title.dev_clicked
             && self.mode == LayoutMode::Ide
             && !self.sample_mode
@@ -487,7 +592,8 @@ impl Shell {
 
         let mut sessions_output = SessionsOutput::default();
         let ide_mode = self.app == AppKind::Code && self.mode == LayoutMode::Ide;
-        let left = (!ide_mode && self.left_visible).then(|| {
+        let browser_open = self.browser.is_some();
+        let left = (!ide_mode && !browser_open && self.left_visible).then(|| {
             Panel::left("forge_sessions")
                 .resizable(false)
                 .exact_size(self.theme.sizes.sidebar)
@@ -509,7 +615,7 @@ impl Shell {
                 .rect
         });
         let mut heads_actions = Vec::new();
-        let show_right = !ide_mode && self.right_visible_for_width(ui.ctx());
+        let show_right = !ide_mode && !browser_open && self.right_visible_for_width(ui.ctx());
         // Hidden screenshots run on a scaled, invisible window where egui's right panel can be
         // placed outside the captured surface. Sample mode therefore draws the same panel in a
         // clipped child ui below; the real app keeps the native panel path.
@@ -617,6 +723,95 @@ impl Shell {
         }
     }
 
+    fn drain_browser_port(&mut self, ctx: &egui::Context) {
+        if self.sample_mode {
+            return;
+        }
+        let mut events = Vec::new();
+        if let Some(port) = &mut self.browser_port {
+            events = port.drain_events(Duration::from_millis(2));
+        }
+        if events.is_empty() {
+            return;
+        }
+        if let Some(pane) = &mut self.browser
+            && pane.apply_events(events)
+        {
+            // One repaint for the whole drained batch; no frames means no repaint at all.
+            ctx.request_repaint();
+        }
+    }
+
+    fn apply_browser_output(&mut self, output: BrowserOutput) {
+        for action in output.actions {
+            match action {
+                BrowserAction::Control { tab, cmd } => {
+                    if let Some(port) = &mut self.browser_port {
+                        port.control(tab, cmd);
+                    }
+                }
+                BrowserAction::Input { tab, input } => {
+                    if let Some(port) = &mut self.browser_port {
+                        port.input(tab, input);
+                    }
+                }
+                BrowserAction::Steer { session, text } => {
+                    if let Some(port) = &mut self.browser_port {
+                        port.steer(session, text);
+                    }
+                }
+                BrowserAction::OpenUserTab => {
+                    if let (Some(port), Some(project)) = (
+                        self.browser_port.as_mut(),
+                        self.state.project.as_ref().map(|project| project.id),
+                    ) {
+                        port.open_user_tab(project, None);
+                    }
+                }
+                BrowserAction::CloseTab { tab } => {
+                    if let Some(port) = &mut self.browser_port {
+                        port.close_tab(tab);
+                    }
+                }
+                BrowserAction::Navigate { tab, url } => {
+                    if let Some(port) = &mut self.browser_port {
+                        port.navigate(tab, url);
+                    }
+                }
+                BrowserAction::SetDevice { tab, preset } => {
+                    if let Some(port) = &mut self.browser_port {
+                        port.set_device(tab, preset);
+                    }
+                }
+                BrowserAction::Subscribe { tab, hint } => {
+                    if let Some(port) = &mut self.browser_port {
+                        port.subscribe(tab, hint);
+                    }
+                }
+                BrowserAction::Unsubscribe { tab } => {
+                    if let Some(port) = &mut self.browser_port {
+                        port.unsubscribe(tab);
+                    }
+                }
+                BrowserAction::PickInstallFolder => self.browser_dest_clicked = true,
+                BrowserAction::InstallPlan { dest } => {
+                    if let Some(port) = &mut self.browser_port {
+                        port.install_plan(dest);
+                    }
+                }
+                BrowserAction::Install {
+                    dest,
+                    version,
+                    c_confirmed,
+                } => {
+                    if let Some(port) = &mut self.browser_port {
+                        port.install(dest, version, c_confirmed);
+                    }
+                }
+            }
+        }
+    }
+
     fn drain_port(&mut self) {
         if self.sample_mode {
             return;
@@ -644,6 +839,14 @@ impl Shell {
     fn issue_followups(&mut self) {
         if self.sample_mode {
             return;
+        }
+        if let (Some(pane), Some(port), Some(project)) = (
+            self.browser.as_mut(),
+            self.browser_port.as_mut(),
+            self.state.project.as_ref().map(|project| project.id),
+        ) && pane.take_view_needed()
+        {
+            port.view(project);
         }
         if let Some(port) = &mut self.port {
             // Startup, once: the link thread reads the kv and the outcome opens the project.
@@ -901,6 +1104,16 @@ impl Shell {
             top + 0.5,
             Stroke::new(1.0, c.border),
         );
+
+        if self.browser.is_some() {
+            let theme = self.theme;
+            let output = match self.browser.as_mut() {
+                Some(pane) => show_browser(ui, &theme, pane),
+                None => BrowserOutput::default(),
+            };
+            self.apply_browser_output(output);
+            return;
+        }
 
         if self.mode == LayoutMode::Ide {
             let project = self.state.project.clone();

@@ -54,6 +54,12 @@ pub struct Colors {
     pub line_highlight: Color32,
     /// Editor line-number colour.
     pub line_number: Color32,
+    /// LIVE badge background in the agent browser.
+    pub live_bg: Color32,
+    /// LIVE badge text in the agent browser.
+    pub live_text: Color32,
+    /// Blue-grey informational step dot in the agent browser.
+    pub step_info: Color32,
 }
 
 impl Colors {
@@ -171,6 +177,14 @@ pub struct Sizes {
     pub gutter: f32,
     /// Editor line-number column width.
     pub line_number_col: f32,
+    /// Agent-browser right panel width.
+    pub browser_panel: f32,
+    /// Agent-browser bottom developer panel height.
+    pub browser_devtools: f32,
+    /// Agent-browser steer/sign-in panel height.
+    pub browser_steer: f32,
+    /// Agent-browser address field height.
+    pub browser_address: f32,
 }
 
 /// Type sizes in points.
@@ -339,6 +353,9 @@ impl Theme {
                 thinking: hex(0x8E8E95),
                 line_highlight: Color32::from_white_alpha(13),
                 line_number: hex(0x55555A),
+                live_bg: hex(0x3A1C1C),
+                live_text: hex(0xFFB4AC),
+                step_info: hex(0xA1A1AA),
             },
             ansi: AnsiColors {
                 black: hex(0x0B0B0C),
@@ -414,6 +431,10 @@ impl Theme {
                 bottom_panel: 190.0,
                 gutter: 3.0,
                 line_number_col: 48.0,
+                browser_panel: 330.0,
+                browser_devtools: 120.0,
+                browser_steer: 132.0,
+                browser_address: 32.0,
             },
             text: TextSizes {
                 base: 13.0,

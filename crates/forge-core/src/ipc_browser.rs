@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::browser::{
     BrowserCall, BrowserError, BrowserInput, BrowserReply, BrowserStep, BrowserTabView,
-    BrowserView, Control, ControlCmd, HttpUrl, TabId,
+    BrowserView, Control, ControlCmd, DevicePreset, HttpUrl, TabId,
 };
 use crate::{ProjectId, SessionId};
 
@@ -116,6 +116,20 @@ pub enum BrowserRequest {
         tab: TabId,
         /// Input event.
         input: BrowserInput,
+    },
+    /// Navigate one user-controlled tab.
+    Navigate {
+        /// Tab.
+        tab: TabId,
+        /// Destination.
+        url: HttpUrl,
+    },
+    /// Change device emulation for one tab as a trusted user action.
+    SetDevice {
+        /// Tab.
+        tab: TabId,
+        /// Device preset.
+        preset: DevicePreset,
     },
     /// Open a persistent user tab.
     OpenUserTab {
