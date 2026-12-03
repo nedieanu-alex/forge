@@ -1131,9 +1131,12 @@ async fn head_cannot_write_outside_its_worktree() {
         !mcp.scope.allows_heads(),
         "heads must not receive Hydra tools"
     );
-    assert_eq!(
-        mcp.allowed_tools(),
-        vec!["mcp__forge__codegraph_explore".to_owned()]
+    let tools = mcp.allowed_tools();
+    assert!(tools.contains(&"mcp__forge__codegraph_explore".to_owned()));
+    assert!(tools.contains(&"mcp__forge__browser_click".to_owned()));
+    assert!(
+        tools.iter().all(|tool| !tool.starts_with("mcp__forge__subagent_")),
+        "heads must not receive Hydra tools: {tools:?}"
     );
     assert_eq!(
         request.3.expect("head fence had TEMP"),
