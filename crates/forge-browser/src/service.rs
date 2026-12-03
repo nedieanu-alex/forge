@@ -1153,28 +1153,31 @@ impl ServiceInner {
     }
 
     fn finish_reply(&self, tab: &Arc<TabHandle>, reply: BrowserReply) -> BrowserReply {
-        let steer = lock(&tab.state).steer.pop_front();
-        let restart = lock(&self.state).restart_notice.take();
-        let user_drove = {
-            let mut state = lock(&tab.state);
-            if state.user_drove {
-                state.user_drove = false;
-                Some("User drove the page; element references were invalidated".to_owned())
-            } else {
-                None
-            }
-        };
-        let mut notes = Vec::new();
-        if let Some(note) = restart {
-            notes.push(note);
-        }
-        if let Some(note) = user_drove {
-            notes.push(note);
-        }
         match reply {
             BrowserReply::Text { mut text, note } => {
+                let steer = lock(&tab.state).steer.pop_front();
+                let restart = lock(&self.state).restart_notice.take();
+                let user_drove = {
+                    let mut state = lock(&tab.state);
+                    if state.user_drove {
+                        state.user_drove = false;
+                        Some("User drove the page; element references were invalidated".to_owned())
+                    } else {
+                        None
+                    }
+                };
+                let mut notes = Vec::new();
+                if let Some(note) = restart {
+                    notes.push(note);
+                }
+                if let Some(note) = user_drove {
+                    notes.push(note);
+                }
                 if let Some(steer) = steer {
-                    text = format!("[User steer] {steer}\n{text}");
+                    text = format!(
+                        "[User steer] {steer}
+{text}"
+                    );
                 }
                 if let Some(note) = note {
                     notes.push(note);
