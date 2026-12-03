@@ -1,7 +1,7 @@
 //! UI-side agentic state: the port's events folded into what the panels draw. All logic
 //! here is pure or trivially testable; egui never appears.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use forge_core::agent::{AgentEvent, AgentMode, SessionRow, SessionStatus, StartTurn, TurnId};
@@ -12,12 +12,30 @@ use forge_core::{Event, Project, SessionId, Topic};
 use crate::agent::port::{PortEvent, PortOperation, PortOutcome};
 use crate::transcript::{TranscriptModel, VirtualList};
 
+/// Where one session's stored transcript is in its load lifecycle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TranscriptLoad {
+    /// No load was requested since this UI process started.
+    #[default]
+    Unrequested,
+    /// A load command is in flight; live events wait in order.
+    Loading,
+    /// Stored events and the live backlog have been folded.
+    Loaded,
+}
+
 /// Per-session UI state that survives switching sessions.
 pub struct SessionUi {
     /// Folded transcript blocks.
     pub model: TranscriptModel,
     /// Virtual-layout cache.
     pub list: VirtualList,
+    /// Stored-transcript load lifecycle.
+    pub transcript_load: TranscriptLoad,
+    /// Highest session-topic event seq folded into this UI state.
+    pub transcript_seq: u64,
+    /// Live events waiting for the stored transcript load, keyed by seq.
+    pub transcript_backlog: BTreeMap<u64, Event>,
     /// Composer draft text.
     pub draft: String,
     /// Attached files.
@@ -48,6 +66,9 @@ impl Default for SessionUi {
         Self {
             model: TranscriptModel::default(),
             list: VirtualList::new(30.0),
+            transcript_load: TranscriptLoad::Unrequested,
+            transcript_seq: 0,
+            transcript_backlog: BTreeMap::new(),
             draft: String::new(),
             attachments: Vec::new(),
             running_turn: None,
@@ -93,6 +114,8 @@ pub struct AgentState {
     pub no_checkpoints: bool,
     /// Start-turn command ids awaiting their reply, mapped to the session that sent them.
     pub pending_sends: HashMap<crate::agent::port::PortCommandId, SessionId>,
+    /// Transcript-load command ids awaiting their reply, mapped to their session.
+    pub pending_transcripts: HashMap<crate::agent::port::PortCommandId, SessionId>,
     /// Highest applied event seq. Daemon events at or below it are replays and dropped,
     /// so a resubscribe after a reconnect never folds the same event twice.
     pub last_seq: u64,
@@ -121,6 +144,7 @@ impl Default for AgentState {
             delete_dialog: None,
             no_checkpoints: false,
             pending_sends: HashMap::new(),
+            pending_transcripts: HashMap::new(),
             last_seq: 0,
             deleted_sessions: std::collections::HashSet::new(),
             pending_open_root: None,
@@ -163,6 +187,24 @@ impl AgentState {
         self.ui_for(session).sending = true;
     }
 
+    /// Whether selecting this session must start its stored-transcript load.
+    pub fn transcript_needs_load(&self, session: SessionId) -> bool {
+        self.session_ui
+            .get(&session)
+            .map(|ui| ui.transcript_load == TranscriptLoad::Unrequested)
+            .unwrap_or(true)
+    }
+
+    /// Mark a transcript-load command as in flight for its session.
+    pub fn track_transcript_load(
+        &mut self,
+        command: crate::agent::port::PortCommandId,
+        session: SessionId,
+    ) {
+        self.pending_transcripts.insert(command, session);
+        self.ui_for(session).transcript_load = TranscriptLoad::Loading;
+    }
+
     /// Running turn count across sessions, for the title-bar chip and status bar.
     pub fn running_count(&self) -> usize {
         self.sessions
@@ -200,6 +242,43 @@ impl AgentState {
         operation: PortOperation,
         result: &Result<PortOutcome, String>,
     ) {
+        // Transcript loads are session-scoped wherever the user has since navigated. Stored
+        // events and the live backlog merge by seq so events cannot fold out of order.
+        if operation == PortOperation::LoadTranscript
+            && let Some(session) = self.pending_transcripts.remove(&command)
+        {
+            match result {
+                Ok(PortOutcome::TranscriptLoaded {
+                    session: loaded,
+                    events,
+                }) if *loaded == session => {
+                    let mut ordered = BTreeMap::new();
+                    for event in events {
+                        ordered.insert(event.seq.0, event.clone());
+                    }
+                    let backlog = std::mem::take(&mut self.ui_for(session).transcript_backlog);
+                    for (seq, event) in backlog {
+                        ordered.insert(seq, event);
+                    }
+                    self.ui_for(session).transcript_load = TranscriptLoad::Loaded;
+                    for event in ordered.values() {
+                        self.fold_session_event(session, event);
+                    }
+                }
+                Err(message) => {
+                    // Do not retry forever when the store cannot be read: keep the live
+                    // events and surface the failure instead.
+                    let backlog = std::mem::take(&mut self.ui_for(session).transcript_backlog);
+                    self.ui_for(session).transcript_load = TranscriptLoad::Loaded;
+                    for event in backlog.values() {
+                        self.fold_session_event(session, event);
+                    }
+                    self.ui_for(session).last_error = Some(message.clone());
+                }
+                _ => {}
+            }
+            return;
+        }
         // Start-turn outcomes belong to the session that sent them, wherever the user
         // has since navigated. The draft stays until TurnStarted; an error re-enables Send.
         if operation == PortOperation::StartTurn
@@ -248,6 +327,9 @@ impl AgentState {
                     }
                 }
             }
+            (PortOperation::Engines, Ok(PortOutcome::Engines { engines })) => {
+                self.engines = engines.clone();
+            }
             (PortOperation::LoadLastProject, Ok(PortOutcome::LastProjectLoaded { root })) => {
                 // A project the user opened while the kv read was in flight wins.
                 if self.project.is_none() {
@@ -257,6 +339,9 @@ impl AgentState {
             (PortOperation::CreateSession, Ok(PortOutcome::SessionCreated { session })) => {
                 self.sessions.push(session.clone());
                 self.selected = Some(session.session.id);
+                // A session created in this UI process has no hidden earlier history: live
+                // events are already the whole transcript and need no baseline load.
+                self.ui_for(session.session.id).transcript_load = TranscriptLoad::Loaded;
                 self.focus_composer = true;
             }
             (PortOperation::UpdateSession, Ok(PortOutcome::SessionUpdated { session })) => {
@@ -296,35 +381,11 @@ impl AgentState {
         }
     }
 
-    fn apply_daemon(&mut self, event: &Event) {
-        // Replay dedup: the resubscribe-after-reconnect overlap and any repeated replay
-        // fold every event exactly once.
-        if event.seq.0 <= self.last_seq {
+    fn fold_session_event(&mut self, session: SessionId, event: &Event) {
+        if event.seq.0 <= self.ui_for(session).transcript_seq {
             return;
         }
-        self.last_seq = event.seq.0;
-        // Sidebar rows: session.updated arrives on the project topic with the full row.
-        if event.kind == "session.updated"
-            && let Ok(AgentEvent::SessionUpdated(row)) =
-                serde_json::from_value::<AgentEvent>(event.payload.clone())
-        {
-            self.replace_row(row);
-            return;
-        }
-        if event.kind == "checkpoint.created"
-            && let Some(tracked) = event.payload.get("tracked").and_then(|v| v.as_bool())
-            && !tracked
-        {
-            self.no_checkpoints = true;
-        }
-        let Some(session) = topic_session(&event.topic) else {
-            return;
-        };
-        // Once a project is open, events of sessions it does not contain are foreign or
-        // long-deleted: folding them would build transcript state for every session ever.
-        if self.project.is_some() && !self.sessions.iter().any(|row| row.session.id == session) {
-            return;
-        }
+        self.ui_for(session).transcript_seq = event.seq.0;
         // Track turn lifecycle for the Stop button before the transcript folds the event.
         if event.kind == "turn.started"
             && let Ok(AgentEvent::TurnStarted {
@@ -373,6 +434,46 @@ impl AgentState {
         }
         let ui = self.ui_for(session);
         let _ = ui.model.apply(event);
+    }
+
+    fn apply_daemon(&mut self, event: &Event) {
+        // Replay dedup: the resubscribe-after-reconnect overlap and any repeated replay
+        // fold every event exactly once.
+        if event.seq.0 <= self.last_seq {
+            return;
+        }
+        self.last_seq = event.seq.0;
+        // Sidebar rows: session.updated arrives on the project topic with the full row.
+        if event.kind == "session.updated"
+            && let Ok(AgentEvent::SessionUpdated(row)) =
+                serde_json::from_value::<AgentEvent>(event.payload.clone())
+        {
+            self.replace_row(row);
+            return;
+        }
+        if event.kind == "checkpoint.created"
+            && let Some(tracked) = event.payload.get("tracked").and_then(|v| v.as_bool())
+            && !tracked
+        {
+            self.no_checkpoints = true;
+        }
+        let Some(session) = topic_session(&event.topic) else {
+            return;
+        };
+        // Once a project is open, events of sessions it does not contain are foreign or
+        // long-deleted: folding them would build transcript state for every session ever.
+        if self.project.is_some() && !self.sessions.iter().any(|row| row.session.id == session) {
+            return;
+        }
+        // Session events stay in seq order. Until the stored transcript baseline has loaded,
+        // buffer live events; otherwise an event after restart could fold before older history.
+        if self.ui_for(session).transcript_load == TranscriptLoad::Loaded {
+            self.fold_session_event(session, event);
+        } else {
+            self.ui_for(session)
+                .transcript_backlog
+                .insert(event.seq.0, event.clone());
+        }
     }
 }
 

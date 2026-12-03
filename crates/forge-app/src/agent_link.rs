@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use forge_core::agent::{SessionPatch, StartTurn, TurnId};
-use forge_core::{ProjectId, SessionId};
+use forge_core::{Event, ProjectId, SessionId, Topic};
 use forge_daemon::client::Client;
 use forge_paths::DataDir;
 use forge_ui::agent::{
@@ -59,6 +59,10 @@ enum LinkCommand {
         id: PortCommandId,
         session: SessionId,
     },
+    LoadTranscript {
+        id: PortCommandId,
+        session: SessionId,
+    },
     LoadLastProject {
         id: PortCommandId,
     },
@@ -88,6 +92,7 @@ impl LinkCommand {
             LinkCommand::Engines { .. } => PortOperation::Engines,
             LinkCommand::UpdateSession { .. } => PortOperation::UpdateSession,
             LinkCommand::DeleteSession { .. } => PortOperation::DeleteSession,
+            LinkCommand::LoadTranscript { .. } => PortOperation::LoadTranscript,
             LinkCommand::LoadLastProject { .. } => PortOperation::LoadLastProject,
             LinkCommand::SaveLastProject { .. } => PortOperation::LoadLastProject,
             LinkCommand::LoadProjectLayout { .. } => PortOperation::LoadProjectLayout,
@@ -106,6 +111,7 @@ impl LinkCommand {
             | LinkCommand::Rewind { id, .. }
             | LinkCommand::UpdateSession { id, .. }
             | LinkCommand::DeleteSession { id, .. }
+            | LinkCommand::LoadTranscript { id, .. }
             | LinkCommand::LoadLastProject { id }
             | LinkCommand::LoadProjectLayout { id, .. }
             | LinkCommand::Engines { id } => id,
@@ -175,6 +181,31 @@ fn write_last_project(data: &DataDir, root: &std::path::Path) {
     {
         tracing::warn!("cannot save the last project root: {err}");
     }
+}
+
+const TRANSCRIPT_PAGE: usize = 1000;
+
+/// Read one session's stored events on the link thread. The daemon publishes only after
+/// appending, so this snapshot plus the live stream has no hole.
+fn read_transcript(data: &DataDir, session: SessionId) -> Result<Vec<Event>, String> {
+    use forge_store::Store as _;
+    let store = forge_store::SqliteStore::open(&data.db_path())
+        .map_err(|err| format!("cannot open the store for the transcript: {err}"))?;
+    let topic = Topic::session(session);
+    let mut after = None;
+    let mut events = Vec::new();
+    loop {
+        let batch = store
+            .events_after(after, Some(&topic), TRANSCRIPT_PAGE)
+            .map_err(|err| format!("cannot read the transcript: {err}"))?;
+        let len = batch.len();
+        after = batch.last().map(|event| event.seq);
+        events.extend(batch);
+        if len < TRANSCRIPT_PAGE {
+            break;
+        }
+    }
+    Ok(events)
 }
 
 fn layout_key(root: &std::path::Path) -> String {
@@ -361,6 +392,10 @@ impl AgentPort for AgentLink {
         self.issue(|id| LinkCommand::DeleteSession { id, session })
     }
 
+    fn load_transcript(&mut self, session: SessionId) -> PortCommandId {
+        self.issue(|id| LinkCommand::LoadTranscript { id, session })
+    }
+
     fn load_last_project(&mut self) -> PortCommandId {
         self.issue(|id| LinkCommand::LoadLastProject { id })
     }
@@ -407,8 +442,9 @@ async fn connect_pair(data: &DataDir) -> Result<(Client, Client), String> {
 
 async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, queue: EventQueue) {
     push(&queue, PortEvent::Connection(PortConnection::Connecting));
-    // The store keeps seqs monotonic across daemon restarts, so a reconnect continues the
-    // subscription where it ended instead of replaying the whole log into the UI again.
+    // The store keeps seqs monotonic across daemon restarts. The first subscription starts
+    // at the daemon's present tail: old history loads explicitly per selected session, while
+    // the stream carries only new events. A reconnect continues where this link's stream ended.
     let mut last_seq = None;
     loop {
         let pair = connect_pair(&data).await;
@@ -428,6 +464,20 @@ async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, que
             &queue,
             PortEvent::Connection(PortConnection::Connected { pid }),
         );
+        if last_seq.is_none() {
+            match commands.status().await {
+                Ok(status) => last_seq = status.last_seq,
+                Err(err) => {
+                    push(
+                        &queue,
+                        PortEvent::Connection(PortConnection::Failed {
+                            message: format!("daemon status failed: {err}"),
+                        }),
+                    );
+                    continue;
+                }
+            }
+        }
         if let Err(err) = events.subscribe(last_seq, None).await {
             push(
                 &queue,
@@ -443,6 +493,12 @@ async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, que
                 command = rx.recv() => {
                     let Some(command) = command else { return };
                     if matches!(command, LinkCommand::Stop) { return; }
+                    if let LinkCommand::LoadTranscript { id, session } = &command {
+                        let result = read_transcript(&data, *session)
+                            .map(|events| PortOutcome::TranscriptLoaded { session: *session, events });
+                        outcome(&queue, *id, PortOperation::LoadTranscript, result);
+                        continue;
+                    }
                     if let Some((id, port_outcome)) = kv_command(&data, &command) {
                         let operation = command.operation();
                         outcome(&queue, id, operation, Ok(port_outcome));
@@ -527,11 +583,12 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
                 .await
                 .map(|()| PortOutcome::SessionDeleted { session })
                 .map_err(|e| e.to_string()),
-            LinkCommand::LoadLastProject { .. }
+            LinkCommand::LoadTranscript { .. }
+            | LinkCommand::LoadLastProject { .. }
             | LinkCommand::SaveLastProject { .. }
             | LinkCommand::LoadProjectLayout { .. }
             | LinkCommand::SaveProjectLayout { .. } => {
-                unreachable!("store-kv commands are answered by the worker")
+                unreachable!("store-backed commands are answered by the worker")
             }
         };
         outcome(&queue, id, operation, result);
@@ -617,7 +674,7 @@ mod tests {
                         exact_cost: false,
                         resume: true,
                         plan_usage: false,
-                        effort: false,
+                        effort: true,
                     },
                     model_choices: Vec::new(),
                 }]
@@ -802,6 +859,99 @@ mod tests {
         done(state)
     }
 
+    fn pump_shell(
+        ctx: &egui::Context,
+        shell: &mut forge_ui::Shell,
+        seconds: u64,
+        done: impl Fn(&forge_ui::agent::state::AgentState) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        let mut time = 0.0;
+        while Instant::now() < deadline {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 900.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut full = ctx.run_ui(input, |ui| {
+                shell.show(ui);
+            });
+            full.textures_delta.clear();
+            if done(shell.agent_state()) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        done(shell.agent_state())
+    }
+
+    #[test]
+    fn transcript_survives_restart() {
+        let data = scratch("transcript_restart");
+        let _daemon = InProcessDaemon::start(&data);
+        let project_root = data.root().join("restart-project");
+        std::fs::create_dir_all(&project_root).expect("project dir");
+
+        let session = {
+            let mut port = AgentLink::connect(&data);
+            let mut state = forge_ui::agent::state::AgentState::default();
+            port.open_project(project_root.clone());
+            assert!(
+                pump(&mut port, &mut state, 15, |s| s.project.is_some()),
+                "project never opened"
+            );
+            let project = state.project.as_ref().expect("project").id;
+            port.create_session(project);
+            assert!(
+                pump(&mut port, &mut state, 10, |s| s.selected.is_some()),
+                "session never created"
+            );
+            let session = state.selected.expect("selected");
+            let settings = state
+                .sessions
+                .iter()
+                .find(|row| row.session.id == session)
+                .map(|row| row.settings.clone())
+                .unwrap_or_default();
+            port.start_turn(forge_ui::agent::state::build_start_turn(
+                session,
+                "say hello".to_owned(),
+                &settings,
+                Vec::new(),
+                None,
+            ));
+            assert!(
+                pump(&mut port, &mut state, 20, |s| {
+                    s.session_ui
+                        .get(&session)
+                        .map(|ui| ui.model.blocks().len() >= 2)
+                        .unwrap_or(false)
+                }),
+                "the first run never folded a transcript"
+            );
+            session
+        };
+
+        let ctx = egui::Context::default();
+        let mut shell = forge_ui::Shell::new(&ctx);
+        shell.set_port(Box::new(AgentLink::connect(&data)));
+        shell.open_project(project_root);
+        assert!(
+            pump_shell(&ctx, &mut shell, 20, |state| {
+                state
+                    .session_ui
+                    .get(&session)
+                    .map(|ui| !ui.model.blocks().is_empty())
+                    .unwrap_or(false)
+            }),
+            "selecting the persisted session after restart must reload its transcript"
+        );
+    }
+
     #[test]
     fn agentic_flow_with_fake_engine() {
         use forge_core::agent::SessionPatch;
@@ -829,7 +979,15 @@ mod tests {
         );
         port.list_sessions(state.project.as_ref().expect("project").id);
         port.engines();
-        pump(&mut port, &mut state, 10, |s| !s.engines.is_empty());
+        assert!(
+            pump(&mut port, &mut state, 10, |s| !s.engines.is_empty()),
+            "the daemon engines reply never populated the composer state"
+        );
+        let claude = state
+            .engine(EngineKind::Claude)
+            .expect("the fake Claude engine is in composer state");
+        assert!(forge_ui::agent::state::effort_visible(Some(claude)));
+        assert!(!forge_ui::agent::state::effort_levels(Some(claude)).is_empty());
 
         // New session → selected.
         let project = state.project.as_ref().expect("project").id;

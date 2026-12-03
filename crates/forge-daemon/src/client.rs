@@ -8,10 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use forge_core::agent::{SessionPatch, SessionRow, StartTurn, TurnId};
+use forge_core::hydra::{HeadCall, HeadCap, HeadReply};
 use forge_core::ipc::{
     ClientMsg, DaemonStatus, IpcError, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request,
     RequestId, ServerMsg, SubId,
 };
+use forge_core::ipc_term::{TermId, TermInfo, TermReply, TermRequest, TermSize, TermSpec};
 use forge_core::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic};
 use forge_paths::{DataDir, PathsError};
 use tokio::io::{BufReader, ReadHalf, WriteHalf, split};
@@ -25,6 +27,8 @@ use crate::transport::{BoxIo, connect as connect_io};
 
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Daemon-side default when a head wait carries no explicit budget.
+const HEADS_DEFAULT_WAIT_S: u32 = 45;
 const SPAWN_POLL: Duration = Duration::from_millis(50);
 /// Least time between two daemon starts by one `connect_or_spawn`.
 const RESPAWN_GAP: Duration = Duration::from_millis(300);
@@ -60,11 +64,31 @@ impl From<PathsError> for ClientError {
 
 type Pending = Arc<Mutex<HashMap<RequestId, oneshot::Sender<Result<Reply, IpcError>>>>>;
 
+/// One streamed terminal message on a subscription.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TermStream {
+    /// Output bytes; `seq` is the absolute sequence of the first byte.
+    Data {
+        /// Terminal id.
+        terminal: TermId,
+        /// First absolute byte sequence.
+        seq: u64,
+        /// Raw output bytes.
+        data: Vec<u8>,
+    },
+    /// This attachment lagged or the stream ended; subscribe again from the ring.
+    Dropped {
+        /// Terminal id.
+        terminal: TermId,
+    },
+}
+
 /// One authenticated connection to the daemon.
 pub struct Client {
     writer: Mutex<WriteHalf<BoxIo>>,
     pending: Pending,
     events: mpsc::UnboundedReceiver<(SubId, Event)>,
+    term_events: mpsc::UnboundedReceiver<(SubId, TermStream)>,
     next_id: AtomicU64,
     pid: u32,
     reader: JoinHandle<()>,
@@ -139,16 +163,18 @@ impl Client {
 
         let pending: Pending = Arc::default();
         let (events_tx, events) = mpsc::unbounded_channel();
+        let (term_events_tx, term_events) = mpsc::unbounded_channel();
         let (closed_tx, closed) = watch::channel(false);
         let loop_pending = Arc::clone(&pending);
         let reader_task = tokio::spawn(async move {
-            read_loop(reader, loop_pending, events_tx).await;
+            read_loop(reader, loop_pending, events_tx, term_events_tx).await;
             closed_tx.send_replace(true);
         });
         Ok(Client {
             writer: Mutex::new(writer),
             pending,
             events,
+            term_events,
             next_id: AtomicU64::new(1),
             pid,
             reader: reader_task,
@@ -338,6 +364,131 @@ impl Client {
         }
     }
 
+    /// Forward one Hydra head-service call. A lead turn passes its capability; the
+    /// authenticated UI passes a lead session instead.
+    pub async fn heads(
+        &self,
+        cap: Option<HeadCap>,
+        lead: Option<SessionId>,
+        call: HeadCall,
+    ) -> Result<HeadReply, ClientError> {
+        let timeout = match &call {
+            HeadCall::Wait(wait) => {
+                let budget = u64::from(wait.budget_s.unwrap_or(HEADS_DEFAULT_WAIT_S));
+                REQUEST_TIMEOUT.max(Duration::from_secs(budget.saturating_add(10)))
+            }
+            _ => REQUEST_TIMEOUT,
+        };
+        match self
+            .request_with_timeout(Request::Heads { cap, lead, call }, timeout)
+            .await?
+        {
+            Reply::Heads(reply) => Ok(reply),
+            other => unexpected(other),
+        }
+    }
+
+    async fn term_request(&self, request: TermRequest) -> Result<TermReply, ClientError> {
+        match self.request(Request::Term { request }).await? {
+            Reply::Term { reply } => Ok(reply),
+            other => unexpected(other),
+        }
+    }
+
+    /// Open a terminal.
+    pub async fn term_open(&self, spec: TermSpec) -> Result<TermInfo, ClientError> {
+        match self.term_request(TermRequest::Open { spec }).await? {
+            TermReply::Opened { terminal } => Ok(terminal),
+            other => unexpected(other),
+        }
+    }
+
+    /// Close a terminal and kill its process tree.
+    pub async fn term_close(&self, terminal: TermId) -> Result<(), ClientError> {
+        match self.term_request(TermRequest::Close { terminal }).await? {
+            TermReply::Closed => Ok(()),
+            other => unexpected(other),
+        }
+    }
+
+    /// List terminals of one project.
+    pub async fn term_list(&self, project: ProjectId) -> Result<Vec<TermInfo>, ClientError> {
+        match self.term_request(TermRequest::List { project }).await? {
+            TermReply::Listed { terminals } => Ok(terminals),
+            other => unexpected(other),
+        }
+    }
+
+    /// Write terminal input bytes.
+    pub async fn term_input(&self, terminal: TermId, data: Vec<u8>) -> Result<(), ClientError> {
+        let data = forge_core::ipc_term::TermBytes::new(data);
+        match self
+            .term_request(TermRequest::Input { terminal, data })
+            .await?
+        {
+            TermReply::Written => Ok(()),
+            other => unexpected(other),
+        }
+    }
+
+    /// Resize a terminal.
+    pub async fn term_resize(&self, terminal: TermId, size: TermSize) -> Result<(), ClientError> {
+        match self
+            .term_request(TermRequest::Resize { terminal, size })
+            .await?
+        {
+            TermReply::Resized => Ok(()),
+            other => unexpected(other),
+        }
+    }
+
+    /// Read an atomic terminal replay snapshot.
+    pub async fn term_snapshot(&self, terminal: TermId) -> Result<(u64, Vec<u8>), ClientError> {
+        match self
+            .term_request(TermRequest::Snapshot { terminal })
+            .await?
+        {
+            TermReply::Snapshot { next_seq, data, .. } => Ok((next_seq, data.into_vec())),
+            other => unexpected(other),
+        }
+    }
+
+    /// Subscribe to terminal output. The reply snapshot is atomic; live messages arrive through
+    /// [`Client::next_term_event`].
+    pub async fn term_subscribe(
+        &self,
+        terminal: TermId,
+    ) -> Result<(SubId, u64, Vec<u8>), ClientError> {
+        match self
+            .term_request(TermRequest::Subscribe { terminal })
+            .await?
+        {
+            TermReply::Subscribed {
+                sub,
+                next_seq,
+                data,
+                ..
+            } => Ok((sub, next_seq, data.into_vec())),
+            other => unexpected(other),
+        }
+    }
+
+    /// Terminal running-command state.
+    pub async fn term_state(&self, terminal: TermId) -> Result<TermInfo, ClientError> {
+        match self.term_request(TermRequest::State { terminal }).await? {
+            TermReply::State { terminal } => Ok(terminal),
+            other => unexpected(other),
+        }
+    }
+
+    /// The next streamed terminal message of any terminal subscription.
+    pub async fn next_term_event(&mut self) -> Result<(SubId, TermStream), ClientError> {
+        self.term_events
+            .recv()
+            .await
+            .ok_or_else(|| ClientError::Protocol("connection closed".into()))
+    }
+
     /// The next streamed event of any subscription.
     pub async fn next_event(&mut self) -> Result<(SubId, Event), ClientError> {
         self.events
@@ -355,6 +506,14 @@ impl Client {
     }
 
     async fn request(&self, req: Request) -> Result<Reply, ClientError> {
+        self.request_with_timeout(req, REQUEST_TIMEOUT).await
+    }
+
+    async fn request_with_timeout(
+        &self,
+        req: Request,
+        timeout: Duration,
+    ) -> Result<Reply, ClientError> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
@@ -366,7 +525,7 @@ impl Client {
             self.pending.lock().await.remove(&id);
             return Err(ClientError::Io(err));
         }
-        match tokio::time::timeout(REQUEST_TIMEOUT, rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(Ok(reply))) => Ok(reply),
             Ok(Ok(Err(err))) => Err(ClientError::Rejected(err)),
             Ok(Err(_)) => Err(ClientError::Protocol("connection closed".into())),
@@ -378,7 +537,7 @@ impl Client {
     }
 }
 
-fn unexpected<T>(reply: Reply) -> Result<T, ClientError> {
+fn unexpected<T, R: std::fmt::Debug>(reply: R) -> Result<T, ClientError> {
     Err(ClientError::Protocol(format!("unexpected reply {reply:?}")))
 }
 
@@ -386,6 +545,7 @@ async fn read_loop(
     mut reader: BufReader<ReadHalf<BoxIo>>,
     pending: Pending,
     events: mpsc::UnboundedSender<(SubId, Event)>,
+    term_events: mpsc::UnboundedSender<(SubId, TermStream)>,
 ) {
     let mut buf = Vec::new();
     loop {
@@ -405,6 +565,34 @@ async fn read_loop(
                 }
             }
             Ok(ServerMsg::Bye { .. }) | Err(_) => break,
+            Ok(ServerMsg::TermData {
+                sub,
+                terminal,
+                seq,
+                data,
+            }) => {
+                if term_events
+                    .send((
+                        sub,
+                        TermStream::Data {
+                            terminal,
+                            seq,
+                            data: data.into_vec(),
+                        },
+                    ))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Ok(ServerMsg::TermDropped { sub, terminal }) => {
+                if term_events
+                    .send((sub, TermStream::Dropped { terminal }))
+                    .is_err()
+                {
+                    break;
+                }
+            }
             Ok(ServerMsg::Welcome { .. }) => {}
         }
     }

@@ -9,6 +9,7 @@ pub mod agent;
 pub mod engine;
 pub mod hydra;
 pub mod ipc;
+pub mod ipc_term;
 
 /// Milliseconds since the Unix epoch.
 pub type UnixMs = i64;

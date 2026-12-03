@@ -17,6 +17,7 @@ pub mod hub;
 pub mod hydra_wire;
 mod lock;
 mod server;
+pub mod terminals;
 mod token;
 mod transport;
 pub mod turns;

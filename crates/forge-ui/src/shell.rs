@@ -26,6 +26,9 @@ use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 use crate::title_bar::{TitleBarInput, TitleBarOutput, title_bar};
 use crate::transcript::{TranscriptAction, show_transcript};
 
+/// Below this width the Heads pane collapses so the transcript keeps a usable minimum.
+const RIGHT_PANEL_BREAKPOINT: f32 = 1180.0;
+
 /// The three apps in the title bar's switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AppKind {
@@ -257,6 +260,11 @@ impl Shell {
         std::mem::take(&mut self.attach_clicked)
     }
 
+    fn right_visible_for_width(&self, ctx: &egui::Context) -> bool {
+        self.right_visible
+            && ctx.input(|input| input.viewport_rect().width()) >= RIGHT_PANEL_BREAKPOINT
+    }
+
     /// Draw one frame into the root `ui`.
     pub fn show(&mut self, ui: &mut Ui) -> ShellOutput {
         self.drain_port();
@@ -341,7 +349,7 @@ impl Shell {
                 .response
                 .rect
         });
-        let right = (!ide_mode && self.right_visible).then(|| {
+        let right = (!ide_mode && self.right_visible_for_width(ui.ctx())).then(|| {
             Panel::right("forge_heads")
                 .resizable(false)
                 .exact_size(self.theme.sizes.right_panel)
@@ -442,6 +450,12 @@ impl Shell {
             if !self.state.engines_requested && self.state.project.is_some() {
                 port.engines();
                 self.state.engines_requested = true;
+            }
+            if let Some(session) = self.state.selected
+                && self.state.transcript_needs_load(session)
+            {
+                let command = port.load_transcript(session);
+                self.state.track_transcript_load(command, session);
             }
             if let Some((session, plan_turn)) = self.pending_approve.take() {
                 let settings = self
@@ -624,6 +638,7 @@ impl Shell {
             let project = self.state.project.clone();
             let project_root = project.as_ref().map(|project| project.root.clone());
             let project_name = project.as_ref().map(|project| project.name.as_str());
+            let right_visible = self.right_visible_for_width(ui.ctx());
             let output = self.ide.show(
                 ui,
                 &self.theme,
@@ -636,7 +651,7 @@ impl Shell {
                 PanelVisibility {
                     left: self.left_visible,
                     bottom: self.bottom_visible,
-                    right: self.right_visible,
+                    right: right_visible,
                 },
             );
             self.apply_ide_output(output);
