@@ -147,6 +147,12 @@ fn tokens_css_matches_theme() {
         theme.sizes.composer_max_width,
         "px"
     );
+    number!(
+        "size-transcript-max-width",
+        theme.sizes.transcript_max_width,
+        "px"
+    );
+    number!("size-bubble-max-width", theme.sizes.bubble_max_width, "px");
     number!("size-title-button-width", theme.sizes.title_btn_w, "px");
     number!("size-context-ring", theme.sizes.ring, "px");
     number!("size-send-button", theme.sizes.send_btn, "px");
@@ -170,7 +176,7 @@ fn tokens_css_matches_theme() {
     let css = css_tokens();
     assert_eq!(
         css.len(),
-        77,
+        79,
         "token count changed; update the Rust comparison"
     );
     assert_eq!(css, expected);

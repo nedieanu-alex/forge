@@ -43,7 +43,7 @@ pub fn show_transcript(
     let viewport_height = ui.available_height();
     let width = (ui.available_width() - 2.0 * padding.x)
         .max(1.0)
-        .min(transcript_column_width());
+        .min(transcript_column_width(theme));
     let gap = block_gap(theme);
     let sticky = list.stick_to_bottom();
     let previous_scroll = if sticky {

@@ -258,7 +258,7 @@ fn muted(text: &str, theme: &Theme, size: f32) -> RichText {
 
 fn user_block(ui: &mut Ui, text: &str, rewound: bool, theme: &Theme) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-        let width = ui.available_width().min(user_bubble_max_width());
+        let width = ui.available_width().min(user_bubble_max_width(theme));
         Frame::new()
             .fill(theme.colors.hover_strong)
             .corner_radius(CornerRadius::same(theme.radii.r10))
@@ -545,13 +545,13 @@ pub fn estimate_block_height(block: &Block, width: f32, theme: &Theme) -> f32 {
 }
 
 /// Width of the canvas's centre column.
-pub fn transcript_column_width() -> f32 {
-    700.0
+pub fn transcript_column_width(theme: &Theme) -> f32 {
+    theme.sizes.transcript_max_width
 }
 
 /// Maximum width of a user bubble from the approved canvas.
-fn user_bubble_max_width() -> f32 {
-    470.0
+fn user_bubble_max_width(theme: &Theme) -> f32 {
+    theme.sizes.bubble_max_width
 }
 
 /// The canvas's vertical gap between blocks.

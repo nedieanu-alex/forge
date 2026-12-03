@@ -112,6 +112,10 @@ pub struct Sizes {
     pub sidebar: f32,
     pub right_panel: f32,
     pub composer_max_width: f32,
+    /// Transcript centre column.
+    pub transcript_max_width: f32,
+    /// User-message bubble maximum width.
+    pub bubble_max_width: f32,
     pub title_btn_w: f32,
     pub ring: f32,
     pub send_btn: f32,
@@ -247,6 +251,8 @@ impl Theme {
                 sidebar: 250.0,
                 right_panel: 430.0,
                 composer_max_width: 700.0,
+                transcript_max_width: 700.0,
+                bubble_max_width: 470.0,
                 title_btn_w: 46.0,
                 ring: 20.0,
                 send_btn: 28.0,

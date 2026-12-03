@@ -73,6 +73,8 @@
   --size-sidebar: 250px;            /* NEW Sizes.sidebar: sessions panel */
   --size-right-panel: 430px;        /* NEW Sizes.right_panel: Heads panel */
   --size-composer-max-width: 700px; /* NEW Sizes.composer_max_width */
+  --size-transcript-max-width: 700px; /* NEW Sizes.transcript_max_width: transcript column */
+  --size-bubble-max-width: 470px;  /* NEW Sizes.bubble_max_width: user message bubble */
   --size-title-button-width: 46px;  /* NEW Sizes.title_btn_w: min/max/close hit box */
   --size-context-ring: 20px;        /* NEW Sizes.ring */
   --size-send-button: 28px;         /* NEW Sizes.send_btn */

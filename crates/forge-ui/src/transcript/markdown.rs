@@ -397,14 +397,14 @@ pub fn is_clickable_link(url: &str) -> bool {
 }
 
 fn syntax_colour(token: SyntaxToken, theme: &Theme) -> egui::Color32 {
-    let c = theme.colors;
+    let s = theme.syntax;
     match token {
-        SyntaxToken::Keyword => c.review,
-        SyntaxToken::String => c.ok,
-        SyntaxToken::Function => c.ember_light,
-        SyntaxToken::Comment => c.text_muted,
-        SyntaxToken::Number => c.warn,
-        SyntaxToken::Text => c.text,
+        SyntaxToken::Keyword => s.keyword,
+        SyntaxToken::String => s.string,
+        SyntaxToken::Function => s.function,
+        SyntaxToken::Comment => s.comment,
+        SyntaxToken::Number => s.number,
+        SyntaxToken::Text => s.text,
     }
 }
 
