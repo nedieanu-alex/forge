@@ -8,7 +8,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{EngineKind, ResumeToken, TokenUsage, TurnEnd};
-use crate::hydra::RecipeId;
+use crate::hydra::{EngineSpec, RecipeId, builtin_recipe};
 use crate::{NewEvent, Session, SessionId, Topic, UnixMs};
 
 /// The composer mode chosen by the user.
@@ -230,6 +230,22 @@ impl Default for SessionSettings {
             ask_model: None,
             idle_timeout_s: None,
             pair: None,
+        }
+    }
+}
+
+impl SessionSettings {
+    /// The engine configuration a turn in this session uses before mode-specific policy.
+    /// A valid pair binding replaces the session's own engine, model and effort with the
+    /// recipe lead's binding; without a pair the session's own choices apply.
+    pub fn effective_engine_spec(&self) -> EngineSpec {
+        if let Some(pair) = self.pair.as_ref().and_then(builtin_recipe) {
+            return pair.lead.clone();
+        }
+        EngineSpec {
+            engine: self.engine,
+            model: self.model.clone(),
+            effort: self.effort.clone(),
         }
     }
 }

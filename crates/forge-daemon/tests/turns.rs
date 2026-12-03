@@ -10,12 +10,13 @@ use std::time::Duration;
 
 use common::{config, data_dir, scratch_base, start};
 use forge_core::agent::{
-    AgentMode, SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow,
+    AgentMode, SessionPatch, SessionRow, SessionSettings, StartTurn, TurnCompletion, TurnId,
+    TurnRow,
 };
 use forge_core::engine::{
     Capabilities, EngineEvent, EngineKind, EngineSessionId, ResumeToken, TokenUsage, TurnEnd,
 };
-use forge_core::hydra::McpScope;
+use forge_core::hydra::{McpScope, RecipeId};
 use forge_core::ipc::{EngineInfo, IpcErrorCode};
 use forge_core::ipc_repo::{RepoError, RepoRequest, StageOp};
 use forge_core::{
@@ -24,7 +25,7 @@ use forge_core::{
 use forge_daemon::BusyCounter;
 use forge_daemon::client::{Client, ClientError};
 use forge_daemon::turns::{DrivenTurn, TurnDriver, TurnDriverError, TurnInterrupt};
-use forge_engines::backend::{BoxFuture, TurnMode, TurnRequest};
+use forge_engines::backend::{BoxFuture, Effort, TurnMode, TurnRequest};
 use forge_store::{SqliteStore, Store};
 use tokio::sync::mpsc;
 
@@ -590,6 +591,110 @@ async fn plan_turn_gets_read_only_index_tool() {
             .iter()
             .all(|tool| !tool.starts_with("mcp__forge__subagent_")),
         "read-only turn must not receive head tools"
+    );
+    h.daemon.stop().await.unwrap();
+}
+
+fn select_opus_codex(settings: &mut SessionSettings) {
+    settings.engine = EngineKind::Codex;
+    settings.pair = Some(RecipeId::try_from("opus-codex").unwrap());
+}
+
+#[tokio::test]
+async fn pair_session_lead_turn_uses_recipe_lead_engine() {
+    let driver = Arc::new(FakeDriver::with_kinds(
+        Behavior::Complete,
+        vec![EngineKind::Claude, EngineKind::Codex],
+    ));
+    let mut h = harness("pair-lead-engine", driver).await;
+    let mut settings = h.session.settings.clone();
+    select_opus_codex(&mut settings);
+    h.client
+        .update_session(
+            h.session.session.id,
+            SessionPatch {
+                title: None,
+                settings: Some(settings),
+            },
+        )
+        .await
+        .unwrap();
+    h.client
+        .subscribe(None, Some(Topic::session(h.session.session.id)))
+        .await
+        .unwrap();
+    let mut start = start_turn(h.session.session.id, AgentMode::Build, EngineKind::Codex);
+    start.model = forge_core::agent::ModelId::try_from("codex-default").ok();
+    start.effort = forge_core::agent::EffortLevel::try_from("low").ok();
+    h.client.start_turn(start).await.unwrap();
+    wait_turn_end(&mut h.client).await;
+
+    let requests = h.driver.requests();
+    let (engine, request) = requests.first().expect("turn request");
+    assert_eq!(*engine, EngineKind::Claude);
+    assert_eq!(request.model.as_deref(), Some("opus"));
+    assert_eq!(request.effort, Some(Effort::High));
+    let rows = h.store.turns(h.session.session.id).unwrap();
+    assert_eq!(rows[0].engine, EngineKind::Claude);
+    assert_eq!(
+        rows[0]
+            .model
+            .as_ref()
+            .map(forge_core::agent::ModelId::as_str),
+        Some("opus")
+    );
+    assert_eq!(
+        rows[0]
+            .effort
+            .as_ref()
+            .map(forge_core::agent::EffortLevel::as_str),
+        Some("high")
+    );
+    h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn pair_lead_engine_missing_is_refused() {
+    let driver = Arc::new(FakeDriver::with_kinds(
+        Behavior::Complete,
+        vec![EngineKind::Codex],
+    ));
+    let h = harness("pair-lead-missing", driver.clone()).await;
+    let mut settings = h.session.settings.clone();
+    select_opus_codex(&mut settings);
+    h.client
+        .update_session(
+            h.session.session.id,
+            SessionPatch {
+                title: None,
+                settings: Some(settings),
+            },
+        )
+        .await
+        .unwrap();
+
+    let result = h
+        .client
+        .start_turn(start_turn(
+            h.session.session.id,
+            AgentMode::Build,
+            EngineKind::Codex,
+        ))
+        .await;
+    let err = match result {
+        Err(ClientError::Rejected(err)) => err,
+        other => panic!("unexpected start result: {other:?}"),
+    };
+    assert_eq!(err.code, IpcErrorCode::NoEngine);
+    assert!(
+        err.message.contains("pair lead engine")
+            && err.message.to_ascii_lowercase().contains("claude"),
+        "clear pair-lead error: {}",
+        err.message
+    );
+    assert!(
+        driver.requests().is_empty(),
+        "missing pair lead must not fall back to the session engine"
     );
     h.daemon.stop().await.unwrap();
 }

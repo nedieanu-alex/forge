@@ -88,16 +88,10 @@ pub fn pair_picker(
         .width(270.0)
         .show(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 2.0);
-            let lead_supported = pair_lead_supported(settings.engine);
-            if !lead_supported {
-                ui.label(
-                    RichText::new("Cursor can't lead yet")
-                        .font(font_regular(theme.text.meta))
-                        .color(c.text_disabled),
-                );
-                ui.add_space(theme.space.s4);
-            }
             for pair in builtin_recipes() {
+                // The recipe's own lead engine leads the pair, not the session engine,
+                // so support is decided per recipe.
+                let lead_supported = pair_lead_supported(pair.lead.engine);
                 let active = settings.pair.as_ref() == Some(&pair.id);
                 let label = if active {
                     RichText::new(&pair.label)

@@ -153,3 +153,23 @@ fn agent_event_maps_to_session_store_event() {
     assert_eq!(updated.topic, Topic::project(ProjectId(1)));
     assert_eq!(updated.kind, "session.updated");
 }
+
+#[test]
+fn effective_engine_spec_follows_pair_lead_or_session() {
+    let mut settings = session_row().settings;
+    let own = settings.effective_engine_spec();
+    assert_eq!(own.engine, EngineKind::Claude);
+    assert_eq!(own.model.as_ref().map(ModelId::as_str), Some("sonnet"));
+    assert_eq!(own.effort.as_ref().map(EffortLevel::as_str), Some("high"));
+
+    settings.engine = EngineKind::Codex;
+    settings.pair = Some(forge_core::hydra::RecipeId::try_from("opus-codex").unwrap());
+    let lead = settings.effective_engine_spec();
+    let recipe = forge_core::hydra::builtin_recipe(settings.pair.as_ref().unwrap()).unwrap();
+    assert_eq!(lead, recipe.lead);
+    assert_eq!(lead.engine, EngineKind::Claude);
+
+    settings.pair = Some(forge_core::hydra::RecipeId::try_from("not-a-recipe").unwrap());
+    let fallback = settings.effective_engine_spec();
+    assert_eq!(fallback.engine, EngineKind::Codex);
+}

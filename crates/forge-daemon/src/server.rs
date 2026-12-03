@@ -284,7 +284,9 @@ fn turn_error(err: &TurnError) -> IpcError {
     match err {
         TurnError::SessionBusy(_) => ipc_error(IpcErrorCode::SessionBusy, err.to_string()),
         TurnError::NoSuchSession => ipc_error(IpcErrorCode::NoSuchSession, err.to_string()),
-        TurnError::NoEngine | TurnError::Driver(TurnDriverError::NoEngine) => {
+        TurnError::NoEngine
+        | TurnError::PairLeadNoEngine(_)
+        | TurnError::Driver(TurnDriverError::NoEngine) => {
             ipc_error(IpcErrorCode::NoEngine, err.to_string())
         }
         TurnError::BadInput(_) => ipc_error(IpcErrorCode::BadInput, err.to_string()),

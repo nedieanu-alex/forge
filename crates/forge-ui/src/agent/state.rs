@@ -884,13 +884,14 @@ pub fn build_start_turn(
     attachments: Vec<PathBuf>,
     approves_plan: Option<u32>,
 ) -> StartTurn {
+    let spec = settings.effective_engine_spec();
     StartTurn {
         session,
         prompt,
         mode: settings.mode,
-        engine: settings.engine,
-        model: settings.model.clone(),
-        effort: settings.effort.clone(),
+        engine: spec.engine,
+        model: spec.model,
+        effort: spec.effort,
         attachments,
         approves_plan,
     }

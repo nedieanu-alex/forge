@@ -50,6 +50,9 @@ pub enum TurnError {
     /// The requested engine is not installed or configured.
     #[error("engine is not installed or configured")]
     NoEngine,
+    /// The pair recipe's lead engine is not installed or configured.
+    #[error("pair lead engine {0:?} is not installed or configured")]
+    PairLeadNoEngine(EngineKind),
     /// Input failed validation at the daemon boundary.
     #[error("bad input: {0}")]
     BadInput(String),
@@ -565,6 +568,14 @@ impl TurnService {
     ) -> Result<TurnId, TurnError> {
         let row = self.session_row(start.session).await?;
         validate_attachments(&project_root, &start.attachments)?;
+        let pair = row.settings.pair.as_ref().and_then(|id| builtin_recipe(id));
+        let mut start = start;
+        if pair.is_some() {
+            let spec = row.settings.effective_engine_spec();
+            start.engine = spec.engine;
+            start.model = spec.model;
+            start.effort = spec.effort;
+        }
         if !self
             .inner
             .driver
@@ -573,7 +584,11 @@ impl TurnService {
             .iter()
             .any(|engine| engine.kind == start.engine && engine.installed)
         {
-            return Err(TurnError::NoEngine);
+            return Err(if pair.is_some() {
+                TurnError::PairLeadNoEngine(start.engine)
+            } else {
+                TurnError::NoEngine
+            });
         }
 
         let turns = blocking(&self.inner.store, move |s| s.turns(start.session)).await?;
@@ -594,7 +609,6 @@ impl TurnService {
             prompt =
                 format!("forge note: files were rewound to checkpoint {checkpoint}.\n\n{prompt}");
         }
-        let pair = row.settings.pair.as_ref().and_then(|id| builtin_recipe(id));
         if let Some(pair) = pair {
             let notices = blocking(&self.inner.store, move |s| {
                 s.undelivered_notices(start.session)

@@ -281,8 +281,8 @@ fn context_ring(ui: &mut Ui, theme: &Theme, session_ui: &SessionUi, settings: &S
     let size = theme.sizes.ring;
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     let centre = rect.center();
-    let window =
-        context_window_tokens(settings.engine, settings.model.as_ref().map(|m| m.as_str()));
+    let spec = settings.effective_engine_spec();
+    let window = context_window_tokens(spec.engine, spec.model.as_ref().map(|m| m.as_str()));
     let used = session_ui.input_tokens + session_ui.output_tokens;
     ui.painter()
         .circle_stroke(centre, size / 2.0 - 1.5, Stroke::new(2.0, c.border));
@@ -595,10 +595,8 @@ pub fn show_composer(
                         response.request_focus();
                     }
 
-                    let installed = engines
-                        .iter()
-                        .any(|info| info.kind == settings.engine && info.installed);
-                    let dot = match settings.engine {
+                    let spec = settings.effective_engine_spec();
+                    let dot = match spec.engine {
                         EngineKind::Claude => Some(c.engine_claude),
                         _ => Some(c.dot_idle),
                     };
@@ -628,18 +626,24 @@ pub fn show_composer(
                         let pair_button = chip(ui, theme, "Pair ⌄", any_installed, None);
                         pair::pair_picker(&pair_button, theme, &mut settings, &mut output);
                     }
-                    let _ = installed;
-
-                    let info = engines.iter().find(|info| info.kind == settings.engine);
+                    // Recompute after the picker: the user may have picked or cleared a pair
+                    // this frame, which swaps the effective engine, model and effort.
+                    let spec = settings.effective_engine_spec();
+                    let info = engines.iter().find(|info| info.kind == spec.engine);
                     let levels = effort_levels(info);
                     if !levels.is_empty() {
-                        let effort_label = settings
-                            .effort
-                            .as_ref()
-                            .map(|e| e.as_str())
-                            .unwrap_or("effort");
+                        let effort_label =
+                            spec.effort.as_ref().map(|e| e.as_str()).unwrap_or("effort");
                         let effort_button = chip(ui, theme, effort_label, any_installed, None);
-                        effort_picker(&effort_button, theme, levels, &mut settings, &mut output);
+                        if settings.pair.is_none() {
+                            effort_picker(
+                                &effort_button,
+                                theme,
+                                levels,
+                                &mut settings,
+                                &mut output,
+                            );
+                        }
                     }
 
                     if footer.show_agent {
