@@ -588,6 +588,72 @@ fn ui_copy_has_no_glyphs_missing_from_inter() {
 }
 
 #[test]
+fn agent_count_label_uses_singular_for_one() {
+    use forge_ui::title_bar::agent_count_label;
+    assert_eq!(agent_count_label(1), "1 agent running");
+    assert_eq!(agent_count_label(2), "2 agents running");
+}
+
+#[test]
+fn effort_levels_match_the_selected_engine() {
+    use forge_core::engine::EngineKind;
+    use forge_core::ipc::EngineInfo;
+    use forge_ui::agent::state::effort_levels;
+
+    let mut info = EngineInfo {
+        kind: EngineKind::Claude,
+        command: "claude".to_owned(),
+        installed: true,
+        version: None,
+        capabilities: forge_core::engine::Capabilities {
+            streaming_text: true,
+            thinking: true,
+            tool_calls: true,
+            usage: true,
+            exact_cost: true,
+            resume: true,
+            plan_usage: false,
+            effort: true,
+        },
+        model_choices: vec![],
+    };
+    assert_eq!(
+        effort_levels(Some(&info)),
+        ["low", "medium", "high", "xhigh", "max"]
+    );
+    info.kind = EngineKind::Codex;
+    assert_eq!(
+        effort_levels(Some(&info)),
+        ["low", "medium", "high", "xhigh"]
+    );
+    info.capabilities.effort = false;
+    assert!(effort_levels(Some(&info)).is_empty());
+    assert!(effort_levels(None).is_empty());
+}
+
+#[test]
+fn rename_enter_commits_trimmed_title_and_escape_cancels() {
+    use forge_ui::sessions::{RenameResolution, resolve_rename};
+    assert_eq!(
+        resolve_rename("  New name  ", true, false),
+        RenameResolution::Commit("New name".to_owned())
+    );
+    assert_eq!(
+        resolve_rename("New name", false, true),
+        RenameResolution::Cancel
+    );
+    assert_eq!(
+        resolve_rename("   ", true, false),
+        RenameResolution::Cancel,
+        "an empty rename does not erase the title"
+    );
+    assert_eq!(
+        resolve_rename("New name", false, false),
+        RenameResolution::Editing
+    );
+}
+
+#[test]
 fn send_becomes_stop_while_running() {
     use forge_core::agent::TurnId;
     use forge_ui::agent::state::SessionUi;

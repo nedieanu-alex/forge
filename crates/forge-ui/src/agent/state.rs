@@ -36,6 +36,8 @@ pub struct SessionUi {
     pub last_error: Option<String>,
     /// A plan turn number waiting for approval.
     pub plan_waiting: Option<u32>,
+    /// Inline session rename draft while that edit is open.
+    pub rename: Option<String>,
 }
 
 impl Default for SessionUi {
@@ -52,6 +54,7 @@ impl Default for SessionUi {
             output_tokens: 0,
             last_error: None,
             plan_waiting: None,
+            rename: None,
         }
     }
 }
@@ -379,6 +382,20 @@ pub fn status_slot(ui: &SessionUi, now_ms_value: u64) -> Option<StatusSlot> {
 /// Does the effort chip show for this engine? Hidden when the engine cannot take effort.
 pub fn effort_visible(info: Option<&EngineInfo>) -> bool {
     info.map(|info| info.capabilities.effort).unwrap_or(false)
+}
+
+/// Effort levels the selected engine is known to accept. Empty means no effort picker.
+pub fn effort_levels(info: Option<&EngineInfo>) -> &'static [&'static str] {
+    const CLAUDE: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+    const CODEX: &[&str] = &["low", "medium", "high", "xhigh"];
+    let Some(info) = info.filter(|info| info.capabilities.effort) else {
+        return &[];
+    };
+    match info.kind {
+        forge_core::engine::EngineKind::Claude => CLAUDE,
+        forge_core::engine::EngineKind::Codex => CODEX,
+        _ => &[],
+    }
 }
 
 /// Build the `StartTurn` a Send click issues from composer state.

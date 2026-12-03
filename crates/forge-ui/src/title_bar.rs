@@ -21,6 +21,15 @@ const CHIP_HEIGHT: f32 = 24.0;
 const AGENTIC_MODE_WIDTH: f32 = 61.0;
 const IDE_MODE_WIDTH: f32 = 39.0;
 
+/// The running-agents chip copy, with correct English number agreement.
+pub fn agent_count_label(count: usize) -> String {
+    if count == 1 {
+        "1 agent running".to_owned()
+    } else {
+        format!("{count} agents running")
+    }
+}
+
 /// Inputs the title bar reads or changes.
 pub struct TitleBarInput<'a> {
     pub app: &'a mut AppKind,
@@ -567,7 +576,7 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
             right -= theme.space.s8;
 
             if input.agents_running > 0 {
-                let label = format!("{} agents running", input.agents_running);
+                let label = agent_count_label(input.agents_running);
                 let g = text(ui, &label, font_medium(theme.text.chip), c.text_muted);
                 let width = 16.0 + theme.sizes.chip_dot_small + 5.0 + g.size().x;
                 right -= width;

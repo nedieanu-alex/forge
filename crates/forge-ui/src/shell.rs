@@ -214,6 +214,8 @@ impl Shell {
                         self.state.selected,
                         &mut self.filter,
                         self.state.project.is_some(),
+                        &mut self.state.session_ui,
+                        &self.state.engines,
                     );
                 })
                 .response
@@ -333,32 +335,60 @@ impl Shell {
         if let Some(id) = output.select {
             self.state.selected = Some(id);
         }
-        if let Some(id) = output.delete {
+        let menu = output.menu;
+        if let Some(id) = menu.delete {
             self.state.delete_dialog = Some(id);
         }
-        if let Some(id) = output.rename {
-            // Renaming is a settings patch with a new title; M3 keeps it minimal:
-            // the title is edited in place nowhere yet, so the menu item is a no-op marker.
-            let _ = id;
+        if let Some(id) = menu.rename {
+            let title = self
+                .state
+                .sessions
+                .iter()
+                .find(|row| row.session.id == id)
+                .map(|row| row.session.title.clone())
+                .unwrap_or_default();
+            self.state.ui_for(id).rename = Some(title);
         }
-        if let Some((id, seconds)) = output.idle_timeout
-            && let Some(port) = &mut self.port
-            && let Some(row) = self
+        if let Some(id) = output.rename_cancel {
+            self.state.ui_for(id).rename = None;
+        }
+        if let Some((id, title)) = output.rename_commit {
+            self.state.ui_for(id).rename = None;
+            if let Some(port) = &mut self.port {
+                port.update_session(
+                    id,
+                    SessionPatch {
+                        title: Some(title),
+                        settings: None,
+                    },
+                );
+            }
+        }
+        let patch_settings = |shell: &mut Self, id, change: &dyn Fn(&mut forge_core::agent::SessionSettings)| {
+            if let Some(row) = shell
                 .state
                 .sessions
                 .iter()
                 .find(|row| row.session.id == id)
                 .cloned()
-        {
-            let mut settings = row.settings.clone();
-            settings.idle_timeout_s = Some(seconds);
-            port.update_session(
-                id,
-                SessionPatch {
-                    title: None,
-                    settings: Some(settings),
-                },
-            );
+                && let Some(port) = &mut shell.port
+            {
+                let mut settings = row.settings.clone();
+                change(&mut settings);
+                port.update_session(
+                    id,
+                    SessionPatch {
+                        title: None,
+                        settings: Some(settings),
+                    },
+                );
+            }
+        };
+        if let Some((id, seconds)) = menu.idle_timeout {
+            patch_settings(self, id, &move |settings| settings.idle_timeout_s = Some(seconds));
+        }
+        if let Some((id, model)) = menu.ask_model {
+            patch_settings(self, id, &move |settings| settings.ask_model = model.clone());
         }
         if output.new_session
             && let Some(port) = &mut self.port

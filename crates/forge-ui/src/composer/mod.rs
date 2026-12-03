@@ -12,7 +12,7 @@ use forge_core::engine::EngineKind;
 use forge_core::ipc::EngineInfo;
 
 use crate::agent::state::{
-    SessionUi, StatusSlot, context_window_tokens, effort_visible, status_slot,
+    SessionUi, StatusSlot, context_window_tokens, effort_levels, status_slot,
 };
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
@@ -340,6 +340,7 @@ fn engine_picker(
 fn effort_picker(
     button: &egui::Response,
     theme: &Theme,
+    levels: &[&str],
     settings: &mut SessionSettings,
     output: &mut ComposerOutput,
 ) {
@@ -355,7 +356,7 @@ fn effort_picker(
         .frame(frame)
         .width(140.0)
         .show(|ui| {
-            for level in ["low", "medium", "high"] {
+            for &level in levels {
                 let picked = settings.effort.as_ref().map(|e| e.as_str()) == Some(level);
                 let response = ui.add(
                     egui::Button::new(
@@ -538,14 +539,15 @@ pub fn show_composer(
                     let _ = installed;
 
                     let info = engines.iter().find(|info| info.kind == settings.engine);
-                    if effort_visible(info) {
+                    let levels = effort_levels(info);
+                    if !levels.is_empty() {
                         let effort_label = settings
                             .effort
                             .as_ref()
                             .map(|e| e.as_str())
                             .unwrap_or("effort");
                         let effort_button = chip(ui, theme, effort_label, any_installed, None);
-                        effort_picker(&effort_button, theme, &mut settings, &mut output);
+                        effort_picker(&effort_button, theme, levels, &mut settings, &mut output);
                     }
 
                     let _agent = chip(ui, theme, "Agent: default", false, None);

@@ -1,11 +1,56 @@
 //! The sessions sidebar: filter box, New session, Active/Earlier groups and the ⋯ menu.
 
+use std::collections::HashMap;
+
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
-use forge_core::agent::{SessionRow, SessionStatus};
+use forge_core::agent::{ModelChoice, ModelId, SessionRow, SessionStatus};
+use forge_core::ipc::EngineInfo;
 use forge_core::{SessionId, now_ms};
 
-use crate::agent::state::{filter_sessions, relative_time, split_active_earlier, status_label};
+use crate::agent::state::{
+    SessionUi, filter_sessions, relative_time, split_active_earlier, status_label,
+};
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
+
+/// What happens to an inline rename after this frame's keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenameResolution {
+    /// Keep editing.
+    Editing,
+    /// Commit this trimmed title.
+    Commit(String),
+    /// Abandon the edit.
+    Cancel,
+}
+
+/// Enter commits a non-empty trimmed title; Escape or an empty commit cancels.
+pub fn resolve_rename(draft: &str, enter: bool, escape: bool) -> RenameResolution {
+    if escape {
+        return RenameResolution::Cancel;
+    }
+    if !enter {
+        return RenameResolution::Editing;
+    }
+    let title = draft.trim();
+    if title.is_empty() {
+        RenameResolution::Cancel
+    } else {
+        RenameResolution::Commit(title.to_owned())
+    }
+}
+
+/// Actions inside the session ⋯ menu.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionMenuOutput {
+    /// Begin an inline rename of this session.
+    pub rename: Option<SessionId>,
+    /// Delete (after confirm) this session.
+    pub delete: Option<SessionId>,
+    /// Set the idle-timeout setting of this session.
+    pub idle_timeout: Option<(SessionId, u32)>,
+    /// Set or clear the Ask-model override. The inner `None` means the engine default.
+    pub ask_model: Option<(SessionId, Option<ModelId>)>,
+}
 
 /// What the sidebar asks the shell to do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -14,15 +59,16 @@ pub struct SessionsOutput {
     pub new_session: bool,
     /// Select this session.
     pub select: Option<SessionId>,
-    /// Open the ⋯ menu actions for this session.
-    pub rename: Option<SessionId>,
-    /// Delete (after confirm) this session.
-    pub delete: Option<SessionId>,
-    /// Cycle the idle-timeout setting of this session.
-    pub idle_timeout: Option<(SessionId, u32)>,
+    /// Session-menu actions.
+    pub menu: SessionMenuOutput,
+    /// Commit an inline rename.
+    pub rename_commit: Option<(SessionId, String)>,
+    /// Cancel an inline rename.
+    pub rename_cancel: Option<SessionId>,
 }
 
 /// Draw the sessions panel. Returns actions for the shell to apply.
+#[allow(clippy::too_many_arguments)]
 pub fn show_sessions(
     ui: &mut Ui,
     theme: &Theme,
@@ -30,49 +76,57 @@ pub fn show_sessions(
     selected: Option<SessionId>,
     filter: &mut String,
     has_project: bool,
+    session_ui: &mut HashMap<SessionId, SessionUi>,
+    engines: &[EngineInfo],
 ) -> SessionsOutput {
     let c = theme.colors;
     let mut output = SessionsOutput::default();
 
-    ui.add_space(6.0);
+    ui.add_space(theme.space.s10);
     ui.horizontal(|ui| {
-        ui.add_space(10.0);
+        ui.add_space(theme.space.s12);
         ui.label(
-            RichText::new("Sessions")
-                .font(font_semibold(theme.text.dense))
-                .color(c.text),
+            RichText::new("SESSIONS")
+                .font(font_semibold(theme.text.micro))
+                .color(c.text_muted),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(10.0);
+            ui.add_space(theme.space.s12);
             let plus = ui.add_enabled(
                 has_project,
                 egui::Button::new(RichText::new("+").size(theme.text.base).color(c.text_2))
                     .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE),
+                    .stroke(Stroke::NONE)
+                    .min_size(vec2(theme.sizes.small_btn, theme.sizes.small_btn)),
             );
             if plus.clicked() {
                 output.new_session = true;
             }
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(theme.space.s6);
 
-    Frame::new()
-        .fill(c.surface)
-        .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(CornerRadius::same(theme.radii.r8))
-        .inner_margin(Margin::symmetric(8, 0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width() - 20.0);
-            let edit = egui::TextEdit::singleline(filter)
-                .hint_text(RichText::new("Filter sessions").color(c.text_disabled))
-                .frame(egui::Frame::NONE)
-                .font(font_regular(theme.text.small))
-                .desired_width(f32::INFINITY);
-            ui.add(edit);
-        });
-
-    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(theme.space.s10);
+        let width = (ui.available_width() - theme.space.s10).max(80.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, theme.sizes.button), Sense::hover());
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(theme.radii.r7),
+            c.surface,
+            Stroke::new(1.0, c.border_strong),
+            StrokeKind::Inside,
+        );
+        let edit_rect = rect.shrink2(vec2(theme.space.s8, theme.space.s4));
+        let mut edit_ui = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
+        let edit = egui::TextEdit::singleline(filter)
+            .hint_text(RichText::new("Filter sessions").color(c.text_disabled))
+            .frame(egui::Frame::NONE)
+            .font(font_regular(theme.text.small))
+            .desired_width(f32::INFINITY);
+        edit_ui.add(edit);
+    });
+    ui.add_space(theme.space.s8);
 
     if !has_project {
         ui.add_space(30.0);
@@ -92,64 +146,110 @@ pub fn show_sessions(
     }
 
     let filtered = filter_sessions(rows, filter);
-    if filtered.is_empty() {
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new(if rows.is_empty() {
-                    "No sessions yet"
-                } else {
-                    "No matches"
-                })
-                .size(theme.text.dense)
-                .color(c.text_muted),
-            );
-            if rows.is_empty() {
-                let button = ui.add(
-                    egui::Button::new(
-                        RichText::new("New session")
-                            .font(font_medium(theme.text.dense))
-                            .color(c.primary_text),
-                    )
-                    .fill(c.primary_bg)
-                    .corner_radius(CornerRadius::same(theme.radii.r8)),
-                );
-                if button.clicked() {
-                    output.new_session = true;
-                }
-            }
-        });
-        return output;
-    }
-
-    let (active, earlier) = split_active_earlier(&filtered);
+    let bottom_height = 50.0;
+    let list_height = (ui.available_height() - bottom_height).max(40.0);
     egui::ScrollArea::vertical()
+        .max_height(list_height)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if filtered.is_empty() {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new(if rows.is_empty() {
+                            "No sessions yet"
+                        } else {
+                            "No matches"
+                        })
+                        .size(theme.text.dense)
+                        .color(c.text_muted),
+                    );
+                });
+                return;
+            }
+            let (active, earlier) = split_active_earlier(&filtered);
             if !active.is_empty() {
-                group_header(ui, theme, "Active");
+                group_header(ui, theme, "Active", true);
                 for row in &active {
-                    session_row(ui, theme, row, selected, &mut output);
+                    session_row_wrapped(ui, theme, row, selected, session_ui, engines, &mut output);
                 }
             }
             if !earlier.is_empty() {
-                group_header(ui, theme, "Earlier");
+                group_header(ui, theme, "Earlier", false);
                 for row in &earlier {
-                    session_row(ui, theme, row, selected, &mut output);
+                    session_row_wrapped(ui, theme, row, selected, session_ui, engines, &mut output);
                 }
             }
         });
+
+    let line_y = ui.cursor().top() + 0.5;
+    ui.painter()
+        .hline(ui.max_rect().x_range(), line_y, Stroke::new(1.0, c.border));
+    ui.add_space(theme.space.s10);
+    ui.horizontal(|ui| {
+        ui.add_space(theme.space.s10);
+        let width = (ui.available_width() - theme.space.s10).max(80.0);
+        let button = ui.add_enabled(
+            has_project,
+            egui::Button::new(
+                RichText::new("New session")
+                    .font(font_medium(theme.text.dense))
+                    .color(c.primary_text),
+            )
+            .fill(c.primary_bg)
+            .stroke(Stroke::new(1.0, c.primary_bg))
+            .corner_radius(CornerRadius::same(theme.radii.r8))
+            .min_size(vec2(width, 30.0)),
+        );
+        if button.clicked() {
+            output.new_session = true;
+        }
+    });
+
     output
 }
 
-fn group_header(ui: &mut Ui, theme: &Theme, label: &str) {
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(label)
-            .size(theme.text.meta)
-            .color(theme.colors.text_muted),
-    );
-    ui.add_space(2.0);
+fn group_header(ui: &mut Ui, theme: &Theme, label: &str, first: bool) {
+    ui.add_space(if first {
+        theme.space.s6
+    } else {
+        theme.space.s12
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(theme.space.s14);
+        ui.label(
+            RichText::new(label)
+                .font(font_regular(theme.text.micro))
+                .color(theme.colors.text_muted),
+        );
+    });
+    ui.add_space(theme.space.s4);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn session_row_wrapped(
+    ui: &mut Ui,
+    theme: &Theme,
+    row: &SessionRow,
+    selected: Option<SessionId>,
+    session_ui: &mut HashMap<SessionId, SessionUi>,
+    engines: &[EngineInfo],
+    output: &mut SessionsOutput,
+) {
+    ui.horizontal(|ui| {
+        ui.add_space(theme.space.s6);
+        let width = (ui.available_width() - theme.space.s6).max(80.0);
+        session_row(
+            ui,
+            theme,
+            row,
+            selected,
+            width,
+            session_ui.get_mut(&row.session.id),
+            engines,
+            output,
+        );
+    });
 }
 
 fn status_color(theme: &Theme, status: SessionStatus) -> Color32 {
@@ -161,16 +261,19 @@ fn status_color(theme: &Theme, status: SessionStatus) -> Color32 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn session_row(
     ui: &mut Ui,
     theme: &Theme,
     row: &SessionRow,
     selected: Option<SessionId>,
+    width: f32,
+    session_ui: Option<&mut SessionUi>,
+    engines: &[EngineInfo],
     output: &mut SessionsOutput,
 ) {
     let c = theme.colors;
     let is_selected = selected == Some(row.session.id);
-    let width = ui.available_width();
     let height = 30.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     if is_selected {
@@ -190,58 +293,177 @@ fn session_row(
             StrokeKind::Inside,
         );
     }
-    ui.painter().circle_filled(
-        rect.left_center() + vec2(12.0, 0.0),
-        theme.sizes.chip_dot / 2.0,
-        status_color(theme, row.status),
+
+    let menu_rect =
+        egui::Rect::from_center_size(rect.right_center() - vec2(14.0, 0.0), vec2(20.0, 22.0));
+    let menu_response = ui.interact(
+        menu_rect,
+        ui.scope_id().with(("session-menu", row.session.id)),
+        Sense::click(),
     );
-    ui.painter().text(
-        rect.left_center() + vec2(22.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        &row.session.title,
-        font_regular(theme.text.dense),
-        if is_selected { c.text } else { c.text_2 },
-    );
-    let right = match row.status {
-        SessionStatus::Running | SessionStatus::PlanWaiting => status_label(row).to_owned(),
-        SessionStatus::Idle => {
-            relative_time(row.last_active_ms.max(0) as u64, now_ms().max(0) as u64)
+    let show_menu_button = response.hovered() || menu_response.hovered();
+
+    let mut editing = false;
+    if let Some(ui_state) = session_ui
+        && let Some(draft) = ui_state.rename.as_mut()
+    {
+        editing = true;
+        let edit_rect = rect.shrink2(vec2(theme.space.s8, 3.0));
+        let mut edit_ui = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
+        let edit = egui::TextEdit::singleline(draft)
+            .frame(egui::Frame::NONE)
+            .font(font_regular(theme.text.dense))
+            .text_color(c.text)
+            .desired_width(f32::INFINITY);
+        let edit_response = edit_ui.add(edit);
+        if !edit_response.has_focus() && !edit_response.lost_focus() {
+            edit_response.request_focus();
         }
-    };
-    ui.painter().text(
-        rect.right_center() - vec2(8.0, 0.0),
-        egui::Align2::RIGHT_CENTER,
-        right,
-        font_regular(theme.text.meta),
-        c.text_muted,
-    );
-    if response.clicked() {
-        output.select = Some(row.session.id);
-    }
-    // ⋯ menu on right-click or hover-adjacent click is simplified to a context menu.
-    response.context_menu(|ui| {
-        if ui.button("Rename…").clicked() {
-            output.rename = Some(row.session.id);
-            ui.close();
-        }
-        ui.label(
-            RichText::new("Ask model — in ⋯ settings")
-                .size(theme.text.small)
-                .color(c.text_disabled),
-        );
-        for (label, seconds) in [
-            ("Idle timeout: 10 min", 600u32),
-            ("Idle timeout: 30 min", 1800),
-            ("Idle timeout: 1 h", 3600),
-        ] {
-            if ui.button(label).clicked() {
-                output.idle_timeout = Some((row.session.id, seconds));
-                ui.close();
+        let enter = edit_response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let escape = edit_response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        match resolve_rename(draft, enter, escape) {
+            RenameResolution::Editing => {}
+            RenameResolution::Commit(title) => {
+                output.rename_commit = Some((row.session.id, title));
+            }
+            RenameResolution::Cancel => {
+                output.rename_cancel = Some(row.session.id);
             }
         }
-        if ui.button("Delete session…").clicked() {
-            output.delete = Some(row.session.id);
-            ui.close();
+    }
+
+    if !editing {
+        ui.painter().circle_filled(
+            rect.left_center() + vec2(12.0, 0.0),
+            theme.sizes.chip_dot / 2.0,
+            status_color(theme, row.status),
+        );
+        let right = match row.status {
+            SessionStatus::Running | SessionStatus::PlanWaiting => status_label(row).to_owned(),
+            SessionStatus::Idle => {
+                relative_time(row.last_active_ms.max(0) as u64, now_ms().max(0) as u64)
+            }
+        };
+        let meta_font = font_regular(theme.text.meta);
+        let right_inset = if show_menu_button { 32.0 } else { 8.0 };
+        let meta_right = rect.right() - right_inset;
+        let title_right = meta_right - 40.0;
+        let clip = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top()),
+            egui::pos2(title_right.max(rect.left() + 40.0), rect.bottom()),
+        );
+        ui.painter().with_clip_rect(clip).text(
+            rect.left_center() + vec2(22.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            &row.session.title,
+            font_regular(theme.text.dense),
+            if is_selected { c.text } else { c.text_2 },
+        );
+        ui.painter().text(
+            egui::pos2(meta_right, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            right,
+            meta_font,
+            c.text_muted,
+        );
+        if show_menu_button {
+            ui.painter().text(
+                menu_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "\u{2026}",
+                egui::FontId::monospace(theme.text.base),
+                if menu_response.hovered() {
+                    c.text
+                } else {
+                    c.text_muted
+                },
+            );
+        }
+    }
+
+    if response.clicked() && !menu_response.clicked() {
+        output.select = Some(row.session.id);
+    }
+
+    let frame = popup_frame(theme);
+    egui::Popup::menu(&menu_response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .gap(4.0)
+        .frame(frame)
+        .width(190.0)
+        .show(|ui| session_menu_contents(ui, theme, row, engines, &mut output.menu));
+    egui::Popup::context_menu(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(popup_frame(theme))
+        .width(190.0)
+        .show(|ui| session_menu_contents(ui, theme, row, engines, &mut output.menu));
+}
+
+fn popup_frame(theme: &Theme) -> Frame {
+    Frame::new()
+        .fill(theme.colors.surface_2)
+        .stroke(Stroke::new(1.0, theme.colors.border_strong))
+        .corner_radius(CornerRadius::same(theme.radii.r8))
+        .inner_margin(Margin::same(6))
+}
+
+fn menu_label(text: &str, theme: &Theme, color: Color32) -> RichText {
+    RichText::new(text)
+        .font(font_regular(theme.text.dense))
+        .color(color)
+}
+
+/// Contents of the session menu, shared by the sidebar row and the composer button.
+pub fn session_menu_contents(
+    ui: &mut Ui,
+    theme: &Theme,
+    row: &SessionRow,
+    engines: &[EngineInfo],
+    output: &mut SessionMenuOutput,
+) {
+    let c = theme.colors;
+    if ui
+        .button(menu_label("Rename\u{2026}", theme, c.text_2))
+        .clicked()
+    {
+        output.rename = Some(row.session.id);
+        egui::Popup::close_all(ui.ctx());
+    }
+
+    let engine = engines.iter().find(|info| info.kind == row.settings.engine);
+    ui.menu_button(menu_label("Ask model", theme, c.text_2), |ui| {
+        if ui.button(menu_label("Default", theme, c.text_2)).clicked() {
+            output.ask_model = Some((row.session.id, None));
+            egui::Popup::close_all(ui.ctx());
+        }
+        if let Some(engine) = engine {
+            for choice in &engine.model_choices {
+                if let ModelChoice::Model { model } = choice
+                    && ui
+                        .button(menu_label(model.as_str(), theme, c.text_2))
+                        .clicked()
+                {
+                    output.ask_model = Some((row.session.id, Some(model.clone())));
+                    egui::Popup::close_all(ui.ctx());
+                }
+            }
         }
     });
+
+    ui.menu_button(menu_label("Idle timeout", theme, c.text_2), |ui| {
+        for (label, seconds) in [("10 min", 600u32), ("30 min", 1800), ("1 h", 3600)] {
+            if ui.button(menu_label(label, theme, c.text_2)).clicked() {
+                output.idle_timeout = Some((row.session.id, seconds));
+                egui::Popup::close_all(ui.ctx());
+            }
+        }
+    });
+
+    if ui
+        .button(menu_label("Delete session\u{2026}", theme, c.text_2))
+        .clicked()
+    {
+        output.delete = Some(row.session.id);
+        egui::Popup::close_all(ui.ctx());
+    }
 }
