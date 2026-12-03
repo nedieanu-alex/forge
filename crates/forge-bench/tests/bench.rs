@@ -7,10 +7,17 @@ use forge_bench::arm::Arm;
 use forge_bench::check::evaluate_check;
 use forge_bench::cli::{EngineChoice, cost_warning, ensure_real_engine_allowed};
 use forge_bench::engine::FakeEngine;
-use forge_bench::index::{CodeGraphCliIndex, FakeIndex};
+use forge_bench::index::resolve_codegraph_install;
 use forge_bench::run::{BenchOptions, run_benchmark};
 use forge_bench::suite::{Check, FileLine};
 use forge_core::engine::EngineKind;
+use forge_core::index::{ExploreTool, Explored, IndexError, IndexKind, RepoRoot};
+use forge_index::pins::CODEGRAPH_VERSION;
+use forge_index::{
+    BoxFuture, BuildStats, CancelToken, DiskState, FakeIndex, Index, NoIndex, Progress, SyncStats,
+};
+use forge_paths::DataDir;
+use forge_paths::install_map::{InstallMap, InstalledBy, NewInstall};
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -36,6 +43,7 @@ fn options(root: &Path, runs: usize, arms: Vec<Arm>) -> BenchOptions {
         tmp_dir: root.join("work"),
         model: None,
         effort: None,
+        codegraph_version: None,
     }
 }
 
@@ -52,6 +60,67 @@ fn write_mini_suite(root: &Path) -> PathBuf {
     path
 }
 
+/// The real fake backend is intentionally memory-only. The harness test adds a small disk
+/// marker so the prebuilt-index copy contract remains directly observable.
+#[derive(Default)]
+struct MarkerFakeIndex {
+    inner: FakeIndex,
+}
+
+impl Index for MarkerFakeIndex {
+    fn kind(&self) -> IndexKind {
+        self.inner.kind()
+    }
+
+    fn explore_tool(&self) -> ExploreTool {
+        self.inner.explore_tool()
+    }
+
+    fn status<'a>(&'a self, root: &'a RepoRoot) -> BoxFuture<'a, Result<DiskState, IndexError>> {
+        self.inner.status(root)
+    }
+
+    fn build<'a>(
+        &'a self,
+        root: &'a RepoRoot,
+        progress: &'a dyn Progress,
+        cancel: &'a CancelToken,
+    ) -> BoxFuture<'a, Result<BuildStats, IndexError>> {
+        Box::pin(async move {
+            let stats = self.inner.build(root, progress, cancel).await?;
+            let index_dir = root.path().join(".codegraph");
+            std::fs::create_dir_all(&index_dir).map_err(|err| IndexError::io(&index_dir, &err))?;
+            let marker = index_dir.join("fake-index.json");
+            let body = format!(
+                "{{\"backend\":\"fake\",\"files\":{},\"symbols\":{}}}\n",
+                stats.files, stats.symbols
+            );
+            std::fs::write(&marker, body).map_err(|err| IndexError::io(&marker, &err))?;
+            Ok(stats)
+        })
+    }
+
+    fn sync<'a>(
+        &'a self,
+        root: &'a RepoRoot,
+        cancel: &'a CancelToken,
+    ) -> BoxFuture<'a, Result<SyncStats, IndexError>> {
+        self.inner.sync(root, cancel)
+    }
+
+    fn explore<'a>(
+        &'a self,
+        root: &'a RepoRoot,
+        query: &'a forge_core::index::ExploreQuery,
+    ) -> BoxFuture<'a, Result<Explored, IndexError>> {
+        self.inner.explore(root, query)
+    }
+}
+
+fn fake_index() -> Arc<dyn Index> {
+    Arc::new(MarkerFakeIndex::default())
+}
+
 #[tokio::test]
 async fn bench_none_vs_codegraph_on_two_repos_writes_report() {
     let root = scratch("two-repos");
@@ -60,7 +129,7 @@ async fn bench_none_vs_codegraph_on_two_repos_writes_report() {
         &suite,
         &options(&root, 3, vec![Arm::None, Arm::CodeGraph]),
         Arc::new(FakeEngine),
-        Arc::new(FakeIndex),
+        fake_index(),
     )
     .await
     .expect("benchmark");
@@ -120,29 +189,69 @@ fn real_engine_requires_yes() {
 async fn report_marks_synthetic_runs() {
     let root = scratch("synthetic-report");
     let suite = write_mini_suite(&root);
-    let result = run_benchmark(
-        &suite,
-        &options(&root, 1, vec![Arm::None]),
-        Arc::new(FakeEngine),
-        Arc::new(FakeIndex),
-    )
-    .await
-    .expect("benchmark");
+    let mut options = options(&root, 1, vec![Arm::CodeGraph]);
+    options.codegraph_version = Some(CODEGRAPH_VERSION.to_string());
+    let result = run_benchmark(&suite, &options, Arc::new(FakeEngine), fake_index())
+        .await
+        .expect("benchmark");
     let markdown = std::fs::read_to_string(result.files.markdown).expect("read markdown");
     assert!(markdown.contains("SYNTHETIC (fake engine, proves the harness, not CodeGraph)"));
     assert!(result.report.meta.synthetic);
+    assert_eq!(
+        result.report.meta.codegraph_version.as_deref(),
+        Some(CODEGRAPH_VERSION)
+    );
 }
 
 #[tokio::test]
 async fn missing_codegraph_is_skipped_not_downloaded() {
     let root = scratch("missing-codegraph");
     let suite = write_mini_suite(&root);
+
+    let data = DataDir::from_flag(&root.join("data")).expect("data dir");
+    assert!(
+        resolve_codegraph_install(Some(&data), None)
+            .expect("empty install map")
+            .is_none()
+    );
+
+    let install_dir = root.join(format!("codegraph-{CODEGRAPH_VERSION}"));
+    let binary_name = if cfg!(windows) {
+        "codegraph.exe"
+    } else {
+        "codegraph"
+    };
+    let binary = install_dir.join(binary_name);
+    std::fs::create_dir_all(&install_dir).expect("install dir");
+    std::fs::write(&binary, b"fake codegraph").expect("fake binary");
+    let mut map = InstallMap::open(&data).expect("install map");
+    map.record(NewInstall {
+        name: "codegraph".to_string(),
+        version: Some(CODEGRAPH_VERSION.to_string()),
+        path: install_dir.clone(),
+        installed_by: InstalledBy::User,
+        project_root: None,
+        user_chosen_location: true,
+    })
+    .expect("record install");
+    let resolved = resolve_codegraph_install(Some(&data), None)
+        .expect("resolve install")
+        .expect("recorded binary");
+    assert_eq!(resolved.binary.path(), binary);
+    assert_eq!(resolved.version, CODEGRAPH_VERSION);
+    assert_eq!(resolved.install_dir.as_deref(), Some(install_dir.as_path()));
+
     let missing_bin = root.join("codegraph-not-installed.exe");
+    assert!(
+        resolve_codegraph_install(Some(&data), Some(&missing_bin))
+            .expect("missing explicit binary")
+            .is_none()
+    );
     let result = run_benchmark(
         &suite,
         &options(&root, 1, vec![Arm::CodeGraph]),
         Arc::new(FakeEngine),
-        Arc::new(CodeGraphCliIndex::new(Some(missing_bin.clone()))),
+        Arc::new(NoIndex),
     )
     .await
     .expect("benchmark");
@@ -249,7 +358,7 @@ async fn fake_engine_does_real_work_on_fixture() {
         &suite,
         &options(&root, 1, vec![Arm::None]),
         Arc::new(FakeEngine),
-        Arc::new(FakeIndex),
+        fake_index(),
     )
     .await
     .expect("benchmark");
@@ -267,7 +376,7 @@ async fn none_arm_has_no_index_dir_or_mcp() {
         &suite,
         &options(&root, 1, vec![Arm::None]),
         Arc::new(FakeEngine),
-        Arc::new(FakeIndex),
+        fake_index(),
     )
     .await
     .expect("benchmark");
@@ -286,7 +395,7 @@ async fn codegraph_arm_copy_has_prebuilt_index() {
         &suite,
         &options(&root, 1, vec![Arm::CodeGraph]),
         Arc::new(FakeEngine),
-        Arc::new(FakeIndex),
+        fake_index(),
     )
     .await
     .expect("benchmark");
@@ -305,7 +414,7 @@ async fn report_snapshot_synthetic_header() {
         &suite,
         &options(&root, 1, vec![Arm::None]),
         Arc::new(FakeEngine),
-        Arc::new(FakeIndex),
+        fake_index(),
     )
     .await
     .expect("benchmark");

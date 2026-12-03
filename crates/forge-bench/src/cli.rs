@@ -6,11 +6,14 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand, ValueEnum};
 use forge_core::engine::EngineKind;
 use forge_engines::backend::Effort;
+use forge_index::{CodeGraph, Index, NoIndex};
+use forge_paths::DataDir;
+use forge_paths::fence::ProcessFence;
 
 use crate::BenchError;
 use crate::arm::Arm;
 use crate::engine::{BenchEngine, FakeEngine, RealCliEngine};
-use crate::index::{BenchIndex, CodeGraphCliIndex, NoIndex};
+use crate::index::resolve_codegraph_install;
 use crate::run::{BenchOptions, run_benchmark};
 use crate::suite::Suite;
 
@@ -157,16 +160,18 @@ async fn run(args: RunArgs) -> Result<(), BenchError> {
         println!("{warning}");
     }
 
-    let base = default_base_dir(args.data_dir.as_deref())?;
+    let data_dir = resolve_data_dir(args.data_dir.as_deref())?;
+    let base = default_base_dir(data_dir.as_ref().map(DataDir::root))?;
     let out_dir = args.out.unwrap_or_else(|| base.join("reports"));
     let tmp_dir = args.tmp.unwrap_or_else(|| base.join("work"));
-    let options = BenchOptions {
+    let mut options = BenchOptions {
         arms,
         runs: args.runs,
         out_dir,
         tmp_dir,
         model: args.model.clone(),
         effort: args.effort.clone(),
+        codegraph_version: None,
     };
     let engine: Arc<dyn BenchEngine> = match choice {
         EngineChoice::Fake => Arc::new(FakeEngine),
@@ -176,10 +181,23 @@ async fn run(args: RunArgs) -> Result<(), BenchError> {
             args.effort.as_deref().and_then(parse_effort),
         )),
     };
-    let index: Arc<dyn BenchIndex> = if options.arms.contains(&Arm::CodeGraph) {
-        Arc::new(CodeGraphCliIndex::new(args.codegraph_bin))
+    let resolved = if options.arms.contains(&Arm::CodeGraph) {
+        resolve_codegraph_install(data_dir.as_ref(), args.codegraph_bin.as_deref())?
     } else {
-        Arc::new(NoIndex)
+        None
+    };
+    if let Some(resolved) = &resolved {
+        options.codegraph_version = Some(resolved.version.clone());
+    }
+    let index: Arc<dyn Index> = match resolved {
+        Some(resolved) => {
+            let fence_data = DataDir::from_flag(&options.tmp_dir)
+                .map_err(|err| BenchError::Paths(err.to_string()))?;
+            let fence = ProcessFence::for_data(&fence_data)
+                .map_err(|err| BenchError::Paths(err.to_string()))?;
+            Arc::new(CodeGraph::new(resolved.binary, fence))
+        }
+        None => Arc::new(NoIndex),
     };
     let result = run_benchmark(&args.suite, &options, engine, index).await?;
     println!("wrote {}", result.files.markdown.display());
@@ -260,6 +278,22 @@ fn parse_effort(raw: &str) -> Option<Effort> {
         "xhigh" => Some(Effort::XHigh),
         "max" => Some(Effort::Max),
         _ => None,
+    }
+}
+
+fn resolve_data_dir(flag: Option<&Path>) -> Result<Option<DataDir>, BenchError> {
+    if let Some(flag) = flag {
+        return DataDir::from_flag(flag)
+            .map(Some)
+            .map_err(|err| BenchError::Paths(err.to_string()));
+    }
+    let exe_dir =
+        forge_paths::resolve::exe_dir().map_err(|err| BenchError::Paths(err.to_string()))?;
+    let resolved = forge_paths::resolve::resolve_no_prompt(None, &exe_dir)
+        .map_err(|err| BenchError::Paths(err.to_string()))?;
+    match resolved {
+        Some(resolved) if !resolved.needs_c_confirmation => Ok(Some(resolved.dir)),
+        _ => Ok(None),
     }
 }
 

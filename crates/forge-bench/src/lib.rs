@@ -1,9 +1,6 @@
 //! Code-index benchmark harness. The default fake engine proves the harness offline;
 //! real engines are opt-in because they spend the user's tokens.
 
-// The bench adapter is compiled against this crate boundary; S1 fills in the public types.
-extern crate forge_index;
-
 pub mod arm;
 pub mod check;
 pub mod cli;
@@ -44,6 +41,9 @@ pub enum BenchError {
     /// A benchmark process failed before it could be measured.
     #[error("process error: {0}")]
     Process(String),
+    /// Forge path resolution failed.
+    #[error("paths error: {0}")]
+    Paths(String),
     /// Report serialization failed.
     #[error("report json: {0}")]
     Json(#[source] serde_json::Error),

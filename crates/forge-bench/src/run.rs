@@ -2,11 +2,15 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
+
+use forge_core::index::IndexKind;
+use forge_index::{CancelToken, Index, NoProgress};
 
 use crate::BenchError;
 use crate::arm::Arm;
 use crate::engine::{ArmCtx, BenchEngine, RepoCopy, RunOutcome};
-use crate::index::BenchIndex;
+use crate::index::{elapsed_ms, index_error, repo_root};
 use crate::report::{
     BenchReport, IndexBuildRecord, ReportFiles, ReportMeta, SkippedArm, current_date, write_report,
 };
@@ -28,6 +32,8 @@ pub struct BenchOptions {
     pub model: Option<String>,
     /// Optional effort name for report metadata.
     pub effort: Option<String>,
+    /// CodeGraph version for report metadata when the arm has an installed backend.
+    pub codegraph_version: Option<String>,
 }
 
 /// A completed benchmark and its report files.
@@ -40,12 +46,12 @@ pub struct BenchRun {
 }
 
 /// Run a suite with explicit engine and index implementations. Injection keeps the
-/// acceptance test offline and makes the forge-index merge a narrow adapter change.
+/// acceptance test offline while production uses the real `forge_index::Index` boundary.
 pub async fn run_benchmark(
     suite_path: &Path,
     options: &BenchOptions,
     engine: Arc<dyn BenchEngine>,
-    index: Arc<dyn BenchIndex>,
+    index: Arc<dyn Index>,
 ) -> Result<BenchRun, BenchError> {
     if options.runs == 0 {
         return Err(BenchError::Suite("--runs must be at least 1".to_string()));
@@ -66,7 +72,7 @@ pub async fn run_benchmark(
     let mut index_builds = Vec::new();
 
     for arm in &options.arms {
-        if *arm == Arm::CodeGraph && !index.installed() {
+        if *arm == Arm::CodeGraph && index.kind() == IndexKind::None {
             skipped_arms.push(SkippedArm {
                 arm: arm.as_str().to_string(),
                 reason: "CodeGraph not installed; skipped without downloading".to_string(),
@@ -94,12 +100,17 @@ pub async fn run_benchmark(
             recreate_copy(&source, &base, true)?;
 
             if *arm == Arm::CodeGraph {
-                let build = index.build(&base)?;
+                let started = Instant::now();
+                let root = repo_root(&base)?;
+                let build = index
+                    .build(&root, &NoProgress, &CancelToken::new())
+                    .await
+                    .map_err(index_error)?;
                 index_builds.push(IndexBuildRecord {
                     repo: repo.name.clone(),
                     arm: arm.as_str().to_string(),
-                    wall_ms: build.wall_ms,
-                    files: build.files,
+                    wall_ms: elapsed_ms(started),
+                    files: usize::try_from(build.files).unwrap_or(usize::MAX),
                 });
             }
 
@@ -135,7 +146,13 @@ pub async fn run_benchmark(
             engine: engine.name(),
             model: options.model.clone(),
             effort: options.effort.clone(),
-            codegraph_version: None,
+            codegraph_version: if options.arms.contains(&Arm::CodeGraph)
+                && index.kind() != IndexKind::None
+            {
+                options.codegraph_version.clone()
+            } else {
+                None
+            },
             runs: options.runs,
             synthetic: engine.synthetic(),
             date: current_date(),

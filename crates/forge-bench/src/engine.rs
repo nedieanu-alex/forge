@@ -6,12 +6,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use forge_core::engine::{EngineEvent, EngineKind, TokenUsage, TurnEnd};
+use forge_core::index::ExploreQuery;
 use forge_engines::backend::{
     Effort, EngineBackend, McpAttach, TimeoutPolicy, TurnMode, TurnRequest,
 };
 use forge_engines::cli_backend::CliBackend;
 use forge_engines::detect::CliDetector;
 use forge_engines::registry::CliRegistry;
+use forge_index::Index;
 use forge_paths::fence::ProcessFence;
 use forge_paths::project::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -19,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::BenchError;
 use crate::arm::Arm;
 use crate::check::{CheckResult, evaluate_check};
-use crate::index::{BenchIndex, elapsed_ms, is_definition_line, scan_files};
+use crate::index::{elapsed_ms, index_error, is_definition_line, repo_root, scan_files};
 use crate::suite::Task;
 
 /// A boxed future, so benchmark engines stay object safe without another dependency.
@@ -50,7 +52,7 @@ pub struct ArmCtx {
     /// Fresh repository copy.
     pub workdir: RepoCopy,
     /// Index backend for the CodeGraph arm.
-    pub index: Option<Arc<dyn BenchIndex>>,
+    pub index: Option<Arc<dyn Index>>,
     /// Per-turn index MCP attachment. S3 supplies the concrete index-only value.
     pub mcp: Option<McpAttach>,
 }
@@ -161,8 +163,11 @@ impl BenchEngine for FakeEngine {
                     let index = ctx.index.as_ref().ok_or(BenchError::IndexNotInstalled)?;
                     index_queries = 1;
                     tool_calls += 1;
-                    let explored = index.explore(ctx.workdir.root(), &symbol)?;
-                    let first = parse_index_match(&explored);
+                    let root = repo_root(ctx.workdir.root())?;
+                    let query = ExploreQuery::new(symbol.clone())
+                        .map_err(|err| BenchError::Index(err.to_string()))?;
+                    let explored = index.explore(&root, &query).await.map_err(index_error)?;
+                    let first = parse_index_match(&explored.text, &symbol);
                     if first.is_some() {
                         file_reads = 1;
                         tool_calls += 1;
@@ -409,10 +414,25 @@ fn scan_for_symbol(root: &std::path::Path, symbol: &str) -> Result<SymbolScan, B
     })
 }
 
-fn parse_index_match(text: &str) -> Option<SymbolMatch> {
-    let line = text.lines().next()?;
+fn parse_index_match(text: &str, symbol: &str) -> Option<SymbolMatch> {
+    let mut fallback = None;
+    for line in text.lines() {
+        let Some(found) = parse_index_line(line) else {
+            continue;
+        };
+        if is_definition_line(&found.line, symbol) {
+            return Some(found);
+        }
+        if fallback.is_none() {
+            fallback = Some(found);
+        }
+    }
+    fallback
+}
+
+fn parse_index_line(line: &str) -> Option<SymbolMatch> {
     let mut parts = line.splitn(3, ':');
-    let path = parts.next()?.to_string();
+    let path = parts.next()?.replace('\\', "/");
     let line_number = parts.next()?.parse::<u32>().ok()?;
     let text = parts.next().unwrap_or("").trim().to_string();
     if path.is_empty() {
