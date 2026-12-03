@@ -273,7 +273,12 @@ fn user_block(ui: &mut Ui, text: &str, rewound: bool, theme: &Theme) {
                 } else {
                     theme.colors.text
                 };
-                ui.label(RichText::new(text).size(theme.text.base).color(colour));
+                ui.scope_builder(
+                    egui::UiBuilder::new().layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| {
+                        ui.label(RichText::new(text).size(theme.text.base).color(colour));
+                    },
+                );
             });
     });
 }

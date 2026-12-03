@@ -36,7 +36,10 @@ fn session(id: i64, title: &str, status: SessionStatus, checkpoint: Option<u32>)
         status,
         last_active_ms: now.saturating_sub(active_offset) as i64,
         checkpoint,
-        settings: SessionSettings::default(),
+        settings: SessionSettings {
+            effort: forge_core::agent::EffortLevel::try_from("high".to_owned()).ok(),
+            ..SessionSettings::default()
+        },
     }
 }
 
@@ -191,29 +194,25 @@ pub fn sample_state() -> AgentState {
 /// The sample heads cards (screenshots only; the real panel is the empty state).
 pub fn sample_heads(ui: &mut Ui, theme: &Theme) {
     let c = theme.colors;
-    let width = ui.available_width();
-    let header_height = 34.0;
-    let (header_rect, _) = ui.allocate_exact_size(vec2(width, header_height), Sense::hover());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Heads")
+                .font(font_semibold(theme.text.dense))
+                .color(c.text),
+        );
+        ui.label(
+            RichText::new("2 running · 1 waiting")
+                .font(font_regular(theme.text.small))
+                .color(c.text_muted),
+        );
+    });
+    ui.add_space(4.0);
     ui.painter().hline(
-        header_rect.x_range(),
-        header_rect.bottom() - 0.5,
+        ui.max_rect().x_range(),
+        ui.cursor().top() + 0.5,
         Stroke::new(1.0, c.border),
-    );
-    let mut header_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(header_rect.shrink2(vec2(12.0, 0.0)))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    header_ui.spacing_mut().item_spacing.x = 8.0;
-    header_ui.label(
-        RichText::new("Heads")
-            .font(font_semibold(theme.text.dense))
-            .color(c.text),
-    );
-    header_ui.label(
-        RichText::new("2 running · 1 waiting")
-            .font(font_regular(theme.text.small))
-            .color(c.text_muted),
     );
     ui.add_space(10.0);
 
@@ -249,7 +248,6 @@ pub fn sample_heads(ui: &mut Ui, theme: &Theme) {
             ],
         },
     );
-    ui.add_space(10.0);
     head_card(
         ui,
         theme,
@@ -273,38 +271,28 @@ pub fn sample_heads(ui: &mut Ui, theme: &Theme) {
             ],
         },
     );
-    ui.add_space(10.0);
 
     // Waiting verifier: one compact dimmed row, like the canvas.
-    ui.horizontal(|ui| {
-        ui.add_space(10.0);
-        let width = (ui.available_width() - 20.0).max(80.0);
-        Frame::new()
-            .fill(c.seg_bg)
-            .stroke(Stroke::new(1.0, c.border))
-            .corner_radius(CornerRadius::same(theme.radii.r9))
-            .inner_margin(Margin::symmetric(10, 8))
-            .show(ui, |ui| {
-                ui.set_width(width - 20.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let (dot_rect, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
-                    ui.painter()
-                        .circle_filled(dot_rect.center(), 3.5, c.dot_idle);
-                    ui.label(
-                        RichText::new("Verifier")
-                            .font(font_semibold(theme.text.dense))
-                            .color(c.text_muted),
-                    );
-                    role_chip(ui, theme, "reviewer");
-                    ui.label(
-                        RichText::new("Sonnet · starts after merge")
-                            .font(font_regular(theme.text.meta))
-                            .color(c.text_disabled),
-                    );
-                });
-            });
+    card_frame(theme, c.border).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (dot_rect, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+            ui.painter()
+                .circle_filled(dot_rect.center(), 3.5, c.dot_idle);
+            ui.label(
+                RichText::new("Verifier")
+                    .font(font_semibold(theme.text.dense))
+                    .color(c.text_muted),
+            );
+            role_chip(ui, theme, "reviewer");
+            ui.label(
+                RichText::new("Sonnet · starts after merge")
+                    .font(font_regular(theme.text.meta))
+                    .color(c.text_disabled),
+            );
+        });
     });
+    ui.add_space(10.0);
 }
 
 struct HeadSample<'a> {
@@ -314,6 +302,16 @@ struct HeadSample<'a> {
     dot: Color32,
     now: &'a str,
     lines: &'a [(&'a str, Color32)],
+}
+
+/// A heads-panel card frame with the canvas's 10 px side margins.
+fn card_frame(theme: &Theme, border: Color32) -> Frame {
+    Frame::new()
+        .fill(theme.colors.seg_bg)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(theme.radii.r9))
+        .inner_margin(Margin::symmetric(10, 8))
+        .outer_margin(Margin::symmetric(10, 5))
 }
 
 fn role_chip(ui: &mut Ui, theme: &Theme, role: &str) {
@@ -349,56 +347,45 @@ fn small_button(ui: &mut Ui, theme: &Theme, label: &str) {
 
 fn head_card(ui: &mut Ui, theme: &Theme, head: HeadSample<'_>) {
     let c = theme.colors;
-    ui.horizontal(|ui| {
-        ui.add_space(10.0);
-        let width = (ui.available_width() - 20.0).max(120.0);
-        Frame::new()
-            .fill(c.seg_bg)
-            .stroke(Stroke::new(1.0, c.border_focus))
-            .corner_radius(CornerRadius::same(theme.radii.r9))
-            .inner_margin(Margin::symmetric(10, 8))
-            .show(ui, |ui| {
-                ui.set_width((width - 20.0).max(80.0));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 7.0;
-                    let (dot_rect, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
-                    ui.painter().circle_filled(dot_rect.center(), 3.5, head.dot);
-                    ui.label(
-                        RichText::new(head.name)
-                            .font(font_semibold(theme.text.dense))
-                            .color(c.text),
-                    );
-                    role_chip(ui, theme, head.role);
-                    ui.label(
-                        RichText::new(head.engine)
-                            .font(font_regular(theme.text.meta))
-                            .color(c.text_muted),
-                    );
-                });
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(format!("Now: {}", head.now))
-                        .font(font_regular(theme.text.meta))
-                        .color(c.text_muted),
-                );
-                ui.add_space(2.0);
-                ui.spacing_mut().item_spacing.y = 1.0;
-                for (line, colour) in head.lines {
-                    ui.label(
-                        RichText::new(*line)
-                            .monospace()
-                            .size(theme.text.micro)
-                            .color(*colour),
-                    );
-                }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    small_button(ui, theme, "Interrupt");
-                    small_button(ui, theme, "Message");
-                    small_button(ui, theme, "Diff");
-                });
-                ui.add_space(7.0);
-            });
+    card_frame(theme, c.border_focus).show(ui, |ui| {
+        ui.set_width((ui.available_width()).max(80.0));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 7.0;
+            let (dot_rect, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+            ui.painter().circle_filled(dot_rect.center(), 3.5, head.dot);
+            ui.label(
+                RichText::new(head.name)
+                    .font(font_semibold(theme.text.dense))
+                    .color(c.text),
+            );
+            role_chip(ui, theme, head.role);
+            ui.label(
+                RichText::new(head.engine)
+                    .font(font_regular(theme.text.meta))
+                    .color(c.text_muted),
+            );
+        });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!("Now: {}", head.now))
+                .font(font_regular(theme.text.meta))
+                .color(c.text_muted),
+        );
+        ui.add_space(4.0);
+        for (line, colour) in head.lines {
+            ui.label(
+                RichText::new(*line)
+                    .monospace()
+                    .size(theme.text.micro)
+                    .color(*colour),
+            );
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            small_button(ui, theme, "Interrupt");
+            small_button(ui, theme, "Message");
+            small_button(ui, theme, "Diff");
+        });
     });
 }

@@ -243,7 +243,7 @@ fn context_ring(ui: &mut Ui, theme: &Theme, session_ui: &SessionUi, settings: &S
             }
             ui.painter().add(egui::Shape::line(
                 pts,
-                Stroke::new(2.0, if fraction > 0.9 { c.warn } else { c.ok }),
+                Stroke::new(2.0, if fraction > 0.9 { c.warn } else { c.text_muted }),
             ));
         }
     }
