@@ -675,18 +675,22 @@ impl BrowserPane {
                         self.steer_reads.remove(&session);
                     }
                 }
-                BrowserPortEvent::Command { result, .. } => {
-                    if let Ok(BrowserServiceReply::Admin {
-                        reply:
-                            BrowserAdminReply::Plan {
-                                version,
-                                url,
-                                size,
-                                dest,
-                                sha256,
-                            },
-                    }) = result
-                    {
+                BrowserPortEvent::Command {
+                    operation, result, ..
+                } => match (operation, result) {
+                    (
+                        BrowserPortOperation::InstallPlan,
+                        Ok(BrowserServiceReply::Admin {
+                            reply:
+                                BrowserAdminReply::Plan {
+                                    version,
+                                    url,
+                                    size,
+                                    dest,
+                                    sha256,
+                                },
+                        }),
+                    ) => {
                         self.install.plan = Some(BrowserInstallPlan {
                             version,
                             url,
@@ -694,8 +698,27 @@ impl BrowserPane {
                             dest,
                             sha256,
                         });
+                        self.install.error = None;
                     }
-                }
+                    (
+                        BrowserPortOperation::Install,
+                        Ok(BrowserServiceReply::Admin {
+                            reply: BrowserAdminReply::Installed { .. },
+                        }),
+                    ) => {
+                        self.install.installing = false;
+                        self.install.error = None;
+                        self.install_open = false;
+                    }
+                    (
+                        BrowserPortOperation::InstallPlan | BrowserPortOperation::Install,
+                        Err(error),
+                    ) => {
+                        self.install.installing = false;
+                        self.install.error = Some(error);
+                    }
+                    _ => {}
+                },
             }
         }
         self.frames.take_dirty()

@@ -6,8 +6,8 @@ use forge_core::browser::{BrowserInput, Control, ControlCmd, DevicePreset, TabId
 use forge_core::ipc_browser::ViewportHint;
 use forge_ui::browser::install::{BrowserInstallState, phase_to_install_state};
 use forge_ui::browser::{
-    BrowserPane, BrowserPortEvent, MoveCoalescer, RecordedBrowserCommand, control_buttons,
-    device_letterbox, map_to_page, may_forward_input, steer_status,
+    BrowserPane, BrowserPortEvent, BrowserPortOperation, MoveCoalescer, RecordedBrowserCommand,
+    control_buttons, device_letterbox, map_to_page, may_forward_input, steer_status,
     tab_segment_counts as count_segments,
 };
 
@@ -320,6 +320,57 @@ fn phase_to_install_state_table() {
             message: "gone".to_owned()
         }
     );
+}
+
+#[test]
+fn install_command_outcomes_update_dialog() {
+    use forge_core::ipc_browser::{BrowserAdminReply, BrowserServiceReply};
+    use forge_ui::browser::BrowserCommandId;
+
+    let mut pane = BrowserPane::new();
+    pane.install_open = true;
+    pane.install.installing = true;
+    pane.apply_events(vec![BrowserPortEvent::Command {
+        id: BrowserCommandId(1),
+        operation: BrowserPortOperation::Install,
+        result: Err("hash mismatch".to_owned()),
+    }]);
+    assert!(!pane.install.installing);
+    assert_eq!(pane.install.error.as_deref(), Some("hash mismatch"));
+
+    let dest = std::path::PathBuf::from("G:/Forge/.tools/chrome");
+    pane.apply_events(vec![BrowserPortEvent::Command {
+        id: BrowserCommandId(2),
+        operation: BrowserPortOperation::InstallPlan,
+        result: Ok(BrowserServiceReply::Admin {
+            reply: BrowserAdminReply::Plan {
+                version: "158.0.8127.107".to_owned(),
+                url: "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/win64/chrome-win64.zip".to_owned(),
+                size: 150 * 1024 * 1024,
+                dest: dest.clone(),
+                sha256: Some("abc".to_owned()),
+            },
+        }),
+    }]);
+    assert_eq!(pane.install.error, None);
+    assert_eq!(
+        pane.install.plan.as_ref().map(|plan| plan.version.as_str()),
+        Some("158.0.8127.107")
+    );
+
+    pane.install.installing = true;
+    pane.apply_events(vec![BrowserPortEvent::Command {
+        id: BrowserCommandId(3),
+        operation: BrowserPortOperation::Install,
+        result: Ok(BrowserServiceReply::Admin {
+            reply: BrowserAdminReply::Installed {
+                version: "158.0.8127.107".to_owned(),
+                binary: dest.join("chrome.exe"),
+            },
+        }),
+    }]);
+    assert!(!pane.install.installing);
+    assert!(!pane.install_open);
 }
 
 #[test]
