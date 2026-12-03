@@ -502,6 +502,11 @@ async fn handle_request(
             .map(|()| (Reply::Rewound, None))
             .map_err(|err| turn_error(&err)),
         Request::Shutdown => Ok((Reply::ShuttingDown, None)),
+        // S1 ships the wire contract only; S3 wires HeadService here.
+        Request::Heads { .. } => Err(ipc_error(
+            IpcErrorCode::HeadRefused,
+            "head service is not wired in this build",
+        )),
     }
 }
 

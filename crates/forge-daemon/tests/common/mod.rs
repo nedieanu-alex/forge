@@ -124,6 +124,54 @@ impl Store for MemStore {
         Err(StoreError::NotFound("session"))
     }
 
+    fn create_head(
+        &self,
+        _head: &forge_core::hydra::NewHead,
+    ) -> Result<forge_core::hydra::HeadRecord, StoreError> {
+        Err(StoreError::NotFound("head"))
+    }
+
+    fn heads(&self, _lead: SessionId) -> Result<Vec<forge_core::hydra::HeadRecord>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    fn head(
+        &self,
+        _head: forge_core::hydra::HeadId,
+    ) -> Result<forge_core::hydra::HeadRecord, StoreError> {
+        Err(StoreError::NotFound("head"))
+    }
+
+    fn update_head(
+        &self,
+        _head: forge_core::hydra::HeadId,
+        _patch: &forge_core::hydra::HeadPatch,
+    ) -> Result<forge_core::hydra::HeadRecord, StoreError> {
+        Err(StoreError::NotFound("head"))
+    }
+
+    fn add_notice(
+        &self,
+        _notice: &forge_core::hydra::NewNotice,
+    ) -> Result<forge_core::hydra::Notice, StoreError> {
+        Err(StoreError::NotFound("session"))
+    }
+
+    fn undelivered_notices(
+        &self,
+        _lead: SessionId,
+    ) -> Result<Vec<forge_core::hydra::Notice>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    fn mark_delivered(
+        &self,
+        _ids: &[forge_core::hydra::NoticeId],
+        _delivered_ms: UnixMs,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     fn kv_get(&self, key: &str) -> Result<Option<String>, StoreError> {
         let kv = self.kv.lock().map_err(|_| StoreError::Poisoned)?;
         Ok(kv.get(key).cloned())

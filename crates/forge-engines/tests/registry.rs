@@ -1,11 +1,14 @@
 //! Registry tests: launch construction without a shell, stdin preference, argv cap,
 //! resume round trip and environment additions.
 
+#![allow(clippy::expect_used)]
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 use forge_core::engine::EngineKind;
-use forge_engines::backend::{Effort, TimeoutPolicy, TurnMode, TurnRequest};
+use forge_core::hydra::HeadCap;
+use forge_engines::backend::{Effort, McpAttach, TimeoutPolicy, TurnMode, TurnRequest};
 use forge_engines::detect::DetectedCli;
 use forge_engines::registry::{CliRegistry, MAX_ARGV_PROMPT_UTF16, StdinPlan};
 use forge_engines::resolve::ResolvedProgram;
@@ -18,6 +21,7 @@ fn request(prompt: &str) -> TurnRequest {
         mode: TurnMode::ReadOnly,
         effort: None,
         timeouts: TimeoutPolicy::default(),
+        mcp: None,
     }
 }
 
@@ -38,6 +42,15 @@ fn native() -> ResolvedProgram {
         } else {
             "/usr/bin/engine"
         }),
+    }
+}
+
+fn mcp_attach() -> McpAttach {
+    McpAttach {
+        exe: PathBuf::from("C:/Forge/forge.exe"),
+        data_dir: PathBuf::from("G:/Forge/data"),
+        cap: HeadCap::try_from("0123456789abcdef0123456789abcdef").expect("cap"),
+        max_wait_s: 55,
     }
 }
 
@@ -359,6 +372,29 @@ fn no_engine_launch_uses_bypass_flags() {
             }
         }
     }
+
+    // MCP attachment must never need a bypass flag either.
+    let registry = CliRegistry::builtin();
+    for kind in [EngineKind::Claude, EngineKind::Codex, EngineKind::Opencode] {
+        let mut req = request("say pong");
+        req.mode = TurnMode::Build;
+        req.mcp = Some(mcp_attach());
+        let launch = registry
+            .build_launch(kind, &detected(kind, native()), &req)
+            .expect("mcp launch");
+        let argv = strings(&launch.args);
+        let env: Vec<String> = launch
+            .env
+            .iter()
+            .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy()))
+            .collect();
+        for banned in BANNED {
+            assert!(
+                !argv.iter().any(|a| a.contains(banned)) && !env.iter().any(|a| a.contains(banned)),
+                "{kind:?} MCP launch contains banned {banned}: {argv:?} {env:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -532,4 +568,95 @@ fn registry_rejects_bad_model_before_substitution() {
             "{bad:?}: {err}"
         );
     }
+}
+
+#[test]
+fn launch_attaches_mcp_per_engine() {
+    let registry = CliRegistry::builtin();
+    let mut out = serde_json::Map::new();
+    for kind in [EngineKind::Claude, EngineKind::Codex, EngineKind::Opencode] {
+        let mut req = request("say pong");
+        req.mode = TurnMode::Build;
+        req.mcp = Some(mcp_attach());
+        let launch = registry
+            .build_launch(kind, &detected(kind, native()), &req)
+            .expect("mcp launch");
+        let env: Vec<String> = launch
+            .env
+            .iter()
+            .map(|(k, v)| format!("{}={}", k.to_string_lossy(), v.to_string_lossy()))
+            .collect();
+        out.insert(
+            format!("{kind:?}"),
+            serde_json::json!({
+                "argv": strings(&launch.args),
+                "env": env,
+            }),
+        );
+    }
+    insta::assert_json_snapshot!(serde_json::Value::Object(out.clone()));
+
+    let claude_argv = out["Claude"]["argv"].as_array().expect("claude argv");
+    assert!(
+        claude_argv
+            .iter()
+            .any(|v| v.as_str().is_some_and(|s| s.starts_with("--mcp-config="))),
+        "claude MCP argv missing"
+    );
+    let codex_argv = out["Codex"]["argv"].as_array().expect("codex argv");
+    assert!(
+        codex_argv.iter().any(|v| {
+            v.as_str()
+                .is_some_and(|s| s.starts_with("mcp_servers.forge.command="))
+        }),
+        "codex MCP argv missing"
+    );
+    let opencode_env = out["Opencode"]["env"].as_array().expect("opencode env");
+    let inline = opencode_env
+        .iter()
+        .find_map(|v| v.as_str())
+        .expect("opencode inline env");
+    assert!(inline.starts_with("OPENCODE_CONFIG_CONTENT="));
+    let parsed: serde_json::Value =
+        serde_json::from_str(&inline["OPENCODE_CONFIG_CONTENT=".len()..]).expect("env json");
+    assert_eq!(parsed["mcp"]["servers"]["forge"]["type"], "local");
+}
+
+#[test]
+fn launch_without_mcp_unchanged() {
+    let registry = CliRegistry::builtin();
+    for kind in [EngineKind::Claude, EngineKind::Codex, EngineKind::Opencode] {
+        let launch = registry
+            .build_launch(kind, &detected(kind, native()), &request("say pong"))
+            .expect("launch");
+        let argv = strings(&launch.args);
+        assert!(!argv.iter().any(|a| a == "--mcp-config"), "{argv:?}");
+        assert!(
+            !argv.iter().any(|a| a.contains("mcp_servers.forge")),
+            "{argv:?}"
+        );
+        assert!(
+            !launch
+                .env
+                .iter()
+                .any(|(k, _)| k.to_string_lossy() == "OPENCODE_CONFIG_CONTENT"),
+            "env contains MCP config without an MCP attachment"
+        );
+    }
+}
+
+#[test]
+fn cursor_cannot_lead_a_pair() {
+    let registry = CliRegistry::builtin();
+    let mut req = request("say pong");
+    req.mcp = Some(mcp_attach());
+    let err = match registry.build_launch(
+        EngineKind::CursorAgent,
+        &detected(EngineKind::CursorAgent, native()),
+        &req,
+    ) {
+        Err(err) => err,
+        Ok(_) => panic!("cursor has no supported per-turn MCP mechanism"),
+    };
+    assert!(err.to_string().contains("cannot lead a pair"), "{err}");
 }

@@ -6,7 +6,15 @@ use std::path::{Path, PathBuf};
 use crate::PathsError;
 
 const FORGE_DIR: &str = ".forge";
-const SUB_DIRS: [&str; 6] = ["tools", "cache", "tmp", "browser", "android", "index"];
+const SUB_DIRS: [&str; 7] = [
+    "tools",
+    "cache",
+    "tmp",
+    "browser",
+    "android",
+    "index",
+    "worktrees",
+];
 
 /// A project folder and the `.forge/` layout inside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +94,21 @@ impl ProjectDirs {
     /// `<root>/.forge/index`.
     pub fn index(&self) -> PathBuf {
         self.forge_dir().join("index")
+    }
+
+    /// `<root>/.forge/worktrees`.
+    pub fn worktrees(&self) -> PathBuf {
+        self.forge_dir().join("worktrees")
+    }
+
+    /// `<root>/.forge/worktrees/<slug>`.
+    pub fn head_worktree(&self, slug: &str) -> PathBuf {
+        self.worktrees().join(slug)
+    }
+
+    /// `<root>/.forge/worktrees/<slug>.scratch`.
+    pub fn head_scratch(&self, slug: &str) -> PathBuf {
+        self.worktrees().join(format!("{slug}.scratch"))
     }
 }
 

@@ -72,6 +72,7 @@ fn fake_claude_registry() -> CliRegistry {
         model_args: &[],
         effort_args: &[],
         extra_env: &[],
+        mcp: forge_engines::backend::McpMode::Unsupported,
         plan_usage: PlanUsageMode::Unsupported,
     }])
 }
@@ -95,6 +96,7 @@ fn request(prompt: &str, resume: Option<ResumeToken>) -> TurnRequest {
         resume,
         mode: TurnMode::ReadOnly,
         effort: None,
+        mcp: None,
         timeouts: TimeoutPolicy {
             idle: Duration::from_secs(10),
             ceiling: Duration::from_secs(20),

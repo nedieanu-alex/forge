@@ -568,6 +568,7 @@ impl TurnService {
             resume,
             mode: policy.turn_mode,
             effort: requested_effort,
+            mcp: None,
             timeouts: row
                 .settings
                 .idle_timeout_s

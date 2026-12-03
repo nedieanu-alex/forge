@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{ModelChoice, SessionPatch, SessionRow, StartTurn, TurnId};
 use crate::engine::{Capabilities, EngineKind};
+use crate::hydra::{HeadCall, HeadCap, HeadReply};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -150,6 +151,16 @@ pub enum Request {
     },
     /// Ask the daemon to exit.
     Shutdown,
+    /// One Hydra head-service call. `cap` identifies a lead turn through the MCP
+    /// server; without a cap the UI acts as the user and `lead` is required.
+    Heads {
+        /// Turn-scoped lead capability. Mutually exclusive with `lead`.
+        cap: Option<HeadCap>,
+        /// Lead session for user-actor calls.
+        lead: Option<SessionId>,
+        /// The call.
+        call: HeadCall,
+    },
 }
 
 /// A message from the daemon to a client.
@@ -244,6 +255,8 @@ pub enum Reply {
     Rewound,
     /// Answer to `Shutdown`.
     ShuttingDown,
+    /// Answer to `Heads`.
+    Heads(HeadReply),
 }
 
 /// What `Status` reports.
@@ -297,6 +310,12 @@ pub enum IpcErrorCode {
     NoEngine,
     /// A request value failed validation.
     BadInput,
+    /// The head service refused the call before changing anything.
+    HeadRefused,
+    /// The head does not exist or is not visible to the actor.
+    NoSuchHead,
+    /// Pair lookup or role binding failed.
+    PairError,
     /// Anything else.
     Internal,
 }
@@ -461,6 +480,24 @@ mod tests {
                 id: 14,
                 req: Request::Shutdown,
             },
+            ClientMsg::Request {
+                id: 15,
+                req: Request::Heads {
+                    cap: Some(HeadCap::try_from("0123456789abcdef0123456789abcdef").unwrap()),
+                    lead: None,
+                    call: HeadCall::List,
+                },
+            },
+            ClientMsg::Request {
+                id: 16,
+                req: Request::Heads {
+                    cap: None,
+                    lead: Some(SessionId(7)),
+                    call: HeadCall::Interrupt {
+                        head: crate::hydra::HeadId(2),
+                    },
+                },
+            },
         ];
         insta::assert_json_snapshot!(msgs);
     }
@@ -482,7 +519,7 @@ mod tests {
                     pid: 42,
                     started_at_ms: 1000,
                     data_dir: PathBuf::from("data"),
-                    schema_version: 2,
+                    schema_version: 3,
                     clients: 1,
                     last_seq: Some(EventSeq(3)),
                 })),
@@ -564,6 +601,10 @@ mod tests {
                     kind: "note".into(),
                     payload: serde_json::Value::Null,
                 },
+            },
+            ServerMsg::Response {
+                id: 13,
+                result: Ok(Reply::Heads(HeadReply::Opened)),
             },
             ServerMsg::Bye {
                 reason: IpcError {

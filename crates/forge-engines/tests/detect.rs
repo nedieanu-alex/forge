@@ -54,6 +54,7 @@ fn fake_spec(command: &'static str) -> CliSpec {
         model_args: &[],
         effort_args: &[],
         extra_env: &[],
+        mcp: forge_engines::backend::McpMode::Unsupported,
         plan_usage: PlanUsageMode::Unsupported,
     }
 }

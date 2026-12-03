@@ -8,6 +8,10 @@ use forge_core::agent::{
     StartTurn, TurnCompletion, TurnId, TurnRow,
 };
 use forge_core::engine::{EngineKind, ResumeToken, TurnEnd};
+use forge_core::hydra::{
+    EngineSpec, HeadId, HeadPatch, HeadRecord, HeadSlug, NewHead, NewNotice, Notice, NoticeId,
+    RoleId,
+};
 use forge_core::{
     Event, EventSeq, NewEvent, Project, ProjectId, Session, SessionId, Topic, UnixMs, now_ms,
 };
@@ -327,6 +331,119 @@ fn session_row_by_id(conn: &Connection, session: SessionId) -> Result<SessionRow
     })
 }
 
+type HeadSqlRow = (
+    i64,
+    i64,
+    i64,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+    Option<i64>,
+);
+
+fn head_from_sql(row: HeadSqlRow) -> Result<HeadRecord, StoreError> {
+    let (
+        id,
+        lead,
+        session,
+        slug,
+        role,
+        engine,
+        model,
+        effort,
+        branch,
+        base_oid,
+        merged_tip,
+        pending_message,
+        created_ms,
+        closed_ms,
+    ) = row;
+    Ok(HeadRecord {
+        id: HeadId(id),
+        lead: SessionId(lead),
+        session: SessionId(session),
+        slug: HeadSlug::try_from(slug).map_err(|_| invalid_data("heads.slug"))?,
+        role: RoleId::try_from(role).map_err(|_| invalid_data("heads.role"))?,
+        spec: EngineSpec {
+            engine: parse_enum_text(&engine, "heads.engine")?,
+            model: parse_model(model)?,
+            effort: parse_effort(effort)?,
+        },
+        branch,
+        base_oid,
+        merged_tip,
+        pending_message,
+        created_ms,
+        closed_ms,
+    })
+}
+
+fn read_head_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HeadSqlRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+        r.get(9)?,
+        r.get(10)?,
+        r.get(11)?,
+        r.get(12)?,
+        r.get(13)?,
+    ))
+}
+
+const HEAD_COLUMNS: &str = "id, lead_session_id, session_id, slug, role, engine, model, effort, branch, base_oid, merged_tip, pending_message, created_ms, closed_ms";
+
+fn head_row_by_id(conn: &Connection, head: HeadId) -> Result<HeadRecord, StoreError> {
+    let sql = format!("SELECT {HEAD_COLUMNS} FROM heads WHERE id = ?1");
+    let row = conn
+        .query_row(&sql, params![head.0], read_head_row)
+        .optional()?
+        .ok_or(StoreError::NotFound("head"))?;
+    head_from_sql(row)
+}
+
+type NoticeSqlRow = (i64, i64, i64, String, String, i64, Option<i64>);
+
+fn notice_from_sql(row: NoticeSqlRow) -> Result<Notice, StoreError> {
+    let (id, lead, head, kind, text, created_ms, delivered_ms) = row;
+    Ok(Notice {
+        id: NoticeId(id),
+        lead: SessionId(lead),
+        head: HeadId(head),
+        kind: parse_enum_text(&kind, "head_notices.kind")?,
+        text,
+        created_ms,
+        delivered_ms,
+    })
+}
+
+fn read_notice_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<NoticeSqlRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+    ))
+}
+
+const NOTICE_COLUMNS: &str = "id, lead_session_id, head_id, kind, text, created_ms, delivered_ms";
+
 impl Store for SqliteStore {
     fn schema_version(&self) -> Result<u32, StoreError> {
         current_version(&*self.lock()?)
@@ -449,7 +566,7 @@ impl Store for SqliteStore {
     fn sessions(&self, project: ProjectId) -> Result<Vec<Session>, StoreError> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare_cached(
-            "SELECT id, title, created_at_ms FROM sessions WHERE project_id = ?1 ORDER BY id",
+            "SELECT id, title, created_at_ms FROM sessions WHERE project_id = ?1 \n             AND id NOT IN (SELECT session_id FROM heads) ORDER BY id",
         )?;
         let rows = stmt.query_map(params![project.0], |r| {
             Ok(Session {
@@ -470,7 +587,9 @@ impl Store for SqliteStore {
     fn session_rows(&self, project: ProjectId) -> Result<Vec<SessionRow>, StoreError> {
         let conn = self.lock()?;
         let mut stmt =
-            conn.prepare_cached("SELECT id FROM sessions WHERE project_id = ?1 ORDER BY id")?;
+            conn.prepare_cached(
+            "SELECT id FROM sessions WHERE project_id = ?1 \n             AND id NOT IN (SELECT session_id FROM heads) ORDER BY id",
+        )?;
         let ids = stmt
             .query_map(params![project.0], |r| r.get::<_, i64>(0))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -641,6 +760,126 @@ impl Store for SqliteStore {
         let deleted = conn.execute("DELETE FROM sessions WHERE id = ?1", params![session.0])?;
         if deleted == 0 {
             return Err(StoreError::NotFound("session"));
+        }
+        Ok(())
+    }
+
+    fn create_head(&self, head: &NewHead) -> Result<HeadRecord, StoreError> {
+        let engine_text = enum_text(&head.spec.engine, "heads.engine")?;
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO heads (lead_session_id, session_id, slug, role, engine, model, effort, branch, base_oid, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                head.lead.0,
+                head.session.0,
+                head.slug.as_str(),
+                head.role.as_str(),
+                engine_text,
+                head.spec.model.as_ref().map(ModelId::as_str),
+                head.spec.effort.as_ref().map(EffortLevel::as_str),
+                head.branch,
+                head.base_oid,
+                head.created_ms,
+            ],
+        )?;
+        head_row_by_id(&conn, HeadId(conn.last_insert_rowid()))
+    }
+
+    fn heads(&self, lead: SessionId) -> Result<Vec<HeadRecord>, StoreError> {
+        let conn = self.lock()?;
+        let sql =
+            format!("SELECT {HEAD_COLUMNS} FROM heads WHERE lead_session_id = ?1 ORDER BY id");
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params![lead.0], read_head_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(head_from_sql(row?)?);
+        }
+        Ok(out)
+    }
+
+    fn head(&self, head: HeadId) -> Result<HeadRecord, StoreError> {
+        let conn = self.lock()?;
+        head_row_by_id(&conn, head)
+    }
+
+    fn update_head(&self, head: HeadId, patch: &HeadPatch) -> Result<HeadRecord, StoreError> {
+        let conn = self.lock()?;
+        let mut row = head_row_by_id(&conn, head)?;
+        if let Some(branch) = &patch.branch {
+            row.branch = Some(branch.clone());
+        }
+        if let Some(base_oid) = &patch.base_oid {
+            row.base_oid = Some(base_oid.clone());
+        }
+        if let Some(merged_tip) = &patch.merged_tip {
+            row.merged_tip = Some(merged_tip.clone());
+        }
+        if let Some(pending_message) = &patch.pending_message {
+            row.pending_message = pending_message.clone();
+        }
+        if let Some(closed_ms) = patch.closed_ms {
+            row.closed_ms = Some(closed_ms);
+        }
+        conn.execute(
+            "UPDATE heads SET branch = ?2, base_oid = ?3, merged_tip = ?4, pending_message = ?5, closed_ms = ?6 WHERE id = ?1",
+            params![
+                head.0,
+                row.branch,
+                row.base_oid,
+                row.merged_tip,
+                row.pending_message,
+                row.closed_ms,
+            ],
+        )?;
+        head_row_by_id(&conn, head)
+    }
+
+    fn add_notice(&self, notice: &NewNotice) -> Result<Notice, StoreError> {
+        let kind_text = enum_text(&notice.kind, "head_notices.kind")?;
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO head_notices (lead_session_id, head_id, kind, text, created_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                notice.lead.0,
+                notice.head.0,
+                kind_text,
+                notice.text,
+                notice.created_ms,
+            ],
+        )?;
+        let id = NoticeId(conn.last_insert_rowid());
+        let row = conn
+            .query_row(
+                &format!("SELECT {NOTICE_COLUMNS} FROM head_notices WHERE id = ?1"),
+                params![id.0],
+                read_notice_row,
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound("notice"))?;
+        notice_from_sql(row)
+    }
+
+    fn undelivered_notices(&self, lead: SessionId) -> Result<Vec<Notice>, StoreError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, lead_session_id, head_id, kind, text, created_ms, delivered_ms FROM head_notices WHERE lead_session_id = ?1 AND delivered_ms IS NULL ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![lead.0], read_notice_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(notice_from_sql(row?)?);
+        }
+        Ok(out)
+    }
+
+    fn mark_delivered(&self, ids: &[NoticeId], delivered_ms: UnixMs) -> Result<(), StoreError> {
+        let conn = self.lock()?;
+        for id in ids {
+            conn.execute(
+                "UPDATE head_notices SET delivered_ms = ?2 WHERE id = ?1 AND delivered_ms IS NULL",
+                params![id.0, delivered_ms],
+            )?;
         }
         Ok(())
     }

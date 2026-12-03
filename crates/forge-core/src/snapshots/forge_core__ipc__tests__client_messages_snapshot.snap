@@ -6,7 +6,7 @@ expression: msgs
   {
     "t": "hello",
     "token": "sample-token",
-    "protocol": 2,
+    "protocol": 3,
     "client": "test"
   },
   {
@@ -137,6 +137,31 @@ expression: msgs
     "id": 14,
     "req": {
       "op": "shutdown"
+    }
+  },
+  {
+    "t": "request",
+    "id": 15,
+    "req": {
+      "op": "heads",
+      "cap": "0123456789abcdef0123456789abcdef",
+      "lead": null,
+      "call": {
+        "op": "list"
+      }
+    }
+  },
+  {
+    "t": "request",
+    "id": 16,
+    "req": {
+      "op": "heads",
+      "cap": null,
+      "lead": 7,
+      "call": {
+        "op": "interrupt",
+        "head": 2
+      }
     }
   }
 ]

@@ -365,6 +365,57 @@ impl Store for ControlledStore {
         self.inner.delete_session(session)
     }
 
+    fn create_head(
+        &self,
+        head: &forge_core::hydra::NewHead,
+    ) -> Result<forge_core::hydra::HeadRecord, forge_store::StoreError> {
+        self.inner.create_head(head)
+    }
+
+    fn heads(
+        &self,
+        lead: SessionId,
+    ) -> Result<Vec<forge_core::hydra::HeadRecord>, forge_store::StoreError> {
+        self.inner.heads(lead)
+    }
+
+    fn head(
+        &self,
+        head: forge_core::hydra::HeadId,
+    ) -> Result<forge_core::hydra::HeadRecord, forge_store::StoreError> {
+        self.inner.head(head)
+    }
+
+    fn update_head(
+        &self,
+        head: forge_core::hydra::HeadId,
+        patch: &forge_core::hydra::HeadPatch,
+    ) -> Result<forge_core::hydra::HeadRecord, forge_store::StoreError> {
+        self.inner.update_head(head, patch)
+    }
+
+    fn add_notice(
+        &self,
+        notice: &forge_core::hydra::NewNotice,
+    ) -> Result<forge_core::hydra::Notice, forge_store::StoreError> {
+        self.inner.add_notice(notice)
+    }
+
+    fn undelivered_notices(
+        &self,
+        lead: SessionId,
+    ) -> Result<Vec<forge_core::hydra::Notice>, forge_store::StoreError> {
+        self.inner.undelivered_notices(lead)
+    }
+
+    fn mark_delivered(
+        &self,
+        ids: &[forge_core::hydra::NoticeId],
+        delivered_ms: UnixMs,
+    ) -> Result<(), forge_store::StoreError> {
+        self.inner.mark_delivered(ids, delivered_ms)
+    }
+
     fn kv_get(&self, key: &str) -> Result<Option<String>, forge_store::StoreError> {
         self.inner.kv_get(key)
     }

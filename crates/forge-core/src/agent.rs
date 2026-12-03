@@ -8,6 +8,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{EngineKind, ResumeToken, TokenUsage, TurnEnd};
+use crate::hydra::RecipeId;
 use crate::{NewEvent, Session, SessionId, Topic, UnixMs};
 
 /// The composer mode chosen by the user.
@@ -215,6 +216,8 @@ pub struct SessionSettings {
     pub ask_model: Option<ModelId>,
     /// Optional idle timeout in seconds.
     pub idle_timeout_s: Option<u32>,
+    /// The selected Hydra pair, when this session is pair-led.
+    pub pair: Option<RecipeId>,
 }
 
 impl Default for SessionSettings {
@@ -226,6 +229,7 @@ impl Default for SessionSettings {
             mode: AgentMode::Build,
             ask_model: None,
             idle_timeout_s: None,
+            pair: None,
         }
     }
 }
