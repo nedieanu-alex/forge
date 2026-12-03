@@ -9,6 +9,7 @@ struct Harness {
     ctx: Context,
     shell: Shell,
     time: f64,
+    size: egui::Vec2,
     texts: Vec<String>,
 }
 
@@ -22,6 +23,10 @@ fn collect_text(shape: &Shape, out: &mut Vec<String>) {
 
 impl Harness {
     fn new(ppp: f32) -> Self {
+        Self::new_sized(ppp, vec2(1440.0, 900.0))
+    }
+
+    fn new_sized(ppp: f32, size: egui::Vec2) -> Self {
         let ctx = Context::default();
         ctx.set_pixels_per_point(ppp);
         let shell = Shell::new(&ctx);
@@ -29,6 +34,7 @@ impl Harness {
             ctx,
             shell,
             time: 0.0,
+            size,
             texts: Vec::new(),
         }
     }
@@ -36,7 +42,7 @@ impl Harness {
     fn frame(&mut self, events: Vec<Event>) -> ShellOutput {
         self.time += 0.05;
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
             events,
             ..Default::default()
@@ -212,8 +218,74 @@ fn body_shows_the_code_empty_state_and_layout_toggles_hide_panes() {
 }
 
 #[test]
+fn narrow_window_collapses_heads_and_keeps_the_workspace_wide_enough() {
+    let mut narrow = Harness::new_sized(1.0, vec2(960.0, 630.0));
+    let out = narrow.frame(vec![]);
+    assert!(out.left.is_some());
+    assert!(out.right.is_none(), "the Heads pane collapses at 960 px");
+    assert!(
+        out.center.width() >= 650.0,
+        "the workspace keeps the width the fixed Heads pane took: {:?}",
+        out.center
+    );
+
+    let mut wide = Harness::new(1.0);
+    let out = wide.frame(vec![]);
+    assert!(out.right.is_some(), "wide windows keep the Heads pane");
+}
+
+#[test]
 fn app_kind_labels_and_order() {
     assert_eq!(AppKind::default(), AppKind::Code);
     let labels: Vec<_> = AppKind::ALL.iter().map(|k| k.label()).collect();
     assert_eq!(labels, ["Code", "SEO", "Automations"]);
+}
+
+#[test]
+fn inline_rename_enter_commits_the_title() {
+    use forge_core::agent::{SessionRow, SessionSettings, SessionStatus};
+    use forge_core::{Project, ProjectId, Session, SessionId};
+
+    let mut h = Harness::new(1.0);
+    let now = forge_core::now_ms();
+    let session = SessionId(1);
+    let row = SessionRow {
+        session: Session {
+            id: session,
+            project: ProjectId(1),
+            title: "Old title".to_owned(),
+            created_at_ms: now,
+        },
+        status: SessionStatus::Idle,
+        last_active_ms: now,
+        checkpoint: None,
+        settings: SessionSettings::default(),
+    };
+    {
+        let state = h.shell.agent_state_mut();
+        state.project = Some(Project {
+            id: ProjectId(1),
+            root: std::path::PathBuf::from("project"),
+            name: "project".to_owned(),
+            created_at_ms: now,
+        });
+        state.sessions = vec![row];
+        state.selected = Some(session);
+        state.ui_for(session).rename = Some("New title".to_owned());
+    }
+    h.frame(vec![]);
+    h.frame(vec![]);
+    let key = |pressed| Event::Key {
+        key: Key::Enter,
+        physical_key: Some(Key::Enter),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    h.frame(vec![key(true)]);
+    h.frame(vec![key(false)]);
+    assert!(
+        h.shell.agent_state().session_ui[&session].rename.is_none(),
+        "Enter must finish the inline rename"
+    );
 }

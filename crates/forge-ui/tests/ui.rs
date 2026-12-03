@@ -748,6 +748,7 @@ fn turn_started_clears_draft_after_accepted_send() {
         selected: Some(SessionId(1)),
         ..AgentState::default()
     };
+    state.ui_for(SessionId(1)).transcript_load = forge_ui::agent::state::TranscriptLoad::Loaded;
     state.ui_for(SessionId(1)).draft = "fix the bug".to_owned();
     state.track_send(PortCommandId(9), SessionId(1));
     state.apply(&PortEvent::Command {
@@ -856,6 +857,7 @@ fn reconnect_does_not_duplicate_blocks() {
         selected: Some(SessionId(1)),
         ..AgentState::default()
     };
+    state.ui_for(SessionId(1)).transcript_load = forge_ui::agent::state::TranscriptLoad::Loaded;
     let events = session_text_events(SessionId(1));
     for event in &events {
         state.apply(&PortEvent::Daemon(event.clone()));

@@ -31,6 +31,7 @@ pub enum PortOperation {
     Engines,
     UpdateSession,
     DeleteSession,
+    LoadTranscript,
     /// Read the last opened project root from the store kv (on the link thread).
     LoadLastProject,
 }
@@ -64,6 +65,11 @@ pub enum PortOutcome {
     },
     SessionUpdated {
         session: SessionRow,
+    },
+    /// Stored session-topic events, oldest first.
+    TranscriptLoaded {
+        session: SessionId,
+        events: Vec<Event>,
     },
     /// The last opened project root, if the store kv holds one.
     LastProjectLoaded {
@@ -106,6 +112,8 @@ pub trait AgentPort: Send {
     fn engines(&mut self) -> PortCommandId;
     fn update_session(&mut self, session: SessionId, patch: SessionPatch) -> PortCommandId;
     fn delete_session(&mut self, session: SessionId) -> PortCommandId;
+    /// Load the stored session-topic events once. The reply is `TranscriptLoaded`.
+    fn load_transcript(&mut self, session: SessionId) -> PortCommandId;
     /// Read the last opened project root. The reply is `LastProjectLoaded`.
     fn load_last_project(&mut self) -> PortCommandId;
     /// Persist the opened project root. Fire-and-forget: no outcome comes back.
@@ -336,6 +344,16 @@ impl AgentPort for FakePort {
         self.issue(
             PortOperation::DeleteSession,
             PortOutcome::SessionDeleted { session },
+        )
+    }
+
+    fn load_transcript(&mut self, session: SessionId) -> PortCommandId {
+        self.issue(
+            PortOperation::LoadTranscript,
+            PortOutcome::TranscriptLoaded {
+                session,
+                events: Vec::new(),
+            },
         )
     }
 

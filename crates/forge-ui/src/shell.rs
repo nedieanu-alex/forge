@@ -23,6 +23,9 @@ use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 use crate::title_bar::{TitleBarInput, TitleBarOutput, title_bar};
 use crate::transcript::{TranscriptAction, show_transcript};
 
+/// Below this width the Heads pane collapses so the transcript keeps a usable minimum.
+const RIGHT_PANEL_BREAKPOINT: f32 = 1180.0;
+
 /// The three apps in the title bar's switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AppKind {
@@ -222,7 +225,9 @@ impl Shell {
                 .response
                 .rect
         });
-        let right = self.right_visible.then(|| {
+        let window_width = ui.ctx().input(|input| input.viewport_rect().width());
+        let show_right = self.right_visible && window_width >= RIGHT_PANEL_BREAKPOINT;
+        let right = show_right.then(|| {
             Panel::right("forge_heads")
                 .resizable(false)
                 .exact_size(self.theme.sizes.right_panel)
@@ -315,6 +320,12 @@ impl Shell {
             if !self.state.engines_requested && self.state.project.is_some() {
                 port.engines();
                 self.state.engines_requested = true;
+            }
+            if let Some(session) = self.state.selected
+                && self.state.transcript_needs_load(session)
+            {
+                let command = port.load_transcript(session);
+                self.state.track_transcript_load(command, session);
             }
             if let Some((session, plan_turn)) = self.pending_approve.take() {
                 let settings = self
