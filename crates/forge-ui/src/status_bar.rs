@@ -2,10 +2,8 @@
 
 use egui::{RichText, Ui, vec2};
 
-use forge_core::agent::SessionStatus;
-
 use crate::agent::port::PortConnection;
-use crate::agent::state::AgentState;
+use crate::agent::state::{AgentState, running_count_including_heads};
 use crate::theme::{Theme, font_regular};
 
 /// Draw the status bar contents into its 24 px strip.
@@ -28,11 +26,7 @@ pub fn show_status_bar(
                         .color(c.text_muted),
                 );
             }
-            let running = state
-                .sessions
-                .iter()
-                .filter(|row| row.status == SessionStatus::Running)
-                .count();
+            let running = running_count_including_heads(state);
             if running > 0 {
                 ui.label(
                     RichText::new(format!("{running} running"))

@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use forge_core::agent::{SessionPatch, StartTurn, TurnId};
+use forge_core::hydra::HeadCall;
 use forge_core::ipc_term::{TermId, TermSize, TermSpec};
 use forge_core::{Event, ProjectId, SessionId, Topic};
 use forge_daemon::client::{Client, TermStream};
@@ -109,6 +110,12 @@ enum LinkCommand {
         id: PortCommandId,
         terminal: TermId,
     },
+    // Hydra head operations (M4 S5); grouped and additive beside the terminal group.
+    Heads {
+        id: PortCommandId,
+        lead: SessionId,
+        call: HeadCall,
+    },
 }
 
 impl LinkCommand {
@@ -136,11 +143,12 @@ impl LinkCommand {
             LinkCommand::TermResize { .. } => PortOperation::TermResize,
             LinkCommand::TermSubscribe { .. } => PortOperation::TermSubscribe,
             LinkCommand::TermSnapshot { .. } => PortOperation::TermSnapshot,
+            LinkCommand::Heads { .. } => PortOperation::Heads,
         }
     }
 
     fn id(&self) -> PortCommandId {
-        match *self {
+        match self {
             LinkCommand::Stop => PortCommandId(0),
             LinkCommand::OpenProject { id, .. }
             | LinkCommand::ListSessions { id, .. }
@@ -160,7 +168,8 @@ impl LinkCommand {
             | LinkCommand::TermResize { id, .. }
             | LinkCommand::TermSubscribe { id, .. }
             | LinkCommand::TermSnapshot { id, .. }
-            | LinkCommand::Engines { id } => id,
+            | LinkCommand::Heads { id, .. }
+            | LinkCommand::Engines { id } => *id,
             LinkCommand::SaveLastProject { .. } | LinkCommand::SaveProjectLayout { .. } => {
                 PortCommandId(0)
             }
@@ -487,6 +496,10 @@ impl AgentPort for AgentLink {
         self.issue(|id| LinkCommand::TermSnapshot { id, terminal })
     }
 
+    fn head_call(&mut self, lead: SessionId, call: HeadCall) -> PortCommandId {
+        self.issue(|id| LinkCommand::Heads { id, lead, call })
+    }
+
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent> {
         let deadline = Instant::now() + budget;
         let mut out = Vec::new();
@@ -758,6 +771,11 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
                     data,
                 })
                 .map_err(|e| e.to_string()),
+            LinkCommand::Heads { lead, call, .. } => client
+                .heads(None, Some(lead), call)
+                .await
+                .map(|reply| PortOutcome::Heads { lead, reply })
+                .map_err(|e| e.to_string()),
             LinkCommand::LoadTranscript { .. }
             | LinkCommand::LoadLastProject { .. }
             | LinkCommand::SaveLastProject { .. }
@@ -810,6 +828,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&empty);
     }
     use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
     use std::time::Instant;
 
     use forge_core::agent::AgentMode;
@@ -824,9 +843,15 @@ mod tests {
 
     use super::*;
 
-    struct NoopInterrupt;
-    impl TurnInterrupt for NoopInterrupt {
-        fn interrupt(&self) {}
+    #[derive(Debug)]
+    struct FlagInterrupt {
+        interrupted: Arc<AtomicBool>,
+    }
+
+    impl TurnInterrupt for FlagInterrupt {
+        fn interrupt(&self) {
+            self.interrupted.store(true, Ordering::SeqCst);
+        }
     }
 
     #[derive(Debug)]
@@ -838,23 +863,26 @@ mod tests {
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<EngineInfo>> + Send + 'a>>
         {
             Box::pin(async move {
-                vec![EngineInfo {
-                    kind: EngineKind::Claude,
-                    command: "fake-claude".to_owned(),
-                    installed: true,
-                    version: None,
-                    capabilities: Capabilities {
-                        streaming_text: true,
-                        thinking: false,
-                        tool_calls: false,
-                        usage: false,
-                        exact_cost: false,
-                        resume: true,
-                        plan_usage: false,
-                        effort: true,
-                    },
-                    model_choices: Vec::new(),
-                }]
+                [EngineKind::Claude, EngineKind::Codex]
+                    .into_iter()
+                    .map(|kind| EngineInfo {
+                        kind,
+                        command: format!("fake-{kind:?}").to_lowercase(),
+                        installed: true,
+                        version: None,
+                        capabilities: Capabilities {
+                            streaming_text: true,
+                            thinking: false,
+                            tool_calls: false,
+                            usage: false,
+                            exact_cost: false,
+                            resume: true,
+                            plan_usage: false,
+                            effort: true,
+                        },
+                        model_choices: Vec::new(),
+                    })
+                    .collect()
             })
         }
 
@@ -862,29 +890,60 @@ mod tests {
             &'a self,
             _project: &'a Path,
             _engine: EngineKind,
-            _req: TurnRequest,
+            req: TurnRequest,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<DrivenTurn, TurnDriverError>> + Send + 'a>,
         > {
             Box::pin(async move {
                 let (tx, rx) = mpsc::channel(8);
+                let interrupted = Arc::new(AtomicBool::new(false));
+                let turn_interrupted = Arc::clone(&interrupted);
                 tokio::spawn(async move {
-                    let _ = tx
-                        .send(EngineEvent::TextDelta {
-                            text: "1. first step
+                    if req.prompt.contains("SPAWN_HEAD")
+                        && let Some(attach) = req.mcp.clone()
+                        && let Ok(client) = Client::connect(
+                            &forge_paths::DataDir::from_flag(&attach.data_dir)
+                                .expect("mcp data dir"),
+                            "hydra-link-fake",
+                        )
+                        .await
+                    {
+                        // This is the same daemon boundary the MCP server uses: the lead's
+                        // turn-scoped capability creates the head, never a user token.
+                        let create =
+                            forge_core::hydra::HeadCall::Create(forge_core::hydra::CreateHead {
+                                role: forge_core::hydra::RoleId::try_from("worker")
+                                    .expect("worker role"),
+                                brief: "HANG_HEAD".to_owned(),
+                                name: Some("link-ui".to_owned()),
+                            });
+                        let _ = client.heads(Some(attach.cap), None, create).await;
+                    }
+                    if req.prompt.contains("HANG_HEAD") {
+                        while !interrupted.load(Ordering::SeqCst) {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    } else {
+                        let _ = tx
+                            .send(EngineEvent::TextDelta {
+                                text: "1. first step
 2. second step"
-                                .to_owned(),
-                        })
-                        .await;
-                    let _ = tx
-                        .send(EngineEvent::Exited {
-                            outcome: TurnEnd::Completed { exit_code: Some(0) },
-                        })
-                        .await;
+                                    .to_owned(),
+                            })
+                            .await;
+                    }
+                    let outcome = if interrupted.load(Ordering::SeqCst) {
+                        TurnEnd::Interrupted
+                    } else {
+                        TurnEnd::Completed { exit_code: Some(0) }
+                    };
+                    let _ = tx.send(EngineEvent::Exited { outcome }).await;
                 });
                 Ok(DrivenTurn {
                     events: rx,
-                    interrupt: Arc::new(NoopInterrupt),
+                    interrupt: Arc::new(FlagInterrupt {
+                        interrupted: turn_interrupted,
+                    }),
                 })
             })
         }
@@ -1344,6 +1403,101 @@ mod tests {
                 PortOutcome::SessionUpdated { session: ref row } if row.settings.mode == AgentMode::Ask
             ),
             "session settings persist per session"
+        );
+    }
+
+    #[test]
+    fn hydra_link_pair_turn_spawns_head_and_interrupt_pauses() {
+        use forge_core::agent::SessionPatch;
+        use forge_core::hydra::{HeadCall, HeadPhase, RecipeId};
+
+        let data = scratch("hydra_link_pair");
+        let _daemon = InProcessDaemon::start(&data);
+        let project_root = data.root().join("hydra-project");
+        std::fs::create_dir_all(&project_root).expect("project dir");
+        git(&project_root, &["init", "-b", "main"]);
+        git(&project_root, &["config", "user.email", "test@example.com"]);
+        git(&project_root, &["config", "user.name", "test"]);
+        std::fs::write(project_root.join("tracked.txt"), "one").expect("write");
+        git(&project_root, &["add", "tracked.txt"]);
+        git(&project_root, &["commit", "-m", "initial"]);
+
+        let mut port = AgentLink::connect(&data);
+        let mut state = forge_ui::agent::state::AgentState::default();
+        port.open_project(project_root);
+        assert!(
+            pump(&mut port, &mut state, 15, |s| s.project.is_some()),
+            "project never opened"
+        );
+        port.create_session(state.project.as_ref().expect("project").id);
+        assert!(
+            pump(&mut port, &mut state, 10, |s| s.selected.is_some()),
+            "session never created"
+        );
+        let lead = state.selected.expect("lead session");
+        let mut settings = state
+            .sessions
+            .iter()
+            .find(|row| row.session.id == lead)
+            .map(|row| row.settings.clone())
+            .unwrap_or_default();
+        settings.pair = Some(RecipeId::try_from("opus-codex").expect("recipe"));
+        port.update_session(
+            lead,
+            SessionPatch {
+                title: None,
+                settings: Some(settings.clone()),
+            },
+        );
+        assert!(
+            pump(&mut port, &mut state, 10, |s| {
+                s.sessions
+                    .iter()
+                    .find(|row| row.session.id == lead)
+                    .is_some_and(|row| row.settings.pair.is_some())
+            }),
+            "pair setting never persisted"
+        );
+
+        port.start_turn(forge_ui::agent::state::build_start_turn(
+            lead,
+            "SPAWN_HEAD".to_owned(),
+            &settings,
+            Vec::new(),
+            None,
+        ));
+        assert!(
+            pump(&mut port, &mut state, 20, |s| {
+                s.heads.get(&lead).is_some_and(|model| {
+                    model
+                        .rows()
+                        .any(|head| head.row.phase == HeadPhase::Running)
+                })
+            }),
+            "the lead turn never spawned a running head into UI state"
+        );
+        let head = state
+            .heads
+            .get(&lead)
+            .and_then(|model| model.rows().next())
+            .expect("head row")
+            .row
+            .id;
+        assert!(
+            state.sessions.iter().all(|row| row.session.id == lead),
+            "the implementation-detail head session leaked into the sidebar: {:?}",
+            state.sessions
+        );
+
+        port.head_call(lead, HeadCall::Interrupt { head });
+        assert!(
+            pump(&mut port, &mut state, 15, |s| {
+                s.heads
+                    .get(&lead)
+                    .and_then(|model| model.head(head))
+                    .is_some_and(|head| head.row.phase == HeadPhase::Paused)
+            }),
+            "interrupt did not pause the head in UI state"
         );
     }
 }

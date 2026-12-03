@@ -1080,8 +1080,9 @@ fn heads_panel_is_empty_state() {
         )),
         ..Default::default()
     };
+    let mut state = forge_ui::agent::state::AgentState::default();
     let mut full = ctx.run_ui(input, |ui| {
-        forge_ui::heads_panel::show_heads_panel(ui, &theme, false);
+        forge_ui::heads_panel::show_heads_panel(ui, &theme, &mut state);
     });
     full.textures_delta.clear();
     fn collect(shape: &egui::epaint::Shape, out: &mut Vec<String>) {

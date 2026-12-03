@@ -6,7 +6,7 @@ use forge_core::{ProjectId, SessionId, now_ms};
 
 use crate::agent::state::AgentState;
 use crate::composer::{ComposerOutput, show_composer};
-use crate::heads_panel::show_heads_panel;
+use crate::heads_panel::{HeadsAction, show_heads_panel};
 use crate::theme::{Theme, font_medium, font_regular};
 use crate::transcript::{TranscriptAction, show_transcript};
 
@@ -25,6 +25,7 @@ pub struct RightPanelOutput {
     pub approve_plan: Option<(SessionId, u32)>,
     pub rewind: Option<(SessionId, u32)>,
     pub new_session: bool,
+    pub heads_actions: Vec<HeadsAction>,
 }
 
 fn tab(ui: &mut Ui, theme: &Theme, active: bool, label: &str) -> bool {
@@ -169,6 +170,7 @@ fn agent_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState, rect: Rect) -
     state.focus_composer = false;
     let engines = state.engines.clone();
     let any_installed = state.any_engine_installed() || engines.is_empty();
+    let heads = state.heads.get(&session_id).cloned();
     if let Some(session_ui) = state.selected_ui() {
         let composer = show_composer(
             &mut composer_ui,
@@ -178,6 +180,7 @@ fn agent_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState, rect: Rect) -
             &engines,
             any_installed,
             focus,
+            heads.as_ref(),
         );
         output.composer = Some((session_id, composer));
     }
@@ -257,10 +260,14 @@ pub fn show_right_panel(
             );
             if sample_mode {
                 crate::sample::sample_heads(&mut body_ui, theme);
+                RightPanelOutput::default()
             } else {
-                show_heads_panel(&mut body_ui, theme, false);
+                let heads_actions = show_heads_panel(&mut body_ui, theme, state);
+                RightPanelOutput {
+                    heads_actions,
+                    ..RightPanelOutput::default()
+                }
             }
-            RightPanelOutput::default()
         }
     }
 }

@@ -14,7 +14,8 @@ use crate::agent::state::AgentState;
 use crate::agent::{AgentPort, PortEvent};
 use crate::composer::{ComposerOutput, show_composer};
 use crate::copy;
-use crate::heads_panel::show_heads_panel;
+use crate::heads::diff_view::show_diff_view;
+use crate::heads_panel::{HeadsAction, head_action_call, show_heads_panel};
 use crate::ide::{
     IdeAction, IdeLayout, IdeProject, LayoutMode, PanelVisibility, ProjectLayoutState,
 };
@@ -147,6 +148,13 @@ impl Shell {
         shell
     }
 
+    /// Open the sample head diff. Used only by the hidden screenshot path.
+    pub fn open_sample_heads_diff(&mut self) {
+        if self.sample_mode {
+            self.state.diff_view = Some(crate::sample::sample_diff_view());
+        }
+    }
+
     /// The active theme.
     pub fn theme(&self) -> &Theme {
         &self.theme
@@ -261,6 +269,9 @@ impl Shell {
     }
 
     fn right_visible_for_width(&self, ctx: &egui::Context) -> bool {
+        if self.sample_mode {
+            return true;
+        }
         self.right_visible
             && ctx.input(|input| input.viewport_rect().width()) >= RIGHT_PANEL_BREAKPOINT
     }
@@ -357,27 +368,68 @@ impl Shell {
                 .response
                 .rect
         });
-        let right = (!ide_mode && self.right_visible_for_width(ui.ctx())).then(|| {
+        let mut heads_actions = Vec::new();
+        let show_right = !ide_mode && self.right_visible_for_width(ui.ctx());
+        // Hidden screenshots run on a scaled, invisible window where egui's right panel can be
+        // placed outside the captured surface. Sample mode therefore draws the same panel in a
+        // clipped child ui below; the real app keeps the native panel path.
+        let right = (show_right && !self.sample_mode).then(|| {
             Panel::right("forge_heads")
                 .resizable(false)
                 .exact_size(self.theme.sizes.right_panel)
                 .show_separator_line(false)
                 .frame(Frame::new().fill(c.panel))
                 .show(ui, |ui| {
-                    if self.sample_mode {
-                        self.sample_heads_panel(ui);
-                    } else {
-                        show_heads_panel(ui, &self.theme, false);
-                    }
+                    heads_actions = show_heads_panel(ui, &self.theme, &mut self.state);
                 })
                 .response
                 .rect
         });
         let center = CentralPanel::no_frame()
             .frame(Frame::new().fill(c.bg))
-            .show(ui, |ui| self.center_panel(ui))
+            .show(ui, |ui| {
+                if show_right && self.sample_mode {
+                    let max = ui.max_rect();
+                    let width = (max.width() - self.theme.sizes.right_panel).max(320.0);
+                    let rect = egui::Rect::from_min_max(
+                        max.min,
+                        egui::pos2(max.left() + width, max.bottom()),
+                    );
+                    let mut center_ui =
+                        ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
+                    center_ui.shrink_clip_rect(rect);
+                    self.center_panel(&mut center_ui);
+                } else {
+                    self.center_panel(ui);
+                }
+            })
             .response
             .rect;
+        let right = if show_right && self.sample_mode {
+            let width = self
+                .theme
+                .sizes
+                .right_panel
+                .min((center.width() - 320.0).max(0.0));
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(center.right() - width, center.top()),
+                egui::pos2(center.right(), status.top()),
+            );
+            ui.painter().rect_filled(rect, 0.0, c.panel);
+            ui.painter()
+                .vline(rect.left(), rect.y_range(), Stroke::new(1.0, c.border));
+            let mut heads_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+            );
+            heads_ui.shrink_clip_rect(rect);
+            heads_actions = show_heads_panel(&mut heads_ui, &self.theme, &mut self.state);
+            Some(rect)
+        } else {
+            right
+        };
+        self.apply_heads_actions(heads_actions);
 
         ui.painter().hline(
             status.x_range(),
@@ -478,6 +530,18 @@ impl Shell {
                 let command = port.load_transcript(session);
                 self.state.track_transcript_load(command, session);
             }
+            if let Some(session) = self.state.selected {
+                let pair_on = self
+                    .state
+                    .sessions
+                    .iter()
+                    .find(|row| row.session.id == session)
+                    .and_then(|row| row.settings.pair.as_ref())
+                    .is_some();
+                if pair_on && self.state.heads_requested.insert(session) {
+                    port.head_call(session, forge_core::hydra::HeadCall::List);
+                }
+            }
             if let Some((session, plan_turn)) = self.pending_approve.take() {
                 let settings = self
                     .state
@@ -575,6 +639,7 @@ impl Shell {
     }
 
     fn apply_ide_output(&mut self, output: crate::ide::IdeOutput) {
+        self.apply_heads_actions(output.right.heads_actions.clone());
         for action in output.actions {
             match action {
                 IdeAction::OpenFile(_) => {
@@ -742,6 +807,27 @@ impl Shell {
                                 .color(c.text_2),
                         );
                     });
+                if let Some(pair) = row
+                    .settings
+                    .pair
+                    .as_ref()
+                    .and_then(forge_core::hydra::builtin_recipe)
+                {
+                    for text in [pair.label.clone(), "own worktree".to_owned()] {
+                        Frame::new()
+                            .fill(c.surface)
+                            .stroke(Stroke::new(1.0, c.border_strong))
+                            .corner_radius(CornerRadius::same(self.theme.radii.r6))
+                            .inner_margin(Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(text)
+                                        .font(font_regular(self.theme.text.chip))
+                                        .color(c.text_2),
+                                );
+                            });
+                    }
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(18.0);
                     if let Some(checkpoint) = row.checkpoint {
@@ -772,6 +858,22 @@ impl Shell {
                 });
             });
             ui.add_space(4.0);
+        }
+
+        // A head diff replaces the centre pane while open. It is read-only and closes back
+        // to the transcript; the head card remains visible in the right panel.
+        if self.state.diff_view.is_some() {
+            let rect = egui::Rect::from_min_max(ui.cursor().min, ui.max_rect().max);
+            let mut diff_ui =
+                ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
+            let mut close = false;
+            if let Some(view) = self.state.diff_view.as_mut() {
+                close = show_diff_view(&mut diff_ui, &self.theme, view);
+            }
+            if close {
+                self.state.diff_view = None;
+            }
+            return;
         }
 
         // Transcript, then composer pinned to the bottom.
@@ -857,6 +959,7 @@ impl Shell {
         self.state.focus_composer = false;
         let engines = self.state.engines.clone();
         let any_installed = self.state.any_engine_installed() || engines.is_empty();
+        let heads = self.state.heads.get(&session_id).cloned();
         let mut output = ComposerOutput::default();
         if let Some(session_ui) = self.state.selected_ui() {
             output = show_composer(
@@ -867,9 +970,27 @@ impl Shell {
                 &engines,
                 any_installed,
                 focus,
+                heads.as_ref(),
             );
         }
         self.apply_composer_output(session_id, output);
+    }
+
+    fn apply_heads_actions(&mut self, actions: Vec<HeadsAction>) {
+        for action in actions {
+            let lead = match &action {
+                HeadsAction::Interrupt { lead, .. }
+                | HeadsAction::Send { lead, .. }
+                | HeadsAction::Diff { lead, .. }
+                | HeadsAction::Open { lead, .. }
+                | HeadsAction::Close { lead, .. } => *lead,
+            };
+            if let Some(call) = head_action_call(&action)
+                && let Some(port) = &mut self.port
+            {
+                port.head_call(lead, call);
+            }
+        }
     }
 
     fn apply_composer_output(&mut self, session_id: SessionId, output: ComposerOutput) {
@@ -909,7 +1030,20 @@ impl Shell {
                 row.settings = settings;
             }
         }
-        if output.stop {
+        if output.stop_all {
+            let head_ids = self
+                .state
+                .heads
+                .get(&session_id)
+                .map(|model| model.running_ids())
+                .unwrap_or_default();
+            if let Some(port) = &mut self.port {
+                for head in head_ids {
+                    port.head_call(session_id, forge_core::hydra::HeadCall::Interrupt { head });
+                }
+            }
+        }
+        if output.stop || output.stop_all {
             let turn = self
                 .state
                 .session_ui
@@ -958,11 +1092,6 @@ impl Shell {
         if let Some(id) = self.state.selected {
             self.state.ui_for(id).attachments.push(path);
         }
-    }
-
-    /// Sample heads cards (screenshot/tests only).
-    fn sample_heads_panel(&mut self, ui: &mut Ui) {
-        crate::sample::sample_heads(ui, &self.theme);
     }
 }
 

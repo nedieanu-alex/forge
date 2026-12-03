@@ -9,7 +9,10 @@ use forge_core::engine::TurnEnd;
 use forge_core::ipc::EngineInfo;
 use forge_core::{Event, Project, SessionId, Topic};
 
-use crate::agent::port::{PortEvent, PortOperation, PortOutcome};
+use crate::heads::diff_view::DiffViewState;
+use crate::heads::model::{HeadsModel, head_display_name, role_verb};
+
+use crate::agent::port::{PortConnection, PortEvent, PortOperation, PortOutcome};
 use crate::transcript::{TranscriptModel, VirtualList};
 
 /// Where one session's stored transcript is in its load lifecycle.
@@ -125,6 +128,12 @@ pub struct AgentState {
     pub pending_open_root: Option<PathBuf>,
     /// Whether the last-project kv was ever requested (the shell asks once per run).
     pub last_project_requested: bool,
+    /// Hydra head state by lead session.
+    pub heads: HashMap<SessionId, HeadsModel>,
+    /// Leads whose head list was requested since this UI process started.
+    pub heads_requested: std::collections::HashSet<SessionId>,
+    /// Open centre-pane diff view.
+    pub diff_view: Option<DiffViewState>,
 }
 
 impl Default for AgentState {
@@ -149,6 +158,9 @@ impl Default for AgentState {
             deleted_sessions: std::collections::HashSet::new(),
             pending_open_root: None,
             last_project_requested: false,
+            heads: HashMap::new(),
+            heads_requested: std::collections::HashSet::new(),
+            diff_view: None,
         }
     }
 }
@@ -157,6 +169,14 @@ fn topic_session(topic: &Topic) -> Option<SessionId> {
     topic
         .as_str()
         .strip_prefix("session:")
+        .and_then(|rest| rest.parse::<i64>().ok())
+        .map(SessionId)
+}
+
+fn topic_heads(topic: &Topic) -> Option<SessionId> {
+    topic
+        .as_str()
+        .strip_prefix("heads:")
         .and_then(|rest| rest.parse::<i64>().ok())
         .map(SessionId)
 }
@@ -207,10 +227,7 @@ impl AgentState {
 
     /// Running turn count across sessions, for the title-bar chip and status bar.
     pub fn running_count(&self) -> usize {
-        self.sessions
-            .iter()
-            .filter(|row| row.status == SessionStatus::Running)
-            .count()
+        running_count_including_heads(self)
     }
 
     /// Engine info by kind.
@@ -226,7 +243,14 @@ impl AgentState {
     /// Fold one drained port event into the state.
     pub fn apply(&mut self, event: &PortEvent) {
         match event {
-            PortEvent::Connection(connection) => self.connection = connection.clone(),
+            PortEvent::Connection(connection) => {
+                if matches!(connection, PortConnection::Connected { .. }) {
+                    // A reconnect reuses the same event seqs, but head snapshots are command
+                    // responses rather than topic replay; ask for them once per connection.
+                    self.heads_requested.clear();
+                }
+                self.connection = connection.clone();
+            }
             PortEvent::Command {
                 id,
                 operation,
@@ -291,6 +315,35 @@ impl AgentState {
                 let ui = self.ui_for(session);
                 ui.sending = false;
                 ui.last_error = Some(message.clone());
+            }
+            return;
+        }
+        if operation == PortOperation::Heads {
+            match result {
+                Ok(PortOutcome::Heads { lead, reply }) => match reply {
+                    forge_core::hydra::HeadReply::Listed(view) => {
+                        self.heads
+                            .entry(*lead)
+                            .or_default()
+                            .apply_list(view.clone());
+                    }
+                    forge_core::hydra::HeadReply::Diff(diff) => {
+                        self.diff_view = Some(DiffViewState::new(diff.clone()));
+                    }
+                    forge_core::hydra::HeadReply::Interrupted(row)
+                    | forge_core::hydra::HeadReply::Sent(row) => {
+                        self.heads.entry(*lead).or_default().apply_event(
+                            &forge_core::hydra::HeadEvent::Created { head: row.clone() },
+                        );
+                    }
+                    _ => {}
+                },
+                Err(message) => {
+                    if let Some(id) = self.selected {
+                        self.ui_for(id).last_error = Some(message.clone());
+                    }
+                }
+                _ => {}
             }
             return;
         }
@@ -362,8 +415,17 @@ impl AgentState {
 
     fn replace_row(&mut self, row: SessionRow) {
         // Replayed or foreign updates must not mutate the sidebar: rows of another project
-        // never appear, and a session deleted here stays deleted.
+        // never appear, head sessions stay inside the Heads panel, and a session deleted
+        // here stays deleted.
         if self.deleted_sessions.contains(&row.session.id) {
+            return;
+        }
+        if self
+            .heads
+            .values()
+            .flat_map(|model| model.rows())
+            .any(|head| head.row.session == row.session.id)
+        {
             return;
         }
         if let Some(project) = &self.project
@@ -458,9 +520,36 @@ impl AgentState {
         {
             self.no_checkpoints = true;
         }
+        if let Some(lead) = topic_heads(&event.topic) {
+            if let Ok(head_event) =
+                serde_json::from_value::<forge_core::hydra::HeadEvent>(event.payload.clone())
+            {
+                self.heads.entry(lead).or_default().apply_event(&head_event);
+                // Head sessions are implementation details of the pair. They must never
+                // become sidebar sessions even though the store emits ordinary rows for them.
+                let head_sessions = self
+                    .heads
+                    .values()
+                    .flat_map(|model| model.rows().map(|head| head.row.session))
+                    .collect::<std::collections::HashSet<_>>();
+                self.sessions
+                    .retain(|row| !head_sessions.contains(&row.session.id));
+            }
+            return;
+        }
         let Some(session) = topic_session(&event.topic) else {
             return;
         };
+        if event.kind.starts_with("engine.")
+            && let Ok(engine_event) =
+                serde_json::from_value::<forge_core::engine::EngineEvent>(event.payload.clone())
+        {
+            for model in self.heads.values_mut() {
+                if model.apply_engine_event(session, &engine_event) {
+                    break;
+                }
+            }
+        }
         // Once a project is open, events of sessions it does not contain are foreign or
         // long-deleted: folding them would build transcript state for every session ever.
         if self.project.is_some() && !self.sessions.iter().any(|row| row.session.id == session) {
@@ -476,6 +565,52 @@ impl AgentState {
                 .insert(event.seq.0, event.clone());
         }
     }
+}
+
+/// Running agents visible to the UI: ordinary running sessions plus running Hydra heads.
+/// Head sessions are hidden from the session list, so counting both does not double count them.
+pub fn running_count_including_heads(state: &AgentState) -> usize {
+    let sessions = state
+        .sessions
+        .iter()
+        .filter(|row| row.status == SessionStatus::Running)
+        .count();
+    sessions
+        + state
+            .heads
+            .values()
+            .map(HeadsModel::running_count)
+            .sum::<usize>()
+}
+
+/// Compact Hydra status text for the composer status slot.
+pub fn hydra_status_text(lead_running: bool, model: &HeadsModel) -> Option<String> {
+    model.rows().next()?;
+    fn urgency(phase: forge_core::hydra::HeadPhase) -> u8 {
+        use forge_core::hydra::HeadPhase;
+        match phase {
+            HeadPhase::Escaped | HeadPhase::Failed => 0,
+            HeadPhase::Running => 1,
+            HeadPhase::Paused => 2,
+            HeadPhase::Done => 3,
+            HeadPhase::Closed => 4,
+        }
+    }
+    let mut rows = model.rows().collect::<Vec<_>>();
+    rows.sort_by_key(|head| (urgency(head.row.phase), head.row.id));
+    let mut parts = vec![if lead_running {
+        "Lead working".to_owned()
+    } else {
+        "Lead waiting".to_owned()
+    }];
+    for head in rows.into_iter().take(3) {
+        parts.push(format!(
+            "{} {}",
+            head_display_name(&head.row),
+            role_verb(model, &head.row)
+        ));
+    }
+    Some(parts.join(" · "))
 }
 
 /// Split sessions into the sidebar's Active (running or waiting) and Earlier groups.
@@ -547,6 +682,8 @@ pub enum StatusSlot {
     PlanWaiting,
     /// A turn is running: elapsed seconds and tool calls so far.
     Running { seconds: u64, tool_calls: usize },
+    /// A Hydra pair's lead and head summary; the row owns a Stop all button.
+    Hydra { text: String },
     /// The last turn failed or was stopped.
     Error(String),
 }
