@@ -137,29 +137,74 @@ pub async fn install_codegraph(
     install_inner(data, &source, options, pin, None).await
 }
 
-/// The production source and pin. `FORGE_INDEX_INSTALL_SOURCE` (plus `_SHA256` and `_SIZE`)
-/// is a hidden test hook that retargets the download at a loopback fake release server: the
-/// HTTPS-or-loopback rule still applies, the override is read per install call, and nothing
-/// in production sets it. Tests need it because the compile-time pin can never match a fake
-/// archive's digest.
-fn production_source_and_pin() -> Result<(InstallSource, PinSpec), IndexError> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InstallOverride {
+    base_url: String,
+    sha256: Option<String>,
+    size: Option<u64>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn install_override_enabled() -> bool {
+    true
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn install_override_enabled() -> bool {
+    false
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn env_install_override() -> Result<Option<InstallOverride>, IndexError> {
+    let Ok(base_url) = std::env::var("FORGE_INDEX_INSTALL_SOURCE") else {
+        return Ok(None);
+    };
+    let sha256 = std::env::var("FORGE_INDEX_INSTALL_SHA256").ok();
+    let size = match std::env::var("FORGE_INDEX_INSTALL_SIZE") {
+        Ok(size) => Some(size.parse().map_err(|_| {
+            IndexError::Refused("FORGE_INDEX_INSTALL_SIZE is not a byte count".into())
+        })?),
+        Err(_) => None,
+    };
+    Ok(Some(InstallOverride {
+        base_url,
+        sha256,
+        size,
+    }))
+}
+
+#[cfg(not(any(test, feature = "test-support")))]
+fn env_install_override() -> Result<Option<InstallOverride>, IndexError> {
+    Ok(None)
+}
+
+fn resolve_source_and_pin(
+    allow_override: bool,
+    install_override: Option<InstallOverride>,
+) -> Result<(InstallSource, PinSpec), IndexError> {
     let pin = current_pin().ok_or_else(|| {
         IndexError::Refused("CodeGraph has no pinned build for this platform".into())
     })?;
     let mut spec = PinSpec::from(pin);
     let mut source = InstallSource::production();
-    if let Ok(base) = std::env::var("FORGE_INDEX_INSTALL_SOURCE") {
-        source = InstallSource::new(base)?;
-        if let Ok(sha256) = std::env::var("FORGE_INDEX_INSTALL_SHA256") {
+    if allow_override && let Some(install_override) = install_override {
+        source = InstallSource::new(install_override.base_url)?;
+        if let Some(sha256) = install_override.sha256 {
             spec.sha256 = sha256;
         }
-        if let Ok(size) = std::env::var("FORGE_INDEX_INSTALL_SIZE") {
-            spec.size = size.parse().map_err(|_| {
-                IndexError::Refused("FORGE_INDEX_INSTALL_SIZE is not a byte count".into())
-            })?;
+        if let Some(size) = install_override.size {
+            spec.size = size;
         }
     }
     Ok((source, spec))
+}
+
+/// The production source and pin. `FORGE_INDEX_INSTALL_SOURCE` (plus `_SHA256` and `_SIZE`)
+/// exists only in test-support builds, where it retargets the download at a loopback fake
+/// release server: the HTTPS-or-loopback rule still applies and the override is read per
+/// install call. Production builds do not read those variables.
+fn production_source_and_pin() -> Result<(InstallSource, PinSpec), IndexError> {
+    resolve_source_and_pin(install_override_enabled(), env_install_override()?)
 }
 
 /// Install pinned CodeGraph from an explicit source. The network is touched only inside this
@@ -876,6 +921,20 @@ mod tests {
         } else {
             tar_gz_bytes(&[(binary, b"fake codegraph 1.6.7", 0o755)])
         }
+    }
+
+    #[test]
+    fn release_ignores_install_source_env_override() {
+        let pin = current_pin().expect("pin");
+        let ignored = InstallOverride {
+            base_url: "http://127.0.0.1:1".into(),
+            sha256: Some("0".repeat(64)),
+            size: Some(1),
+        };
+        let (source, spec) = resolve_source_and_pin(false, Some(ignored)).expect("production pin");
+        assert_eq!(source.base_url, PRODUCTION_BASE_URL);
+        assert_eq!(spec.sha256, pin.sha256);
+        assert_eq!(spec.size, pin.size);
     }
 
     #[tokio::test]
