@@ -198,13 +198,14 @@ fn tokens_css_matches_theme() {
     number!("size-browser-panel", theme.sizes.browser_panel, "px");
     number!("size-browser-devtools", theme.sizes.browser_devtools, "px");
     number!("size-browser-steer", theme.sizes.browser_steer, "px");
+    number!("size-browser-badge", theme.sizes.browser_badge, "px");
     number!("size-browser-address", theme.sizes.browser_address, "px");
     number!("text-terminal-line", theme.text.terminal_line, "px");
 
     let css = css_tokens();
     assert_eq!(
         css.len(),
-        102,
+        103,
         "token count changed; update the Rust comparison"
     );
     assert_eq!(css, expected);

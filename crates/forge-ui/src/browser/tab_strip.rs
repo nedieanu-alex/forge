@@ -38,7 +38,7 @@ fn fit_label(
 /// Draw the canvas tab strip. User tabs get editable navigation in the toolbar and "×".
 pub fn show_tab_strip(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut BrowserOutput) {
     let c = theme.colors;
-    ui.add_space(theme.space.s8);
+    ui.spacing_mut().item_spacing.x = theme.space.s4;
     ui.add_space(theme.space.s12);
     let _ = pane.selected_tab();
     let tabs = pane.segment_tabs().into_iter().cloned().collect::<Vec<_>>();
@@ -58,8 +58,12 @@ pub fn show_tab_strip(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &
         let measure =
             ui.painter()
                 .layout_no_wrap(label.clone(), font_regular(theme.text.dense), c.text);
-        let width = (measure.size().x + theme.space.s22 * 2.0 + close_reserve)
-            .clamp(theme.sizes.bottom_panel, theme.sizes.sidebar);
+        let width = (measure.size().x
+            + theme.space.s14 * 2.0
+            + theme.sizes.chip_dot_large
+            + theme.space.s8
+            + close_reserve)
+            .min(theme.sizes.sidebar);
         let rect = egui::Rect::from_min_size(ui.cursor().min, vec2(width, theme.sizes.tab_bar));
         let response = ui.interact(
             rect,
@@ -110,7 +114,7 @@ pub fn show_tab_strip(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &
         let color = if active { c.text } else { c.text_muted };
         let max_text = rect.width() - theme.space.s22 * 2.0 - close_reserve;
         let galley = fit_label(ui, &label, font, color, max_text.max(0.0));
-        let x = rect.left() + theme.space.s22;
+        let x = rect.left() + theme.space.s14 + theme.sizes.chip_dot_large + theme.space.s8;
         let y = rect.center().y - galley.size().y / 2.0;
         ui.painter().galley(egui::pos2(x, y), galley, color);
         if has_close {
@@ -147,7 +151,6 @@ pub fn show_tab_strip(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &
             }
         }
         ui.allocate_rect(rect, Sense::hover());
-        ui.add_space(theme.space.s4);
     }
 
     let plus_rect = egui::Rect::from_min_size(

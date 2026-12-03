@@ -1,6 +1,6 @@
 //! Browser toolbar: live/control state, address, device presets and control commands.
 
-use egui::{CornerRadius, Frame, Margin, RichText, Sense, Stroke, StrokeKind, Ui, Widget, vec2};
+use egui::{CornerRadius, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
 use forge_core::browser::{Control, ControlCmd, DevicePreset, HttpUrl};
 
 use super::{BrowserAction, BrowserOutput, BrowserPane, BrowserTabSegment};
@@ -101,38 +101,72 @@ fn device_segmented(
     out: &mut BrowserOutput,
 ) {
     let c = theme.colors;
-    Frame::new()
-        .fill(c.seg_bg)
-        .stroke(Stroke::new(1.0, c.border_strong))
-        .corner_radius(CornerRadius::same(theme.radii.r8))
-        .inner_margin(Margin::same(theme.space.s2 as i8))
-        .show(ui, |ui| {
-            for preset in DevicePreset::ALL {
-                let label = device_label(preset);
-                let selected = preset == active;
-                let text = if selected {
-                    c.text_strong
-                } else {
-                    c.text_muted
-                };
-                let response = egui::Button::new(
-                    RichText::new(label)
-                        .font(font_regular(theme.text.small))
-                        .color(text),
-                )
-                .fill(if selected {
-                    c.border_strong
-                } else {
-                    egui::Color32::TRANSPARENT
-                })
-                .stroke(Stroke::NONE)
-                .corner_radius(CornerRadius::same(theme.radii.r6))
-                .ui(ui);
-                if response.clicked() && !selected {
-                    out.actions.push(BrowserAction::SetDevice { tab, preset });
-                }
-            }
-        });
+    let frame = theme.space.s2;
+    let height = theme.sizes.button;
+    let font = font_regular(theme.text.small);
+    let mut widths = [0.0; DevicePreset::ALL.len()];
+    for (index, preset) in DevicePreset::ALL.into_iter().enumerate() {
+        let galley = ui.painter().layout_no_wrap(
+            device_label(preset).to_owned(),
+            font.clone(),
+            c.text_muted,
+        );
+        widths[index] = galley.size().x + theme.space.s10 * 2.0;
+    }
+    let outer_width = widths.iter().sum::<f32>() + frame * 2.0;
+    let outer = egui::Rect::from_min_size(
+        egui::pos2(ui.cursor().left(), ui.max_rect().center().y - height / 2.0),
+        vec2(outer_width, height),
+    );
+    ui.painter().rect(
+        outer,
+        CornerRadius::same(theme.radii.r8),
+        c.seg_bg,
+        Stroke::new(1.0, c.border_strong),
+        StrokeKind::Inside,
+    );
+    let mut x = outer.left() + frame;
+    let item_height = height - frame * 2.0;
+    for (index, preset) in DevicePreset::ALL.into_iter().enumerate() {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(x, outer.center().y - item_height / 2.0),
+            vec2(widths[index], item_height),
+        );
+        x += widths[index];
+        let selected = preset == active;
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with(("browser_device", tab, index)),
+            Sense::click(),
+        );
+        if response.clicked() && !selected {
+            out.actions.push(BrowserAction::SetDevice { tab, preset });
+        }
+        if selected {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(theme.radii.r6), c.border_strong);
+        } else if response.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(theme.radii.r6), c.hover);
+        }
+        let color = if selected {
+            c.text_strong
+        } else {
+            c.text_muted
+        };
+        let galley =
+            ui.painter()
+                .layout_no_wrap(device_label(preset).to_owned(), font.clone(), color);
+        ui.painter().galley(
+            egui::pos2(
+                rect.center().x - galley.size().x / 2.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            color,
+        );
+    }
+    ui.allocate_rect(outer, Sense::hover());
 }
 
 /// Draw the toolbar row.
@@ -150,20 +184,26 @@ pub fn show_toolbar(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mu
     ui.add_space(theme.space.s14);
 
     if tab.control == Control::Agent {
-        Frame::new()
-            .fill(c.live_bg)
-            .corner_radius(CornerRadius::same(theme.radii.r6))
-            .inner_margin(Margin::symmetric(
-                theme.space.s8 as i8,
-                theme.space.s2 as i8,
-            ))
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new("● LIVE")
-                        .font(font_semibold(theme.text.micro))
-                        .color(c.live_text),
-                );
-            });
+        let font = font_semibold(theme.text.micro);
+        let galley = ui
+            .painter()
+            .layout_no_wrap("● LIVE".to_owned(), font, c.live_text);
+        let height = theme.sizes.browser_badge;
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(ui.cursor().left(), ui.max_rect().center().y - height / 2.0),
+            vec2(galley.size().x + theme.space.s8 * 2.0, height),
+        );
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme.radii.r6), c.live_bg);
+        ui.painter().galley(
+            egui::pos2(
+                rect.center().x - galley.size().x / 2.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            c.live_text,
+        );
+        ui.allocate_rect(rect, Sense::hover());
         ui.add_space(theme.space.s8);
     }
 

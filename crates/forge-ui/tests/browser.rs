@@ -523,3 +523,114 @@ fn page_input_reaches_the_port_after_takeover() {
         *recorded
     );
 }
+
+fn collect_text_positions(shape: &egui::epaint::Shape, out: &mut Vec<(String, Pos2, egui::Vec2)>) {
+    match shape {
+        egui::epaint::Shape::Text(text) => {
+            out.push((text.galley.text().to_owned(), text.pos, text.galley.size()))
+        }
+        egui::epaint::Shape::Vec(shapes) => {
+            for shape in shapes {
+                collect_text_positions(shape, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn sample_browser_text_positions() -> Vec<(String, Pos2, egui::Vec2)> {
+    use egui::{Context, RawInput};
+    use forge_ui::Shell;
+
+    let ctx = Context::default();
+    let mut shell = Shell::new_sample(&ctx);
+    shell.open_sample_browser();
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+        ..Default::default()
+    };
+    let mut full = ctx.run_ui(input, |ui| {
+        shell.show(ui);
+    });
+    full.textures_delta.clear();
+    let mut texts = Vec::new();
+    for clipped in &full.shapes {
+        collect_text_positions(&clipped.shape, &mut texts);
+    }
+    texts
+}
+
+#[test]
+fn devtools_lines_start_below_the_tab_row() {
+    let texts = sample_browser_text_positions();
+    let tab_bottom = ["Console", "Network", "Elements", "Recording"]
+        .into_iter()
+        .filter_map(|label| {
+            texts
+                .iter()
+                .filter(|(text, _, _)| text == label)
+                .map(|(_, pos, size)| pos.y + size.y)
+                .max_by(f32::total_cmp)
+        })
+        .max_by(f32::total_cmp)
+        .expect("devtools tab labels");
+    let first_line = texts
+        .iter()
+        .find(|(text, _, _)| text == "GET /blog?page=2 → 200 · 182 ms")
+        .expect("first console line");
+    assert!(
+        first_line.1.y >= tab_bottom,
+        "first line {:?} overlaps tab row bottom {tab_bottom}",
+        first_line
+    );
+}
+
+#[test]
+fn browser_title_bar_text_does_not_overlap_at_screenshot_width() {
+    let texts = sample_browser_text_positions();
+    let search = texts
+        .iter()
+        .find(|(text, _, _)| text == "Search files, run commands…")
+        .expect("search text");
+    let agents = texts.iter().find(|(text, _, _)| text == "3 agents running");
+    if let Some(agents) = agents {
+        assert!(
+            search.1.x + search.2.x <= agents.1.x,
+            "search text {:?} overlaps agents text {:?}",
+            search,
+            agents
+        );
+    }
+}
+
+#[test]
+fn tab_strip_plus_stays_close_to_the_last_tab() {
+    let texts = sample_browser_text_positions();
+    let last_tab = texts
+        .iter()
+        .find(|(text, _, _)| text == "SEO bot · nedware.ro")
+        .expect("last sample tab");
+    let plus = texts
+        .iter()
+        .find(|(text, pos, _)| text == "+" && pos.y < 90.0)
+        .expect("tab strip plus");
+    let gap = plus.1.x - (last_tab.1.x + last_tab.2.x);
+    assert!(
+        gap < 32.0,
+        "plus is {gap}px after the tab label; canvas geometry expects about 29px"
+    );
+}
+
+#[test]
+fn saved_sign_ins_fits_above_the_status_bar() {
+    let texts = sample_browser_text_positions();
+    let saved = texts
+        .iter()
+        .find(|(text, _, _)| text == "Saved sign-ins: none yet")
+        .expect("saved sign-ins line");
+    let bottom = saved.1.y + saved.2.y;
+    assert!(
+        bottom <= 876.0,
+        "saved sign-ins bottom {bottom} reaches the 24 px status bar"
+    );
+}

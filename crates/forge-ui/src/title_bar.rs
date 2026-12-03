@@ -101,6 +101,29 @@ fn text(ui: &Ui, s: &str, font: egui::FontId, color: Color32) -> Arc<Galley> {
     ui.painter().layout_no_wrap(s.to_owned(), font, color)
 }
 
+fn fit_text(ui: &Ui, s: &str, font: egui::FontId, color: Color32, max_width: f32) -> Arc<Galley> {
+    let full = text(ui, s, font.clone(), color);
+    if full.size().x <= max_width {
+        return full;
+    }
+    let ellipsis = text(ui, "…", font.clone(), color);
+    if ellipsis.size().x > max_width {
+        return text(ui, "", font, color);
+    }
+    let mut best = "";
+    for (index, ch) in s.char_indices() {
+        let end = index + ch.len_utf8();
+        let candidate = &s[..end];
+        let width = text(ui, candidate, font.clone(), color).size().x + ellipsis.size().x;
+        if width <= max_width {
+            best = candidate;
+        } else {
+            break;
+        }
+    }
+    text(ui, &format!("{best}…"), font, color)
+}
+
 fn galley_at(ui: &Ui, rect: Rect, x: f32, g: Arc<Galley>, color: Color32) {
     let y = rect.center().y - g.size().y / 2.0;
     ui.painter().galley(pos2(x, y), g, color);
@@ -782,10 +805,20 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                 right -= chip_width + theme.space.s8;
             }
 
+            let mut show_agents = false;
+            let mut agents_width = 0.0;
             if input.agents_running > 0 {
                 let label = agent_count_label(input.agents_running);
                 let g = text(ui, &label, font_medium(theme.text.chip), c.text_muted);
-                let width = 16.0 + theme.sizes.chip_dot_small + 5.0 + g.size().x;
+                agents_width = 16.0 + theme.sizes.chip_dot_small + 5.0 + g.size().x;
+                let centre_without_agents = right - x;
+                show_agents = !input.browser_open
+                    || centre_without_agents - agents_width - theme.space.s8 >= 300.0;
+            }
+            if show_agents {
+                let label = agent_count_label(input.agents_running);
+                let g = text(ui, &label, font_medium(theme.text.chip), c.text_muted);
+                let width = agents_width;
                 right -= width;
                 let rect = Rect::from_min_size(
                     pos2(right, center_y - CHIP_HEIGHT / 2.0),
@@ -814,50 +847,60 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                 right -= theme.space.s8;
             }
 
-            // Centered search box in whatever room remains; at normal widths it is the canvas width.
+            // Centered search box in whatever room remains. Browser chrome takes priority:
+            // hide the lower-priority agents chip first, then shrink, truncate, or hide search.
             let left_edge = x;
             let right_edge = right;
-            let width = 420.0_f32.min((right_edge - left_edge - 20.0).max(180.0));
-            let center = (left_edge + right_edge) / 2.0;
-            out.search = Rect::from_center_size(pos2(center, center_y), vec2(width, SEARCH_HEIGHT));
-            ui.painter().rect(
-                out.search,
-                CornerRadius::same(theme.radii.r7),
-                c.surface,
-                Stroke::new(1.0, c.border_strong),
-                StrokeKind::Inside,
-            );
-            let search_icon = Rect::from_min_size(
-                pos2(out.search.left() + 9.0, center_y - ICON / 2.0),
-                vec2(ICON, ICON),
-            );
-            draw_search_icon(ui, search_icon, c.text_disabled);
-            let sg = text(
-                ui,
-                "Search files, run commands…",
-                font_regular(theme.text.small),
-                c.text_disabled,
-            );
-            galley_at(
-                ui,
-                out.search,
-                search_icon.right() + 7.0,
-                sg,
-                c.text_disabled,
-            );
-            let key = text(
-                ui,
-                "Ctrl+K",
-                font_regular(theme.text.micro),
-                c.text_disabled,
-            );
-            galley_at(
-                ui,
-                out.search,
-                out.search.right() - key.size().x - 10.0,
-                key,
-                c.text_disabled,
-            );
+            let available = right_edge - left_edge - theme.space.s18;
+            if available >= 200.0 {
+                let width = 420.0_f32.min(available);
+                let center = (left_edge + right_edge) / 2.0;
+                out.search =
+                    Rect::from_center_size(pos2(center, center_y), vec2(width, SEARCH_HEIGHT));
+                ui.painter().rect(
+                    out.search,
+                    CornerRadius::same(theme.radii.r7),
+                    c.surface,
+                    Stroke::new(1.0, c.border_strong),
+                    StrokeKind::Inside,
+                );
+                let search_icon = Rect::from_min_size(
+                    pos2(out.search.left() + 9.0, center_y - ICON / 2.0),
+                    vec2(ICON, ICON),
+                );
+                draw_search_icon(ui, search_icon, c.text_disabled);
+                let key = text(
+                    ui,
+                    "Ctrl+K",
+                    font_regular(theme.text.micro),
+                    c.text_disabled,
+                );
+                let show_key = width >= 280.0;
+                let key_room = if show_key {
+                    key.size().x + theme.space.s10 + 10.0
+                } else {
+                    10.0
+                };
+                let label_x = search_icon.right() + 7.0;
+                let label_width = (out.search.right() - key_room - label_x).max(0.0);
+                let sg = fit_text(
+                    ui,
+                    "Search files, run commands…",
+                    font_regular(theme.text.small),
+                    c.text_disabled,
+                    label_width,
+                );
+                galley_at(ui, out.search, label_x, sg, c.text_disabled);
+                if show_key {
+                    galley_at(
+                        ui,
+                        out.search,
+                        out.search.right() - key.size().x - 10.0,
+                        key,
+                        c.text_disabled,
+                    );
+                }
+            }
 
             out.control_rects = [
                 out.app_rects[0],

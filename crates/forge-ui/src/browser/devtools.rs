@@ -47,99 +47,95 @@ pub fn show_devtools(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane) {
     let Some(tab) = pane.selected_tab() else {
         return;
     };
-    let clip = ui.max_rect();
+    let clip = egui::Rect::from_min_max(ui.cursor().min, ui.max_rect().max);
     let mut body = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(clip)
             .layout(egui::Layout::top_down(egui::Align::LEFT)),
     );
     body.shrink_clip_rect(clip);
-    body.add_space(theme.space.s2);
-    match pane.devtools {
-        DevtoolsTab::Console => {
-            let lines = pane.console.get(&tab.id).cloned().unwrap_or_default();
-            if lines.is_empty() {
-                mono_line(&mut body, theme, "", "No console lines yet", false);
+    egui::ScrollArea::vertical().show(&mut body, |body| {
+        body.add_space(theme.space.s2);
+        match pane.devtools {
+            DevtoolsTab::Console => {
+                let lines = pane.console.get(&tab.id).cloned().unwrap_or_default();
+                if lines.is_empty() {
+                    mono_line(body, theme, "", "No console lines yet", false);
+                }
+                for line in lines {
+                    let warn = line.level == "warn" || line.level == "warning";
+                    mono_line(body, theme, &clock_hms(line.at_ms), &line.text, warn);
+                }
             }
-            for line in lines {
-                let warn = line.level == "warn" || line.level == "warning";
-                mono_line(&mut body, theme, &clock_hms(line.at_ms), &line.text, warn);
+            DevtoolsTab::Network => {
+                let rows = pane.network.get(&tab.id).cloned().unwrap_or_default();
+                if rows.is_empty() {
+                    mono_line(body, theme, "", "No network rows yet", false);
+                }
+                for row in rows {
+                    let status = row
+                        .status
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "…".to_owned());
+                    let ms = row.ms.map(|ms| format!(" · {ms} ms")).unwrap_or_default();
+                    mono_line(
+                        body,
+                        theme,
+                        &clock_hms(row.at_ms),
+                        &format!("{} {} → {}{}", row.method, row.url, status, ms),
+                        false,
+                    );
+                }
             }
-        }
-        DevtoolsTab::Network => {
-            let rows = pane.network.get(&tab.id).cloned().unwrap_or_default();
-            if rows.is_empty() {
-                mono_line(&mut body, theme, "", "No network rows yet", false);
-            }
-            for row in rows {
-                let status = row
-                    .status
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| "…".to_owned());
-                let ms = row.ms.map(|ms| format!(" · {ms} ms")).unwrap_or_default();
+            DevtoolsTab::Elements => {
                 mono_line(
-                    &mut body,
+                    body,
                     theme,
-                    &clock_hms(row.at_ms),
-                    &format!("{} {} → {}{}", row.method, row.url, status, ms),
+                    "",
+                    "Elements shows the agent's snapshot tree with refs.",
+                    false,
+                );
+                mono_line(
+                    body,
+                    theme,
+                    "",
+                    "It is approximate, not a raw DOM tree.",
+                    false,
+                );
+                for step in pane
+                    .view
+                    .steps
+                    .iter()
+                    .filter(|step| step.tab == tab.id)
+                    .rev()
+                    .take(4)
+                {
+                    let mark = match step.outcome {
+                        StepOutcome::Ok => "✓",
+                        StepOutcome::Failed => "×",
+                        StepOutcome::Info | StepOutcome::User => "·",
+                    };
+                    mono_line(
+                        body,
+                        theme,
+                        &clock_hms(step.at_ms),
+                        &format!("{mark} {}", step.what),
+                        false,
+                    );
+                }
+            }
+            DevtoolsTab::Recording => {
+                mono_line(body, theme, "", "Recording is not captured yet.", false);
+                mono_line(
+                    body,
+                    theme,
+                    "",
+                    "The newest frame is kept per tab for replay later.",
                     false,
                 );
             }
         }
-        DevtoolsTab::Elements => {
-            mono_line(
-                &mut body,
-                theme,
-                "",
-                "Elements shows the agent's snapshot tree with refs.",
-                false,
-            );
-            mono_line(
-                &mut body,
-                theme,
-                "",
-                "It is approximate, not a raw DOM tree.",
-                false,
-            );
-            for step in pane
-                .view
-                .steps
-                .iter()
-                .filter(|step| step.tab == tab.id)
-                .rev()
-                .take(4)
-            {
-                let mark = match step.outcome {
-                    StepOutcome::Ok => "✓",
-                    StepOutcome::Failed => "×",
-                    StepOutcome::Info | StepOutcome::User => "·",
-                };
-                mono_line(
-                    &mut body,
-                    theme,
-                    &clock_hms(step.at_ms),
-                    &format!("{mark} {}", step.what),
-                    false,
-                );
-            }
-        }
-        DevtoolsTab::Recording => {
-            mono_line(
-                &mut body,
-                theme,
-                "",
-                "Recording is not captured yet.",
-                false,
-            );
-            mono_line(
-                &mut body,
-                theme,
-                "",
-                "The newest frame is kept per tab for replay later.",
-                false,
-            );
-        }
-    }
+    });
 }
 
 fn mono_line(ui: &mut Ui, theme: &Theme, time: &str, text: &str, warn: bool) {
