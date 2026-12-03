@@ -49,6 +49,70 @@ struct ForgeApp {
     started: Instant,
     frames: u32,
     screenshot: Option<ScreenshotDriver>,
+    data: Option<DataDir>,
+    picker: Option<std::sync::mpsc::Receiver<PickerResult>>,
+}
+
+/// What a background native picker thread resolved to.
+enum PickerResult {
+    /// Open folder… chose a project root. `None` means cancelled.
+    Folder(Option<std::path::PathBuf>),
+    /// The composer's Attach file… chose a file. `None` means cancelled.
+    File(Option<std::path::PathBuf>),
+}
+
+/// Native pickers block; they run on a background thread and report through a channel.
+fn spawn_picker(folder: bool) -> std::sync::mpsc::Receiver<PickerResult> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("forge-picker".into())
+        .spawn(move || {
+            let picked = if folder {
+                rfd::FileDialog::new().pick_folder()
+            } else {
+                rfd::FileDialog::new().pick_file()
+            };
+            let result = if folder {
+                PickerResult::Folder(picked)
+            } else {
+                PickerResult::File(picked)
+            };
+            let _ = tx.send(result);
+        })
+        .ok();
+    rx
+}
+
+/// The store key of the last opened project root.
+const LAST_PROJECT_KEY: &str = "ui.last_project_root";
+
+fn store_kv(data: &DataDir) -> Option<forge_store::SqliteStore> {
+    match forge_store::SqliteStore::open(&data.db_path()) {
+        Ok(store) => Some(store),
+        Err(err) => {
+            tracing::warn!("cannot open the store for ui kv: {err}");
+            None
+        }
+    }
+}
+
+fn load_last_project(data: &DataDir) -> Option<std::path::PathBuf> {
+    use forge_store::Store as _;
+    store_kv(data)?
+        .kv_get(LAST_PROJECT_KEY)
+        .ok()
+        .flatten()
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+fn save_last_project(data: &DataDir, root: &std::path::Path) {
+    use forge_store::Store as _;
+    if let Some(store) = store_kv(data)
+        && let Err(err) = store.kv_set(LAST_PROJECT_KEY, &root.to_string_lossy())
+    {
+        tracing::warn!("cannot save the last project root: {err}");
+    }
 }
 
 impl eframe::App for ForgeApp {
@@ -71,6 +135,38 @@ impl eframe::App for ForgeApp {
         }
         self.frames = self.frames.saturating_add(1);
         self.shell.show(ui);
+        // Native pickers never run on the UI thread: kicks and results go through channels.
+        if self.shell.take_open_folder_click() && self.picker.is_none() {
+            self.picker = Some(spawn_picker(true));
+        }
+        if self.shell.take_attach_click() && self.picker.is_none() {
+            self.picker = Some(spawn_picker(false));
+        }
+        if let Some(rx) = &self.picker {
+            match rx.try_recv() {
+                Ok(PickerResult::Folder(Some(root))) => {
+                    self.shell.open_project(root.clone());
+                    if let Some(data) = &self.data {
+                        save_last_project(data, &root);
+                    }
+                    self.picker = None;
+                    ui.ctx().request_repaint();
+                }
+                Ok(PickerResult::File(Some(path))) => {
+                    self.shell.attach_file(path);
+                    self.picker = None;
+                    ui.ctx().request_repaint();
+                }
+                Ok(PickerResult::Folder(None)) | Ok(PickerResult::File(None)) => {
+                    self.picker = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.picker = None,
+            }
+        }
         if let Some(driver) = &mut self.screenshot {
             // Screenshot mode only: render back to back so N frames cost N frames of work, not N
             // repaint intervals. Normal mode never repaints in a loop (idle CPU stays near 0).
@@ -264,7 +360,10 @@ fn run() -> anyhow::Result<ExitCode> {
                 "window and GPU ready"
             );
             log_adapter(cc);
-            let mut shell = if screenshot_run {
+            // Screenshot runs use the sample session, except FORGE_SHOT_EMPTY=1 which captures
+            // the no-project empty state. Neither ever starts the daemon or shows a window.
+            let empty_shot = screenshot_run && std::env::var_os("FORGE_SHOT_EMPTY").is_some();
+            let mut shell = if screenshot_run && !empty_shot {
                 Shell::new_sample(&cc.egui_ctx)
             } else {
                 Shell::new(&cc.egui_ctx)
@@ -272,6 +371,12 @@ fn run() -> anyhow::Result<ExitCode> {
             if let Some(link) = agent_link.take() {
                 link.set_repaint_context(cc.egui_ctx.clone());
                 shell.set_port(Box::new(link));
+            }
+            if let Some(data) = &data
+                && !screenshot_run
+                && let Some(root) = load_last_project(data)
+            {
+                shell.open_project(root);
             }
             tracing::info!(ms = started.elapsed().as_millis() as u64, "shell created");
             if let Some(driver) = &screenshot {
@@ -282,6 +387,8 @@ fn run() -> anyhow::Result<ExitCode> {
                 started,
                 frames: 0,
                 screenshot: screenshot.take(),
+                data: data.clone(),
+                picker: None,
             }))
         }),
     )

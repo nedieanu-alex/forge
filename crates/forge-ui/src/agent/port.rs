@@ -5,7 +5,9 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use forge_core::agent::{SessionRow, SessionSettings, SessionStatus, StartTurn, TurnId};
+use forge_core::agent::{
+    SessionPatch, SessionRow, SessionSettings, SessionStatus, StartTurn, TurnId,
+};
 use forge_core::ipc::EngineInfo;
 use forge_core::{Event, Project, ProjectId, Session, SessionId, now_ms};
 
@@ -27,6 +29,8 @@ pub enum PortOperation {
     InterruptTurn,
     Rewind,
     Engines,
+    UpdateSession,
+    DeleteSession,
 }
 
 /// A successful command outcome.
@@ -55,6 +59,12 @@ pub enum PortOutcome {
     },
     Engines {
         engines: Vec<EngineInfo>,
+    },
+    SessionUpdated {
+        session: SessionRow,
+    },
+    SessionDeleted {
+        session: SessionId,
     },
 }
 
@@ -88,6 +98,8 @@ pub trait AgentPort: Send {
     fn interrupt_turn(&mut self, turn: TurnId) -> PortCommandId;
     fn rewind(&mut self, session: SessionId, checkpoint: u32) -> PortCommandId;
     fn engines(&mut self) -> PortCommandId;
+    fn update_session(&mut self, session: SessionId, patch: SessionPatch) -> PortCommandId;
+    fn delete_session(&mut self, session: SessionId) -> PortCommandId;
 
     /// Drain at most one small frame's worth of results and streamed events.
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent>;
@@ -258,6 +270,54 @@ impl AgentPort for FakePort {
     fn engines(&mut self) -> PortCommandId {
         let engines = self.engines.clone();
         self.issue(PortOperation::Engines, PortOutcome::Engines { engines })
+    }
+
+    fn update_session(&mut self, session: SessionId, patch: SessionPatch) -> PortCommandId {
+        let mut row = self
+            .sessions
+            .iter()
+            .find(|row| row.session.id == session)
+            .cloned()
+            .unwrap_or_else(|| {
+                let now = now_ms();
+                SessionRow {
+                    session: Session {
+                        id: session,
+                        project: ProjectId(1),
+                        title: "session".to_owned(),
+                        created_at_ms: now,
+                    },
+                    status: SessionStatus::Idle,
+                    last_active_ms: now,
+                    checkpoint: None,
+                    settings: SessionSettings::default(),
+                }
+            });
+        if let Some(title) = patch.title {
+            row.session.title = title;
+        }
+        if let Some(settings) = patch.settings {
+            row.settings = settings;
+        }
+        if let Some(existing) = self
+            .sessions
+            .iter_mut()
+            .find(|existing| existing.session.id == session)
+        {
+            *existing = row.clone();
+        }
+        self.issue(
+            PortOperation::UpdateSession,
+            PortOutcome::SessionUpdated { session: row },
+        )
+    }
+
+    fn delete_session(&mut self, session: SessionId) -> PortCommandId {
+        self.sessions.retain(|row| row.session.id != session);
+        self.issue(
+            PortOperation::DeleteSession,
+            PortOutcome::SessionDeleted { session },
+        )
     }
 
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent> {

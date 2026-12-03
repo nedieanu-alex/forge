@@ -119,8 +119,8 @@ fn disabled_menu_items_do_not_close_the_menu_or_change_anything() {
     h.click(button.center());
     assert!(egui::Popup::is_any_open(&h.ctx));
     // Layout: popup top ~ button bottom + 4; header ~22 px, "No project" ~30 px, divider ~13 px,
-    // so +90 lands in the first disabled row ("Open folder").
-    let probe = Pos2::new(button.left() + 40.0, button.bottom() + 4.0 + 90.0);
+    // then "Open folder…" (now enabled) ~30 px: +120 lands in the still-disabled "Clone" row.
+    let probe = Pos2::new(button.left() + 40.0, button.bottom() + 4.0 + 120.0);
     let layer = h.ctx.layer_id_at(probe).expect("a layer under the probe");
     assert_ne!(
         layer.order,
@@ -188,7 +188,7 @@ fn title_bar_is_40_points_at_every_scale_factor() {
 #[test]
 fn body_shows_the_code_empty_state_and_layout_toggles_hide_panes() {
     assert_eq!(AppKind::Code.empty_state(), copy::EMPTY_CODE);
-    assert_eq!(copy::EMPTY_CODE, "Open a project to start");
+    assert_eq!(copy::EMPTY_CODE, "Open a folder to start.");
     assert_eq!(AppKind::Seo.empty_state(), copy::EMPTY_SEO);
     assert_eq!(AppKind::Automations.empty_state(), copy::EMPTY_AUTOMATIONS);
 

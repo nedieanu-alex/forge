@@ -2,11 +2,16 @@
 
 pub mod agent;
 pub mod chrome;
+pub mod composer;
 pub mod copy;
+pub mod heads_panel;
 pub mod icons;
+pub mod popups;
 pub mod project_menu;
 pub mod sample;
+pub mod sessions;
 pub mod shell;
+pub mod status_bar;
 pub mod theme;
 pub mod title_bar;
 pub mod transcript;

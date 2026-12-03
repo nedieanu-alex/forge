@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use forge_core::agent::{StartTurn, TurnId};
+use forge_core::agent::{SessionPatch, StartTurn, TurnId};
 use forge_core::{ProjectId, SessionId};
 use forge_daemon::client::Client;
 use forge_paths::DataDir;
@@ -50,6 +50,15 @@ enum LinkCommand {
     Engines {
         id: PortCommandId,
     },
+    UpdateSession {
+        id: PortCommandId,
+        session: SessionId,
+        patch: SessionPatch,
+    },
+    DeleteSession {
+        id: PortCommandId,
+        session: SessionId,
+    },
 }
 
 impl LinkCommand {
@@ -63,6 +72,8 @@ impl LinkCommand {
             LinkCommand::InterruptTurn { .. } => PortOperation::InterruptTurn,
             LinkCommand::Rewind { .. } => PortOperation::Rewind,
             LinkCommand::Engines { .. } => PortOperation::Engines,
+            LinkCommand::UpdateSession { .. } => PortOperation::UpdateSession,
+            LinkCommand::DeleteSession { .. } => PortOperation::DeleteSession,
         }
     }
 
@@ -75,6 +86,8 @@ impl LinkCommand {
             | LinkCommand::StartTurn { id, .. }
             | LinkCommand::InterruptTurn { id, .. }
             | LinkCommand::Rewind { id, .. }
+            | LinkCommand::UpdateSession { id, .. }
+            | LinkCommand::DeleteSession { id, .. }
             | LinkCommand::Engines { id } => id,
         }
     }
@@ -238,6 +251,14 @@ impl AgentPort for AgentLink {
         self.issue(|id| LinkCommand::Engines { id })
     }
 
+    fn update_session(&mut self, session: SessionId, patch: SessionPatch) -> PortCommandId {
+        self.issue(|id| LinkCommand::UpdateSession { id, session, patch })
+    }
+
+    fn delete_session(&mut self, session: SessionId) -> PortCommandId {
+        self.issue(|id| LinkCommand::DeleteSession { id, session })
+    }
+
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent> {
         let deadline = Instant::now() + budget;
         let mut out = Vec::new();
@@ -366,6 +387,16 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
                 .await
                 .map(|engines| PortOutcome::Engines { engines })
                 .map_err(|e| e.to_string()),
+            LinkCommand::UpdateSession { session, patch, .. } => client
+                .update_session(session, patch)
+                .await
+                .map(|session| PortOutcome::SessionUpdated { session })
+                .map_err(|e| e.to_string()),
+            LinkCommand::DeleteSession { session, .. } => client
+                .delete_session(session)
+                .await
+                .map(|()| PortOutcome::SessionDeleted { session })
+                .map_err(|e| e.to_string()),
         };
         outcome(&queue, id, operation, result);
     });
@@ -436,7 +467,9 @@ mod tests {
                 tokio::spawn(async move {
                     let _ = tx
                         .send(EngineEvent::TextDelta {
-                            text: "ok".to_owned(),
+                            text: "1. first step
+2. second step"
+                                .to_owned(),
                         })
                         .await;
                     let _ = tx
@@ -568,5 +601,164 @@ mod tests {
         });
         let started = wait_for_outcome(&mut port, PortOperation::StartTurn);
         assert!(matches!(started, PortOutcome::TurnStarted { turn } if turn.0 > 0));
+    }
+
+    fn git(repo: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "git {args:?} failed");
+    }
+
+    /// Pump drained port events into the state until `done` or the deadline.
+    fn pump(
+        port: &mut AgentLink,
+        state: &mut forge_ui::agent::state::AgentState,
+        seconds: u64,
+        done: impl Fn(&forge_ui::agent::state::AgentState) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < deadline {
+            for event in port.drain_events(Duration::from_millis(2)) {
+                state.apply(&event);
+            }
+            if done(state) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        done(state)
+    }
+
+    #[test]
+    fn agentic_flow_with_fake_engine() {
+        use forge_core::agent::SessionPatch;
+        use forge_ui::transcript::Block;
+
+        let data = scratch("agentic_flow");
+        let _daemon = InProcessDaemon::start(&data);
+        let project_root = data.root().join("flow-project");
+        std::fs::create_dir_all(&project_root).expect("project dir");
+        git(&project_root, &["init", "-b", "main"]);
+        git(&project_root, &["config", "user.email", "test@example.com"]);
+        git(&project_root, &["config", "user.name", "test"]);
+        std::fs::write(project_root.join("tracked.txt"), "one").expect("write");
+        git(&project_root, &["add", "tracked.txt"]);
+        git(&project_root, &["commit", "-m", "initial"]);
+
+        let mut port = AgentLink::connect(&data);
+        let mut state = forge_ui::agent::state::AgentState::default();
+
+        // Open project → session list follows.
+        port.open_project(project_root.clone());
+        assert!(
+            pump(&mut port, &mut state, 15, |s| s.project.is_some()),
+            "project never opened"
+        );
+        port.list_sessions(state.project.as_ref().expect("project").id);
+        port.engines();
+        pump(&mut port, &mut state, 10, |s| !s.engines.is_empty());
+
+        // New session → selected.
+        let project = state.project.as_ref().expect("project").id;
+        port.create_session(project);
+        assert!(
+            pump(&mut port, &mut state, 10, |s| s.selected.is_some()),
+            "session never created"
+        );
+        let session = state.selected.expect("selected");
+
+        // Plan turn → ends; the transcript folds a plan card.
+        let settings = state
+            .sessions
+            .iter()
+            .find(|row| row.session.id == session)
+            .map(|row| row.settings.clone())
+            .unwrap_or_default();
+        let mut plan = settings.clone();
+        plan.mode = AgentMode::Plan;
+        port.start_turn(forge_ui::agent::state::build_start_turn(
+            session,
+            "plan the thing".to_owned(),
+            &plan,
+            Vec::new(),
+            None,
+        ));
+        let plan_done = pump(&mut port, &mut state, 20, |s| {
+            s.session_ui
+                .get(&session)
+                .map(|ui| {
+                    ui.model
+                        .blocks()
+                        .iter()
+                        .any(|block| matches!(block, Block::PlanCard { .. }))
+                })
+                .unwrap_or(false)
+        });
+        assert!(plan_done, "no plan card folded from the plan turn");
+
+        // Approve: a Build turn with approves_plan goes out and ends.
+        let plan_turn_n = state
+            .session_ui
+            .get(&session)
+            .and_then(|ui| {
+                ui.model.blocks().iter().find_map(|block| match block {
+                    Block::PlanCard { turn_n, .. } => Some(*turn_n),
+                    _ => None,
+                })
+            })
+            .expect("plan card turn");
+        port.start_turn(forge_ui::agent::state::build_start_turn(
+            session,
+            "Build the approved plan.".to_owned(),
+            &settings,
+            Vec::new(),
+            Some(plan_turn_n),
+        ));
+        let build_done = pump(&mut port, &mut state, 20, |s| {
+            s.session_ui
+                .get(&session)
+                .map(|ui| ui.running_turn.is_none() && ui.model.blocks().len() >= 4)
+                .unwrap_or(false)
+        });
+        assert!(build_done, "build turn did not complete");
+
+        // Rewind to the checkpoint after the first turn: confirm sends rewind.
+        let rewind_checkpoint = state
+            .sessions
+            .iter()
+            .find(|row| row.session.id == session)
+            .and_then(|row| row.checkpoint);
+        if let Some(checkpoint) = rewind_checkpoint {
+            port.rewind(session, checkpoint);
+            let outcome = wait_for_outcome(&mut port, PortOperation::Rewind);
+            assert!(
+                matches!(outcome, PortOutcome::Rewound { session: s, .. } if s == session),
+                "rewind round-trips"
+            );
+        } else {
+            panic!("no checkpoint row reached the sidebar state");
+        }
+
+        // Settings persistence: patch mode to Ask and read it back.
+        let mut ask = settings.clone();
+        ask.mode = AgentMode::Ask;
+        port.update_session(
+            session,
+            SessionPatch {
+                title: None,
+                settings: Some(ask),
+            },
+        );
+        let updated = wait_for_outcome(&mut port, PortOperation::UpdateSession);
+        assert!(
+            matches!(
+                updated,
+                PortOutcome::SessionUpdated { session: ref row } if row.settings.mode == AgentMode::Ask
+            ),
+            "session settings persist per session"
+        );
     }
 }

@@ -4,6 +4,7 @@
 //! disabled until the project system exists. The canvas's sample project names are not shipped.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use egui::epaint::Shadow;
 use egui::text::{LayoutJob, TextFormat};
@@ -56,7 +57,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry::Item {
         label: copy::MENU_OPEN_FOLDER,
         hint: None,
-        state: ItemState::Disabled,
+        state: ItemState::Enabled,
     },
     Entry::Item {
         label: copy::MENU_CLONE,
@@ -75,6 +76,13 @@ pub const ENTRIES: &[Entry] = &[
         state: ItemState::Disabled,
     },
 ];
+
+static OPEN_FOLDER_CLICKED: AtomicBool = AtomicBool::new(false);
+
+/// Take the "Open folder…" click, once. The shell polls this after the title bar.
+pub fn take_open_folder_click(_ctx: &egui::Context) -> bool {
+    OPEN_FOLDER_CLICKED.swap(false, Ordering::SeqCst)
+}
 
 /// Is the project menu open for this button?
 pub fn is_open(button: &Response) -> bool {
@@ -111,6 +119,9 @@ pub fn show(button: &Response, theme: &Theme) {
                     Entry::Divider => divider(ui, theme),
                     Entry::Item { label, hint, state } => {
                         if item(ui, theme, label, hint, state).clicked() {
+                            if label == copy::MENU_OPEN_FOLDER && state == ItemState::Enabled {
+                                OPEN_FOLDER_CLICKED.store(true, Ordering::SeqCst);
+                            }
                             close = true;
                         }
                     }

@@ -16,7 +16,7 @@ pub const MENU_NEW_PROJECT: &str = "New project\u{2026}";
 pub const MENU_NEW_PROJECT_HINT: &str = "website \u{b7} app \u{b7} game";
 pub const MENU_LINK_SEO: &str = "Link an SEO site to this project\u{2026}";
 
-pub const EMPTY_CODE: &str = "Open a project to start";
+pub const EMPTY_CODE: &str = "Open a folder to start.";
 pub const EMPTY_SEO: &str = "Add a site to start";
 pub const EMPTY_AUTOMATIONS: &str = "No workflows yet";
 

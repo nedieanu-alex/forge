@@ -10,9 +10,8 @@ pub mod virtual_list;
 use egui::{ScrollArea, Ui, vec2};
 
 use crate::theme::Theme;
-use crate::transcript::blocks::{
-    TranscriptAction, block_gap, content_padding, show_block, transcript_column_width,
-};
+use crate::transcript::blocks::{block_gap, content_padding, show_block, transcript_column_width};
+pub use blocks::TranscriptAction;
 
 pub use blocks::{Block, NoticeKind, PlanStep, ToolCallRow, ToolGroup};
 pub use highlight::{HighlightSpan, HighlightedCode, HighlightedLine, SyntaxToken, highlight};

@@ -1,18 +1,27 @@
 //! The window shell: merged title bar, sessions pane, transcript region, Heads pane and status bar.
+//!
+//! The real app is driven by the daemon-backed `AgentPort`; sample data is used only by
+//! `--screenshot` and headless tests.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
-use egui::{
-    CentralPanel, Color32, CornerRadius, Frame, Margin, Panel, RichText, Sense, Stroke, StrokeKind,
-    Ui, vec2,
-};
-use forge_core::agent::SessionStatus;
+use egui::{CentralPanel, Color32, Frame, Margin, Panel, RichText, Stroke, Ui};
+use forge_core::agent::{AgentMode, SessionPatch, SessionStatus};
+use forge_core::{SessionId, now_ms};
 
 use crate::agent::AgentPort;
+use crate::agent::state::AgentState;
+use crate::composer::{ComposerOutput, show_composer};
 use crate::copy;
-use crate::sample::{SampleBlockKind, SampleData, sample_data};
+use crate::heads_panel::show_heads_panel;
+use crate::popups::{self, DialogChoice};
+use crate::sample::sample_state;
+use crate::sessions::{SessionsOutput, show_sessions};
+use crate::status_bar::show_status_bar;
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 use crate::title_bar::{TitleBarInput, TitleBarOutput, title_bar};
+use crate::transcript::{TranscriptAction, show_transcript};
 
 /// The three apps in the title bar's switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,7 +48,7 @@ impl AppKind {
         }
     }
 
-    /// The calm empty state shown in the body until the app has something to show.
+    /// The calm empty-state copy for apps that are not built yet.
     pub fn empty_state(self) -> &'static str {
         match self {
             AppKind::Code => copy::EMPTY_CODE,
@@ -72,8 +81,17 @@ pub struct Shell {
     app: AppKind,
     left_visible: bool,
     right_visible: bool,
-    sample: Option<SampleData>,
+    /// Sample mode: screenshots and headless tests only. Never set in the real app.
+    sample_mode: bool,
+    state: AgentState,
     port: Option<Box<dyn AgentPort>>,
+    filter: String,
+    /// The project menu's "Open folder…" was clicked this frame.
+    open_folder_clicked: bool,
+    /// The composer's "Attach file…" was clicked.
+    attach_clicked: bool,
+    /// A turn approval that should go out once: (session, plan turn n).
+    pending_approve: Option<(SessionId, u32)>,
 }
 
 impl Shell {
@@ -88,13 +106,18 @@ impl Shell {
             app: AppKind::default(),
             left_visible: true,
             right_visible: true,
-            sample: None,
+            sample_mode: false,
+            state: AgentState::default(),
             port: None,
+            filter: String::new(),
+            open_folder_clicked: false,
+            attach_clicked: false,
+            pending_approve: None,
         }
     }
 
-    /// Attach the agent bridge. S4 and S5 apply the drained state; draining here already keeps
-    /// the stream bounded and proves the UI thread never waits for IPC.
+    /// Attach the agent bridge. Events drain inside a per-frame budget, so the UI thread
+    /// never waits on IPC.
     pub fn set_port(&mut self, port: Box<dyn AgentPort>) {
         self.port = Some(port);
     }
@@ -102,7 +125,8 @@ impl Shell {
     /// A shell preloaded with the sample session, used only by headless tests and screenshots.
     pub fn new_sample(ctx: &egui::Context) -> Self {
         let mut shell = Self::new(ctx);
-        shell.sample = Some(sample_data());
+        shell.sample_mode = true;
+        shell.state = sample_state();
         shell
     }
 
@@ -111,14 +135,42 @@ impl Shell {
         &self.theme
     }
 
+    /// Open a project folder through the port (and remember nothing here; the app saves the
+    /// choice in the store kv).
+    pub fn open_project(&mut self, root: PathBuf) {
+        if let Some(port) = &mut self.port {
+            port.open_project(root);
+        }
+    }
+
+    /// The state, for tests.
+    pub fn agent_state(&self) -> &AgentState {
+        &self.state
+    }
+
+    /// Mutable state access, for tests.
+    pub fn agent_state_mut(&mut self) -> &mut AgentState {
+        &mut self.state
+    }
+
+    /// Was "Open folder…" clicked in the project menu since the last `take`?
+    pub fn take_open_folder_click(&mut self) -> bool {
+        std::mem::take(&mut self.open_folder_clicked)
+    }
+
+    /// Was "Attach file…" clicked in the composer since the last `take`?
+    pub fn take_attach_click(&mut self) -> bool {
+        std::mem::take(&mut self.attach_clicked)
+    }
+
     /// Draw one frame into the root `ui`.
     pub fn show(&mut self, ui: &mut Ui) -> ShellOutput {
-        if let Some(port) = &mut self.port {
-            let _drained = port.drain_events(Duration::from_millis(2));
-        }
-        let project_name = self.sample.as_ref().map(|s| s.project.name.as_str());
-        let branch = self.sample.as_ref().and_then(|s| s.branch.as_deref());
-        let agents_running = self.sample.as_ref().map_or(0, |s| s.agents_running);
+        self.drain_port();
+        self.issue_followups();
+
+        let project_name = self.state.project.as_ref().map(|p| p.name.as_str());
+        let branch = self.state.branch.as_deref();
+        let agents_running = self.state.running_count();
         let mut input = TitleBarInput {
             app: &mut self.app,
             project_name,
@@ -128,6 +180,9 @@ impl Shell {
             right_visible: &mut self.right_visible,
         };
         let title = title_bar(ui, &self.theme, &mut input);
+        if crate::project_menu::take_open_folder_click(ui.ctx()) {
+            self.open_folder_clicked = true;
+        }
 
         let c = self.theme.colors;
         let status = Panel::bottom("forge_status_bar")
@@ -138,17 +193,29 @@ impl Shell {
                     .fill(c.panel)
                     .inner_margin(Margin::symmetric(10, 0)),
             )
-            .show(ui, |ui| self.status_bar(ui))
+            .show(ui, |ui| {
+                show_status_bar(ui, &self.theme, Some(&self.state), self.sample_mode);
+            })
             .response
             .rect;
 
+        let mut sessions_output = SessionsOutput::default();
         let left = self.left_visible.then(|| {
             Panel::left("forge_sessions")
                 .resizable(false)
                 .exact_size(self.theme.sizes.sidebar)
                 .show_separator_line(false)
                 .frame(Frame::new().fill(c.panel))
-                .show(ui, |ui| self.sessions_panel(ui))
+                .show(ui, |ui| {
+                    sessions_output = show_sessions(
+                        ui,
+                        &self.theme,
+                        &self.state.sessions,
+                        self.state.selected,
+                        &mut self.filter,
+                        self.state.project.is_some(),
+                    );
+                })
                 .response
                 .rect
         });
@@ -158,7 +225,13 @@ impl Shell {
                 .exact_size(self.theme.sizes.right_panel)
                 .show_separator_line(false)
                 .frame(Frame::new().fill(c.panel))
-                .show(ui, |ui| self.heads_panel(ui))
+                .show(ui, |ui| {
+                    if self.sample_mode {
+                        self.sample_heads_panel(ui);
+                    } else {
+                        show_heads_panel(ui, &self.theme, false);
+                    }
+                })
                 .response
                 .rect
         });
@@ -188,6 +261,9 @@ impl Shell {
             );
         }
 
+        self.dialogs(ui);
+        self.apply_sessions_output(sessions_output);
+
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
         crate::chrome::handle_resize(ui, ui.ctx().input(|i| i.viewport_rect()), maximized);
 
@@ -201,468 +277,431 @@ impl Shell {
         }
     }
 
-    fn sessions_panel(&self, ui: &mut Ui) {
-        let c = self.theme.colors;
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            ui.label(
-                RichText::new("Sessions")
-                    .font(font_semibold(self.theme.text.dense))
-                    .color(c.text),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(12.0);
-                ui.label(
-                    RichText::new("+")
-                        .font(font_regular(self.theme.text.base))
-                        .color(c.text_muted),
-                );
-            });
-        });
-        ui.add_space(6.0);
-        let filter = egui::Rect::from_min_size(
-            ui.cursor().min + vec2(10.0, 0.0),
-            vec2(ui.available_width() - 20.0, self.theme.sizes.button),
-        );
-        ui.painter().rect(
-            filter,
-            CornerRadius::same(self.theme.radii.r7),
-            c.surface,
-            Stroke::new(1.0, c.border_strong),
-            StrokeKind::Inside,
-        );
-        ui.painter().text(
-            filter.left_center() + vec2(9.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            "Filter sessions",
-            font_regular(self.theme.text.small),
-            c.text_disabled,
-        );
-        ui.allocate_rect(filter, Sense::hover());
-        ui.add_space(8.0);
-
-        if let Some(sample) = &self.sample {
-            ui.label(
-                RichText::new("  Active")
-                    .font(font_regular(self.theme.text.micro))
-                    .color(c.text_muted),
-            );
-            for row in &sample.sessions {
-                session_row(ui, &self.theme, row, row.session.id == sample.selected);
-            }
-            ui.label(
-                RichText::new("  Earlier")
-                    .font(font_regular(self.theme.text.micro))
-                    .color(c.text_muted),
-            );
-            for name in ["Hero redesign", "Sitemap and robots.txt", "Footer links"] {
-                older_row(ui, &self.theme, name);
-            }
-        } else {
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new(copy::EMPTY_CODE).color(c.text_muted));
-            });
+    fn drain_port(&mut self) {
+        if self.sample_mode {
+            return;
+        }
+        let mut events = Vec::new();
+        if let Some(port) = &mut self.port {
+            events = port.drain_events(Duration::from_millis(2));
+        }
+        for event in events {
+            self.state.apply(&event);
         }
     }
 
-    fn center_panel(&self, ui: &mut Ui) {
-        let c = self.theme.colors;
-        if let Some(sample) = &self.sample {
-            // Header row: S5 owns the interactive pieces; S3 shows the canvas arrangement.
-            ui.add_space(9.0);
-            ui.horizontal(|ui| {
-                ui.add_space(18.0);
-                let title = sample
+    fn issue_followups(&mut self) {
+        if self.sample_mode {
+            return;
+        }
+        if let Some(port) = &mut self.port {
+            if self.state.sessions_stale
+                && let Some(project) = &self.state.project
+            {
+                port.list_sessions(project.id);
+                self.state.sessions_stale = false;
+            }
+            if !self.state.engines_requested && self.state.project.is_some() {
+                port.engines();
+                self.state.engines_requested = true;
+            }
+            if let Some((session, plan_turn)) = self.pending_approve.take() {
+                let settings = self
+                    .state
                     .sessions
                     .iter()
-                    .find(|row| row.session.id == sample.selected)
-                    .map(|row| row.session.title.as_str())
-                    .unwrap_or("Session");
+                    .find(|row| row.session.id == session)
+                    .map(|row| row.settings.clone())
+                    .unwrap_or_default();
+                let mut build = settings.clone();
+                build.mode = AgentMode::Build;
+                let start = crate::agent::state::build_start_turn(
+                    session,
+                    "Build the approved plan.".to_owned(),
+                    &build,
+                    Vec::new(),
+                    Some(plan_turn),
+                );
+                port.start_turn(start);
+                let ui_state = self.state.ui_for(session);
+                ui_state.plan_waiting = None;
+            }
+        }
+    }
+
+    fn apply_sessions_output(&mut self, output: SessionsOutput) {
+        if let Some(id) = output.select {
+            self.state.selected = Some(id);
+        }
+        if let Some(id) = output.delete {
+            self.state.delete_dialog = Some(id);
+        }
+        if let Some(id) = output.rename {
+            // Renaming is a settings patch with a new title; M3 keeps it minimal:
+            // the title is edited in place nowhere yet, so the menu item is a no-op marker.
+            let _ = id;
+        }
+        if let Some((id, seconds)) = output.idle_timeout
+            && let Some(port) = &mut self.port
+            && let Some(row) = self
+                .state
+                .sessions
+                .iter()
+                .find(|row| row.session.id == id)
+                .cloned()
+        {
+            let mut settings = row.settings.clone();
+            settings.idle_timeout_s = Some(seconds);
+            port.update_session(
+                id,
+                SessionPatch {
+                    title: None,
+                    settings: Some(settings),
+                },
+            );
+        }
+        if output.new_session
+            && let Some(port) = &mut self.port
+            && let Some(project) = &self.state.project
+        {
+            port.create_session(project.id);
+        }
+    }
+
+    fn dialogs(&mut self, ui: &mut Ui) {
+        if let Some((session, checkpoint)) = self.state.rewind_dialog {
+            match popups::rewind_dialog(ui, &self.theme, checkpoint) {
+                DialogChoice::Confirmed => {
+                    if let Some(port) = &mut self.port {
+                        port.rewind(session, checkpoint);
+                    }
+                    self.state.rewind_dialog = None;
+                }
+                DialogChoice::Cancelled => self.state.rewind_dialog = None,
+                DialogChoice::Pending => {}
+            }
+        }
+        if let Some(session) = self.state.delete_dialog {
+            let title = self
+                .state
+                .sessions
+                .iter()
+                .find(|row| row.session.id == session)
+                .map(|row| row.session.title.clone())
+                .unwrap_or_default();
+            match popups::delete_dialog(ui, &self.theme, &title) {
+                DialogChoice::Confirmed => {
+                    if let Some(port) = &mut self.port {
+                        port.delete_session(session);
+                    }
+                    self.state.delete_dialog = None;
+                }
+                DialogChoice::Cancelled => self.state.delete_dialog = None,
+                DialogChoice::Pending => {}
+            }
+        }
+    }
+
+    fn center_panel(&mut self, ui: &mut Ui) {
+        let c = self.theme.colors;
+        // Separator under the title bar.
+        let top = ui.cursor().top();
+        ui.painter().hline(
+            ui.available_rect_before_wrap().x_range(),
+            top + 0.5,
+            Stroke::new(1.0, c.border),
+        );
+
+        if self.state.project.is_none() {
+            empty_state(
+                ui,
+                &self.theme,
+                copy::EMPTY_CODE,
+                "Sessions live in a project.",
+            );
+            return;
+        }
+        if self.state.project.is_some()
+            && !self.state.engines.is_empty()
+            && !self.state.any_engine_installed()
+        {
+            empty_state(
+                ui,
+                &self.theme,
+                "No agent CLI found.",
+                "Install Claude Code, Codex, opencode or Cursor, then reopen Forge.",
+            );
+            return;
+        }
+        let Some(session_id) = self.state.selected else {
+            if self.state.sessions.is_empty() {
+                empty_state(
+                    ui,
+                    &self.theme,
+                    "No sessions yet",
+                    "Start a new session from the sidebar.",
+                );
+            }
+            return;
+        };
+
+        // Header: title · engine/model chip · checkpoint rewind right.
+        let row = self
+            .state
+            .sessions
+            .iter()
+            .find(|row| row.session.id == session_id)
+            .cloned();
+        if let Some(row) = &row {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
                 ui.label(
-                    RichText::new(title)
-                        .font(font_semibold(self.theme.text.session_title))
+                    RichText::new(&row.session.title)
+                        .font(font_semibold(theme_text(self, 14.0)))
                         .color(c.text),
                 );
+                let chip = crate::composer::engine_chip_label(&row.settings);
                 ui.label(
-                    RichText::new("Opus leads Codex ×2")
-                        .font(font_medium(self.theme.text.chip))
-                        .color(c.text_muted),
-                );
-                ui.label(
-                    RichText::new("own worktree")
-                        .font(font_medium(self.theme.text.chip))
+                    RichText::new(chip)
+                        .font(font_regular(self.theme.text.chip))
                         .color(c.text_muted),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(18.0);
-                    ui.label(
-                        RichText::new("Checkpoint 4 · Rewind")
-                            .font(font_regular(self.theme.text.meta))
-                            .color(c.text_muted),
-                    );
-                });
-            });
-            ui.add_space(9.0);
-            ui.painter().hline(
-                ui.available_rect_before_wrap().x_range(),
-                ui.cursor().top(),
-                Stroke::new(1.0, c.border),
-            );
-
-            Panel::bottom("forge_composer_placeholder")
-                .resizable(false)
-                .exact_size(112.0)
-                .show_separator_line(false)
-                .frame(
-                    Frame::new()
-                        .fill(c.bg)
-                        .inner_margin(Margin::symmetric(18, 0)),
-                )
-                .show(ui, |ui| composer_placeholder(ui, &self.theme));
-
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let width = self
-                        .theme
-                        .sizes
-                        .composer_max_width
-                        .min(ui.available_width() - 36.0)
-                        .max(240.0);
-                    ui.vertical_centered(|ui| {
-                        ui.allocate_ui(vec2(width, ui.available_height()), |ui| {
-                            ui.add_space(18.0);
-                            for block in &sample.transcript {
-                                sample_block(ui, &self.theme, block.kind, block.text, block.lines);
-                                ui.add_space(12.0);
-                            }
-                            ui.add_space(40.0);
-                        });
-                    });
-                });
-        } else {
-            ui.centered_and_justified(|ui| {
-                ui.label(RichText::new(self.app.empty_state()).color(c.text_muted));
-            });
-        }
-    }
-
-    fn heads_panel(&self, ui: &mut Ui) {
-        let c = self.theme.colors;
-        ui.add_space(9.0);
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            ui.label(
-                RichText::new("Heads")
-                    .font(font_semibold(self.theme.text.dense))
-                    .color(c.text),
-            );
-            ui.label(
-                RichText::new("2 running · 1 waiting")
-                    .font(font_regular(self.theme.text.small))
-                    .color(c.text_muted),
-            );
-        });
-        ui.add_space(9.0);
-        ui.painter().hline(
-            ui.available_rect_before_wrap().x_range(),
-            ui.cursor().top(),
-            Stroke::new(1.0, c.border),
-        );
-        ui.add_space(10.0);
-        if self.sample.is_some() {
-            head_card(ui, &self.theme, "Head 1", "worker", "building", c.ok);
-            ui.add_space(10.0);
-            head_card(ui, &self.theme, "Head 2", "tester", "testing", c.ok);
-            ui.add_space(10.0);
-            head_card(
-                ui,
-                &self.theme,
-                "Verifier",
-                "reviewer",
-                "starts after merge",
-                c.text_disabled,
-            );
-        } else {
-            ui.label(
-                RichText::new("No heads yet")
-                    .font(font_regular(self.theme.text.small))
-                    .color(c.text_muted),
-            );
-        }
-    }
-
-    fn status_bar(&self, ui: &mut Ui) {
-        let c = self.theme.colors;
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            let branch = self
-                .sample
-                .as_ref()
-                .and_then(|s| s.branch.as_deref())
-                .unwrap_or("no project");
-            ui.label(
-                RichText::new(branch)
-                    .font(font_regular(self.theme.text.micro))
-                    .color(c.text_muted),
-            );
-            ui.colored_label(c.ok, RichText::new("●").font(font_regular(7.0)));
-            ui.label(
-                RichText::new("Index synced")
-                    .font(font_regular(self.theme.text.micro))
-                    .color(c.text_muted),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new("Forge 0.1")
-                        .font(font_regular(self.theme.text.micro))
-                        .color(c.text_muted),
-                );
-                ui.label(
-                    RichText::new("Remote · 1 phone")
-                        .font(font_regular(self.theme.text.micro))
-                        .color(c.text_muted),
-                );
-                ui.label(
-                    RichText::new("Terminal")
-                        .font(font_regular(self.theme.text.micro))
-                        .color(c.text_muted),
-                );
-            });
-        });
-    }
-}
-
-fn status_color(theme: &Theme, status: SessionStatus) -> Color32 {
-    match status {
-        SessionStatus::Idle => theme.colors.dot_idle,
-        SessionStatus::Running => theme.colors.ok,
-        SessionStatus::PlanWaiting => theme.colors.warn,
-    }
-}
-
-fn session_row(ui: &mut Ui, theme: &Theme, row: &forge_core::agent::SessionRow, selected: bool) {
-    let c = theme.colors;
-    let width = ui.available_width() - 12.0;
-    let rect = egui::Rect::from_min_size(ui.cursor().min + vec2(6.0, 0.0), vec2(width, 26.0));
-    if selected {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme.radii.r6), c.selected);
-    }
-    let color = if selected { c.text_strong } else { c.text_2 };
-    ui.painter().circle_filled(
-        rect.left_center() + vec2(10.0, 0.0),
-        theme.sizes.chip_dot / 2.0,
-        status_color(theme, row.status),
-    );
-    ui.painter().text(
-        rect.left_center() + vec2(20.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        &row.session.title,
-        font_regular(theme.text.small),
-        color,
-    );
-    let meta = match row.status {
-        SessionStatus::Running => "running",
-        SessionStatus::PlanWaiting => "needs you",
-        SessionStatus::Idle => "idle",
-    };
-    ui.painter().text(
-        rect.right_center() - vec2(8.0, 0.0),
-        egui::Align2::RIGHT_CENTER,
-        meta,
-        font_regular(theme.text.micro),
-        c.text_muted,
-    );
-    ui.allocate_rect(rect, Sense::click());
-}
-
-fn older_row(ui: &mut Ui, theme: &Theme, name: &str) {
-    let c = theme.colors;
-    let width = ui.available_width() - 12.0;
-    let rect = egui::Rect::from_min_size(ui.cursor().min + vec2(6.0, 0.0), vec2(width, 24.0));
-    ui.painter().circle_filled(
-        rect.left_center() + vec2(10.0, 0.0),
-        theme.sizes.chip_dot / 2.0,
-        c.dot_idle,
-    );
-    ui.painter().text(
-        rect.left_center() + vec2(20.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        name,
-        font_regular(theme.text.small),
-        c.text_2,
-    );
-    ui.allocate_rect(rect, Sense::click());
-}
-
-fn sample_block(ui: &mut Ui, theme: &Theme, kind: SampleBlockKind, text: &str, lines: &[&str]) {
-    let c = theme.colors;
-    match kind {
-        SampleBlockKind::User => {
-            let width = (ui.available_width() * 0.72).min(470.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                let frame = Frame::new()
-                    .fill(c.user_bubble())
-                    .corner_radius(CornerRadius::same(theme.radii.r10))
-                    .inner_margin(Margin::symmetric(12, 9));
-                frame.show(ui, |ui| {
-                    ui.set_max_width(width);
-                    ui.label(
-                        RichText::new(text)
-                            .font(font_regular(theme.text.base))
-                            .color(c.text),
-                    );
-                });
-            });
-        }
-        SampleBlockKind::Tool | SampleBlockKind::Notice => {
-            let prefix = if kind == SampleBlockKind::Tool {
-                "▸ "
-            } else {
-                "→ "
-            };
-            ui.label(
-                RichText::new(format!("{prefix}{text}"))
-                    .font(font_regular(theme.text.small))
-                    .color(c.text_muted),
-            );
-        }
-        SampleBlockKind::Assistant => {
-            ui.label(
-                RichText::new(text)
-                    .font(font_regular(theme.text.base))
-                    .color(c.text),
-            );
-        }
-        SampleBlockKind::Plan => {
-            Frame::new()
-                .fill(c.card_bg())
-                .stroke(Stroke::new(1.0, c.border))
-                .corner_radius(CornerRadius::same(theme.radii.r10))
-                .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(text)
-                            .font(font_semibold(theme.text.dense))
-                            .color(c.text),
-                    );
-                    for line in lines {
-                        let color = if line.starts_with('3') {
-                            c.text_muted
-                        } else {
-                            c.text_2
-                        };
+                    if let Some(checkpoint) = row.checkpoint {
+                        let rewind = ui.add(
+                            egui::Button::new(
+                                RichText::new("Rewind")
+                                    .font(font_regular(self.theme.text.meta))
+                                    .color(c.text_muted),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE),
+                        );
+                        if rewind.clicked() {
+                            self.state.rewind_dialog = Some((session_id, checkpoint));
+                        }
                         ui.label(
-                            RichText::new(*line)
-                                .font(font_regular(theme.text.dense))
-                                .color(color),
+                            RichText::new(format!("Checkpoint {checkpoint} ·"))
+                                .font(font_regular(self.theme.text.meta))
+                                .color(c.text_muted),
+                        );
+                    } else if self.state.no_checkpoints {
+                        ui.label(
+                            RichText::new("No checkpoints — not a git repository")
+                                .font(font_regular(self.theme.text.meta))
+                                .color(c.text_disabled),
                         );
                     }
                 });
+            });
+            ui.add_space(4.0);
         }
+
+        // Transcript, then composer pinned to the bottom.
+        let composer_height = 128.0;
+        let transcript_rect = egui::Rect::from_min_max(
+            ui.cursor().min,
+            egui::pos2(
+                ui.max_rect().right(),
+                ui.max_rect().bottom() - composer_height,
+            ),
+        );
+        let mut transcript_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(transcript_rect)
+                .layout(*ui.layout()),
+        );
+        let mut approve = None;
+        let mut rewind_request = None;
+        if let Some(session_ui) = self.state.selected_ui() {
+            if session_ui.model.blocks().is_empty() {
+                let rect = transcript_ui.max_rect();
+                transcript_ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "What should we work on?",
+                    font_regular(self.theme.text.page_title),
+                    c.text_muted,
+                );
+            } else {
+                let out = show_transcript(
+                    &mut transcript_ui,
+                    &mut session_ui.model,
+                    &mut session_ui.list,
+                    &self.theme,
+                );
+                for action in out.actions {
+                    match action {
+                        TranscriptAction::Rewind { checkpoint } => {
+                            rewind_request = Some(checkpoint);
+                        }
+                        TranscriptAction::ApprovePlan { turn } => approve = Some(turn),
+                    }
+                }
+            }
+        }
+        if let Some(checkpoint) = rewind_request {
+            self.state.rewind_dialog = Some((session_id, checkpoint));
+        }
+        if let Some(turn) = approve {
+            self.pending_approve = Some((session_id, turn));
+        }
+
+        // Composer pinned at the bottom of the centre pane.
+        let composer_rect = egui::Rect::from_min_max(
+            egui::pos2(
+                ui.max_rect().left(),
+                ui.max_rect().bottom() - composer_height,
+            ),
+            ui.max_rect().max,
+        );
+        let mut composer_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(composer_rect)
+                .layout(*ui.layout()),
+        );
+        composer_ui.add_space(6.0);
+        let row = row.unwrap_or_else(|| {
+            let now = now_ms();
+            forge_core::agent::SessionRow {
+                session: forge_core::Session {
+                    id: session_id,
+                    project: forge_core::ProjectId(0),
+                    title: String::new(),
+                    created_at_ms: now,
+                },
+                status: SessionStatus::Idle,
+                last_active_ms: now,
+                checkpoint: None,
+                settings: forge_core::agent::SessionSettings::default(),
+            }
+        });
+        let focus = self.state.focus_composer;
+        self.state.focus_composer = false;
+        let engines = self.state.engines.clone();
+        let any_installed = self.state.any_engine_installed() || engines.is_empty();
+        let mut output = ComposerOutput::default();
+        if let Some(session_ui) = self.state.selected_ui() {
+            output = show_composer(
+                &mut composer_ui,
+                &self.theme,
+                &row,
+                session_ui,
+                &engines,
+                any_installed,
+                focus,
+            );
+        }
+        self.apply_composer_output(session_id, output);
+    }
+
+    fn apply_composer_output(&mut self, session_id: SessionId, output: ComposerOutput) {
+        if let Some(path) = output.remove_attachment
+            && let Some(ui_state) = self.state.selected_ui()
+        {
+            ui_state.attachments.retain(|p| p != &path);
+        }
+        if output.attach_file {
+            // The shell cannot open a native picker; the app owns it and reports the
+            // choice back through `attach_file`.
+            self.attach_clicked = true;
+        }
+        if let (true, Some(settings)) = (output.settings_changed, output.settings.clone()) {
+            if let Some(port) = &mut self.port {
+                port.update_session(
+                    session_id,
+                    SessionPatch {
+                        title: None,
+                        settings: Some(settings.clone()),
+                    },
+                );
+            }
+            // Optimistic update so the composer reflects the choice at once.
+            if let Some(row) = self
+                .state
+                .sessions
+                .iter_mut()
+                .find(|row| row.session.id == session_id)
+            {
+                row.settings = settings;
+            }
+        }
+        if output.stop {
+            let turn = self
+                .state
+                .session_ui
+                .get(&session_id)
+                .and_then(|ui_state| ui_state.running_turn);
+            if let (Some(port), Some(turn)) = (&mut self.port, turn) {
+                port.interrupt_turn(turn);
+            }
+        }
+        if output.send {
+            let (prompt, attachments) = match self.state.session_ui.get_mut(&session_id) {
+                Some(ui_state) => {
+                    let prompt = ui_state.draft.trim().to_owned();
+                    if prompt.is_empty() {
+                        return;
+                    }
+                    ui_state.draft.clear();
+                    (prompt, std::mem::take(&mut ui_state.attachments))
+                }
+                None => return,
+            };
+            let settings = self
+                .state
+                .sessions
+                .iter()
+                .find(|row| row.session.id == session_id)
+                .map(|row| row.settings.clone())
+                .unwrap_or_default();
+            let start = crate::agent::state::build_start_turn(
+                session_id,
+                prompt,
+                &settings,
+                attachments,
+                None,
+            );
+            if let Some(port) = &mut self.port {
+                port.start_turn(start);
+            }
+        }
+    }
+
+    /// Attach a file chosen in the native picker to the selected session's draft.
+    pub fn attach_file(&mut self, path: PathBuf) {
+        if let Some(id) = self.state.selected {
+            self.state.ui_for(id).attachments.push(path);
+        }
+    }
+
+    /// Sample heads cards (screenshot/tests only).
+    fn sample_heads_panel(&mut self, ui: &mut Ui) {
+        crate::sample::sample_heads(ui, &self.theme);
     }
 }
 
-fn composer_placeholder(ui: &mut Ui, theme: &Theme) {
-    let c = theme.colors;
-    let width = theme
-        .sizes
-        .composer_max_width
-        .min(ui.available_width())
-        .max(240.0);
-    ui.vertical_centered(|ui| {
-        ui.allocate_ui(vec2(width, ui.available_height()), |ui| {
-            let status = egui::Rect::from_min_size(ui.cursor().min, vec2(width, 30.0));
-            ui.painter().rect(
-                status,
-                CornerRadius::same(theme.radii.r8),
-                c.panel,
-                Stroke::new(1.0, c.border),
-                StrokeKind::Inside,
-            );
-            ui.painter().circle_filled(
-                status.left_center() + vec2(12.0, 0.0),
-                theme.sizes.chip_dot_small / 2.0,
-                c.ok,
-            );
-            ui.painter().text(
-                status.left_center() + vec2(22.0, 0.0),
-                egui::Align2::LEFT_CENTER,
-                "Lead waiting · Head 1 building · Head 2 testing",
-                font_regular(theme.text.small),
-                c.text_2,
-            );
-            ui.allocate_rect(status, Sense::hover());
-            ui.add_space(6.0);
-
-            let box_rect = egui::Rect::from_min_size(ui.cursor().min, vec2(width, 70.0));
-            ui.painter().rect(
-                box_rect,
-                CornerRadius::same(theme.radii.r12),
-                c.surface,
-                Stroke::new(1.0, c.border_focus),
-                StrokeKind::Inside,
-            );
-            ui.painter().text(
-                box_rect.left_top() + vec2(12.0, 10.0),
-                egui::Align2::LEFT_TOP,
-                "Describe the change… @ file · / commands · /pair · /agent",
-                font_regular(theme.text.base),
-                c.text_disabled,
-            );
-            ui.painter().text(
-                box_rect.left_bottom() + vec2(12.0, -10.0),
-                egui::Align2::LEFT_BOTTOM,
-                "+   Opus 5.5 → Codex ×2   high   Agent: default   Build | Plan | Ask",
-                font_regular(theme.text.meta),
-                c.text_muted,
-            );
-            ui.painter().circle_filled(
-                box_rect.right_bottom() - vec2(24.0, 20.0),
-                theme.sizes.send_btn / 2.0,
-                c.primary_bg,
-            );
-            ui.painter().text(
-                box_rect.right_bottom() - vec2(24.0, 20.0),
-                egui::Align2::CENTER_CENTER,
-                "↑",
-                font_semibold(theme.text.base),
-                c.primary_text,
-            );
-            ui.allocate_rect(box_rect, Sense::hover());
-        });
-    });
+fn theme_text(shell: &Shell, size: f32) -> f32 {
+    let _ = shell;
+    size
 }
 
-fn head_card(ui: &mut Ui, theme: &Theme, name: &str, role: &str, now: &str, dot: Color32) {
+fn empty_state(ui: &mut Ui, theme: &Theme, title: &str, body: &str) {
     let c = theme.colors;
-    Frame::new()
-        .fill(c.card_bg())
-        .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(CornerRadius::same(theme.radii.r10))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.colored_label(dot, RichText::new("●").font(font_regular(7.0)));
-                ui.label(
-                    RichText::new(name)
-                        .font(font_semibold(theme.text.dense))
-                        .color(c.text),
-                );
-                ui.label(
-                    RichText::new(role)
-                        .font(font_medium(theme.text.chip_small))
-                        .color(c.text_muted),
-                );
-            });
-            ui.label(
-                RichText::new(format!("Now: {now}"))
-                    .font(font_regular(theme.text.meta))
-                    .color(c.text_muted),
-            );
-        });
+    ui.add_space(ui.available_height() / 3.0);
+    ui.vertical_centered(|ui| {
+        ui.label(
+            RichText::new(title)
+                .font(font_medium(theme.text.page_title))
+                .color(c.text_muted),
+        );
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(body)
+                .font(font_regular(theme.text.dense))
+                .color(c.text_disabled),
+        );
+    });
 }

@@ -1,0 +1,528 @@
+//! UI-side agentic state: the port's events folded into what the panels draw. All logic
+//! here is pure or trivially testable; egui never appears.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use forge_core::agent::{AgentEvent, AgentMode, SessionRow, SessionStatus, StartTurn, TurnId};
+use forge_core::engine::TurnEnd;
+use forge_core::ipc::EngineInfo;
+use forge_core::{Event, Project, SessionId, Topic};
+
+use crate::agent::port::{PortEvent, PortOperation, PortOutcome};
+use crate::transcript::{TranscriptModel, VirtualList};
+
+/// Per-session UI state that survives switching sessions.
+pub struct SessionUi {
+    /// Folded transcript blocks.
+    pub model: TranscriptModel,
+    /// Virtual-layout cache.
+    pub list: VirtualList,
+    /// Composer draft text.
+    pub draft: String,
+    /// Attached files.
+    pub attachments: Vec<PathBuf>,
+    /// Currently running turn, if any.
+    pub running_turn: Option<TurnId>,
+    /// When the running turn started (for the status slot elapsed time).
+    pub running_since_ms: Option<u64>,
+    /// Tool calls seen in the running turn.
+    pub tool_calls: usize,
+    /// Cumulative input tokens (context ring).
+    pub input_tokens: u64,
+    /// Cumulative output tokens.
+    pub output_tokens: u64,
+    /// The session's last error line for the status slot.
+    pub last_error: Option<String>,
+    /// A plan turn number waiting for approval.
+    pub plan_waiting: Option<u32>,
+}
+
+impl Default for SessionUi {
+    fn default() -> Self {
+        Self {
+            model: TranscriptModel::default(),
+            list: VirtualList::new(30.0),
+            draft: String::new(),
+            attachments: Vec::new(),
+            running_turn: None,
+            running_since_ms: None,
+            tool_calls: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            last_error: None,
+            plan_waiting: None,
+        }
+    }
+}
+
+/// Everything the agentic screen knows, fed only by port events.
+pub struct AgentState {
+    /// Daemon link state for the status bar.
+    pub connection: crate::agent::port::PortConnection,
+    /// The open project, if any.
+    pub project: Option<Project>,
+    /// Git branch of the project, when it is a git worktree.
+    pub branch: Option<String>,
+    /// Sessions of the open project, store order.
+    pub sessions: Vec<SessionRow>,
+    /// Selected session.
+    pub selected: Option<SessionId>,
+    /// Detected engines for the composer pickers.
+    pub engines: Vec<EngineInfo>,
+    /// Per-session UI state.
+    pub session_ui: HashMap<SessionId, SessionUi>,
+    /// Set when a new session was just created: the composer takes focus next frame.
+    pub focus_composer: bool,
+    /// Set when the project changes: the shell asks for the session list.
+    pub sessions_stale: bool,
+    /// Whether `engines` was ever requested.
+    pub engines_requested: bool,
+    /// Rewind confirmation target: `(session, checkpoint)`.
+    pub rewind_dialog: Option<(SessionId, u32)>,
+    /// Delete confirmation target.
+    pub delete_dialog: Option<SessionId>,
+    /// Whether the project has no git, for the "no checkpoints" note.
+    pub no_checkpoints: bool,
+}
+
+impl Default for AgentState {
+    fn default() -> Self {
+        Self {
+            connection: crate::agent::port::PortConnection::Connecting,
+            project: None,
+            branch: None,
+            sessions: Vec::new(),
+            selected: None,
+            engines: Vec::new(),
+            session_ui: HashMap::new(),
+            focus_composer: false,
+            sessions_stale: false,
+            engines_requested: false,
+            rewind_dialog: None,
+            delete_dialog: None,
+            no_checkpoints: false,
+        }
+    }
+}
+
+fn topic_session(topic: &Topic) -> Option<SessionId> {
+    topic
+        .as_str()
+        .strip_prefix("session:")
+        .and_then(|rest| rest.parse::<i64>().ok())
+        .map(SessionId)
+}
+
+impl AgentState {
+    /// The selected session's row.
+    pub fn selected_row(&self) -> Option<&SessionRow> {
+        let id = self.selected?;
+        self.sessions.iter().find(|row| row.session.id == id)
+    }
+
+    /// The selected session's UI state, creating it on first use.
+    pub fn selected_ui(&mut self) -> Option<&mut SessionUi> {
+        let id = self.selected?;
+        Some(self.session_ui.entry(id).or_default())
+    }
+
+    /// UI state for one session, creating it on first use.
+    pub fn ui_for(&mut self, session: SessionId) -> &mut SessionUi {
+        self.session_ui.entry(session).or_default()
+    }
+
+    /// Running turn count across sessions, for the title-bar chip and status bar.
+    pub fn running_count(&self) -> usize {
+        self.sessions
+            .iter()
+            .filter(|row| row.status == SessionStatus::Running)
+            .count()
+    }
+
+    /// Engine info by kind.
+    pub fn engine(&self, kind: forge_core::engine::EngineKind) -> Option<&EngineInfo> {
+        self.engines.iter().find(|info| info.kind == kind)
+    }
+
+    /// Any detected engine exists; without one the composer shows the install empty state.
+    pub fn any_engine_installed(&self) -> bool {
+        self.engines.iter().any(|info| info.installed)
+    }
+
+    /// Fold one drained port event into the state.
+    pub fn apply(&mut self, event: &PortEvent) {
+        match event {
+            PortEvent::Connection(connection) => self.connection = connection.clone(),
+            PortEvent::Command {
+                operation, result, ..
+            } => self.apply_command(*operation, result),
+            PortEvent::Daemon(event) => self.apply_daemon(event),
+        }
+    }
+
+    fn apply_command(&mut self, operation: PortOperation, result: &Result<PortOutcome, String>) {
+        match (operation, result) {
+            (_, Err(message)) => {
+                if let Some(id) = self.selected {
+                    self.ui_for(id).last_error = Some(message.clone());
+                }
+            }
+            (PortOperation::OpenProject, Ok(PortOutcome::ProjectOpened { project, branch })) => {
+                self.branch = branch.clone();
+                let changed = self.project.as_ref().map(|p| p.id) != Some(project.id);
+                self.project = Some(project.clone());
+                if changed {
+                    self.sessions.clear();
+                    self.selected = None;
+                    self.session_ui.clear();
+                    self.sessions_stale = true;
+                }
+            }
+            (
+                PortOperation::ListSessions,
+                Ok(PortOutcome::SessionsListed { project, sessions }),
+            ) => {
+                if self.project.as_ref().map(|p| p.id) == Some(*project) {
+                    self.sessions = sessions.clone();
+                    if self.selected.is_none()
+                        || !self
+                            .sessions
+                            .iter()
+                            .any(|row| Some(row.session.id) == self.selected)
+                    {
+                        self.selected = self.sessions.first().map(|row| row.session.id);
+                    }
+                }
+            }
+            (PortOperation::CreateSession, Ok(PortOutcome::SessionCreated { session })) => {
+                self.sessions.push(session.clone());
+                self.selected = Some(session.session.id);
+                self.focus_composer = true;
+            }
+            (PortOperation::UpdateSession, Ok(PortOutcome::SessionUpdated { session })) => {
+                self.replace_row(session.clone());
+            }
+            (PortOperation::DeleteSession, Ok(PortOutcome::SessionDeleted { session })) => {
+                self.sessions.retain(|row| row.session.id != *session);
+                self.session_ui.remove(session);
+                if self.selected == Some(*session) {
+                    self.selected = self.sessions.first().map(|row| row.session.id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn replace_row(&mut self, row: SessionRow) {
+        if let Some(existing) = self
+            .sessions
+            .iter_mut()
+            .find(|existing| existing.session.id == row.session.id)
+        {
+            *existing = row;
+        } else {
+            self.sessions.push(row);
+        }
+    }
+
+    fn apply_daemon(&mut self, event: &Event) {
+        // Sidebar rows: session.updated arrives on the project topic with the full row.
+        if event.kind == "session.updated"
+            && let Ok(AgentEvent::SessionUpdated(row)) =
+                serde_json::from_value::<AgentEvent>(event.payload.clone())
+        {
+            self.replace_row(row);
+            return;
+        }
+        if event.kind == "checkpoint.created"
+            && let Some(tracked) = event.payload.get("tracked").and_then(|v| v.as_bool())
+            && !tracked
+        {
+            self.no_checkpoints = true;
+        }
+        let Some(session) = topic_session(&event.topic) else {
+            return;
+        };
+        // Track turn lifecycle for the Stop button before the transcript folds the event.
+        if event.kind == "turn.started"
+            && let Ok(AgentEvent::TurnStarted {
+                turn,
+                mode,
+                approves_plan,
+                ..
+            }) = serde_json::from_value::<AgentEvent>(event.payload.clone())
+        {
+            let ui = self.ui_for(session);
+            ui.running_turn = Some(turn);
+            ui.running_since_ms = Some(event.at_ms.max(0) as u64);
+            ui.tool_calls = 0;
+            if mode == AgentMode::Build && approves_plan.is_some() {
+                ui.plan_waiting = None;
+            }
+        }
+        if event.kind == "turn.ended"
+            && let Ok(AgentEvent::TurnEnded { end, usage, .. }) =
+                serde_json::from_value::<AgentEvent>(event.payload.clone())
+        {
+            let ui = self.ui_for(session);
+            ui.running_turn = None;
+            ui.running_since_ms = None;
+            ui.input_tokens = ui
+                .input_tokens
+                .saturating_add(usage.input_tokens.unwrap_or(0));
+            ui.output_tokens = ui
+                .output_tokens
+                .saturating_add(usage.output_tokens.unwrap_or(0));
+            match end {
+                TurnEnd::Interrupted => ui.last_error = Some("interrupted".to_owned()),
+                TurnEnd::TimedOut { .. } => ui.last_error = Some("timed out".to_owned()),
+                TurnEnd::Failed { .. } => ui.last_error = Some("turn failed".to_owned()),
+                TurnEnd::Completed { .. } => ui.last_error = None,
+            }
+        }
+        if event.kind == "engine.tool_call_started" {
+            self.ui_for(session).tool_calls += 1;
+        }
+        let ui = self.ui_for(session);
+        let _ = ui.model.apply(event);
+    }
+}
+
+/// Split sessions into the sidebar's Active (running or waiting) and Earlier groups.
+/// Earlier sorts by `last_active_ms`, newest first.
+pub fn split_active_earlier(rows: &[SessionRow]) -> (Vec<SessionRow>, Vec<SessionRow>) {
+    let mut active = Vec::new();
+    let mut earlier = Vec::new();
+    for row in rows {
+        if matches!(
+            row.status,
+            SessionStatus::Running | SessionStatus::PlanWaiting
+        ) {
+            active.push(row.clone());
+        } else {
+            earlier.push(row.clone());
+        }
+    }
+    earlier.sort_by_key(|row| std::cmp::Reverse(row.last_active_ms));
+    (active, earlier)
+}
+
+/// Case-insensitive substring filter over session titles.
+pub fn filter_sessions(rows: &[SessionRow], query: &str) -> Vec<SessionRow> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return rows.to_vec();
+    }
+    rows.iter()
+        .filter(|row| row.session.title.to_lowercase().contains(&needle))
+        .cloned()
+        .collect()
+}
+
+/// Sidebar relative time: `now` within the minute, minutes within the hour, hours within
+/// a day, then days and weeks.
+pub fn relative_time(at_ms: u64, now: u64) -> String {
+    let elapsed = now.saturating_sub(at_ms);
+    let minutes = elapsed / 60_000;
+    if minutes < 1 {
+        return "now".to_owned();
+    }
+    if minutes < 60 {
+        return format!("{minutes}m");
+    }
+    let hours = minutes / 60;
+    if hours < 24 {
+        return format!("{hours}h");
+    }
+    let days = hours / 24;
+    if days < 7 {
+        return format!("{days}d");
+    }
+    format!("{}w", days / 7)
+}
+
+/// Sidebar status label for one session row.
+pub fn status_label(row: &SessionRow) -> &'static str {
+    match row.status {
+        SessionStatus::Running => "running",
+        SessionStatus::PlanWaiting => "needs you",
+        SessionStatus::Idle => "idle",
+    }
+}
+
+/// The composer status slot's one item, in urgency order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StatusSlot {
+    /// A plan waits for the user's approval.
+    PlanWaiting,
+    /// A turn is running: elapsed seconds and tool calls so far.
+    Running { seconds: u64, tool_calls: usize },
+    /// The last turn failed or was stopped.
+    Error(String),
+}
+
+/// Pick the most urgent status-slot item for a session. `None` hides the slot.
+pub fn status_slot(ui: &SessionUi, now_ms_value: u64) -> Option<StatusSlot> {
+    if ui.plan_waiting.is_some() {
+        return Some(StatusSlot::PlanWaiting);
+    }
+    if let Some(since) = ui.running_since_ms {
+        return Some(StatusSlot::Running {
+            seconds: now_ms_value.saturating_sub(since) / 1000,
+            tool_calls: ui.tool_calls,
+        });
+    }
+    ui.last_error.clone().map(StatusSlot::Error)
+}
+
+/// Does the effort chip show for this engine? Hidden when the engine cannot take effort.
+pub fn effort_visible(info: Option<&EngineInfo>) -> bool {
+    info.map(|info| info.capabilities.effort).unwrap_or(false)
+}
+
+/// Build the `StartTurn` a Send click issues from composer state.
+pub fn build_start_turn(
+    session: SessionId,
+    prompt: String,
+    settings: &forge_core::agent::SessionSettings,
+    attachments: Vec<PathBuf>,
+    approves_plan: Option<u32>,
+) -> StartTurn {
+    StartTurn {
+        session,
+        prompt,
+        mode: settings.mode,
+        engine: settings.engine,
+        model: settings.model.clone(),
+        effort: settings.effort.clone(),
+        attachments,
+        approves_plan,
+    }
+}
+
+/// Context-window size for the ring, by engine and model. Only Claude's window is known;
+/// the ring hides when this returns `None` rather than inventing numbers.
+pub fn context_window_tokens(
+    engine: forge_core::engine::EngineKind,
+    model: Option<&str>,
+) -> Option<u64> {
+    use forge_core::engine::EngineKind;
+    match engine {
+        EngineKind::Claude | EngineKind::AnthropicApi => match model {
+            None => Some(200_000),
+            Some(m) if m.contains("opus") || m.contains("sonnet") || m.contains("haiku") => {
+                Some(200_000)
+            }
+            Some(_) => None,
+        },
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::field_reassign_with_default)]
+mod tests {
+    use super::*;
+    use forge_core::agent::SessionSettings;
+    use forge_core::{ProjectId, Session};
+
+    fn row(id: i64, title: &str, status: SessionStatus, last_active: u64) -> SessionRow {
+        SessionRow {
+            session: Session {
+                id: SessionId(id),
+                project: ProjectId(1),
+                title: title.to_owned(),
+                created_at_ms: 1,
+            },
+            status,
+            last_active_ms: last_active as i64,
+            checkpoint: None,
+            settings: SessionSettings::default(),
+        }
+    }
+
+    #[test]
+    fn sessions_split_active_and_earlier() {
+        let rows = vec![
+            row(1, "a", SessionStatus::Idle, 100),
+            row(2, "b", SessionStatus::Running, 50),
+            row(3, "c", SessionStatus::PlanWaiting, 10),
+            row(4, "d", SessionStatus::Idle, 200),
+        ];
+        let (active, earlier) = split_active_earlier(&rows);
+        assert_eq!(
+            active.iter().map(|r| r.session.id.0).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+        assert_eq!(
+            earlier.iter().map(|r| r.session.id.0).collect::<Vec<_>>(),
+            vec![4, 1],
+            "earlier sorts by last active, newest first"
+        );
+    }
+
+    #[test]
+    fn filter_matches_case_insensitive() {
+        let rows = vec![
+            row(1, "Blog pagination", SessionStatus::Idle, 1),
+            row(2, "Admin LOGIN flow", SessionStatus::Idle, 2),
+        ];
+        assert_eq!(filter_sessions(&rows, "login").len(), 1);
+        assert_eq!(filter_sessions(&rows, "BLOG").len(), 1);
+        assert_eq!(filter_sessions(&rows, "").len(), 2);
+        assert!(filter_sessions(&rows, "zzz").is_empty());
+    }
+
+    #[test]
+    fn status_slot_picks_most_urgent() {
+        let mut ui = SessionUi::default();
+        ui.last_error = Some("failed".to_owned());
+        ui.running_since_ms = Some(1000);
+        ui.tool_calls = 5;
+        ui.plan_waiting = Some(2);
+        assert_eq!(status_slot(&ui, 61_000), Some(StatusSlot::PlanWaiting));
+        ui.plan_waiting = None;
+        assert_eq!(
+            status_slot(&ui, 61_000),
+            Some(StatusSlot::Running {
+                seconds: 60,
+                tool_calls: 5
+            })
+        );
+        ui.running_since_ms = None;
+        assert_eq!(
+            status_slot(&ui, 61_000),
+            Some(StatusSlot::Error("failed".to_owned()))
+        );
+        ui.last_error = None;
+        assert_eq!(status_slot(&ui, 61_000), None);
+    }
+
+    #[test]
+    fn effort_chip_hidden_without_capability() {
+        use forge_core::engine::{Capabilities, EngineKind};
+        let capabilities = Capabilities {
+            streaming_text: true,
+            thinking: true,
+            tool_calls: true,
+            usage: true,
+            exact_cost: true,
+            resume: true,
+            plan_usage: false,
+            effort: false,
+        };
+        let mut info = EngineInfo {
+            kind: EngineKind::Claude,
+            command: "claude".to_owned(),
+            installed: true,
+            version: None,
+            capabilities,
+            model_choices: vec![],
+        };
+        assert!(!effort_visible(Some(&info)));
+        info.capabilities.effort = true;
+        assert!(effort_visible(Some(&info)));
+        assert!(!effort_visible(None));
+    }
+}

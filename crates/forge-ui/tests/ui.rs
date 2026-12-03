@@ -489,7 +489,7 @@ fn fake_port_drains_in_budget() {
 }
 
 #[test]
-fn project_menu_items_are_disabled_except_no_project() {
+fn project_menu_items_are_disabled_except_no_project_and_open_folder() {
     use project_menu::{ENTRIES, Entry, ItemState};
     let items: Vec<_> = ENTRIES
         .iter()
@@ -502,6 +502,8 @@ fn project_menu_items_are_disabled_except_no_project() {
     for (label, state) in &items {
         if *label == copy::PROJECT_NONE {
             assert_eq!(*state, ItemState::Active);
+        } else if *label == copy::MENU_OPEN_FOLDER {
+            assert_eq!(*state, ItemState::Enabled, "Open folder works in M3");
         } else {
             assert_eq!(*state, ItemState::Disabled, "{label} must be disabled");
         }
@@ -583,4 +585,155 @@ fn ui_copy_has_no_glyphs_missing_from_inter() {
             }
         }
     });
+}
+
+#[test]
+fn send_becomes_stop_while_running() {
+    use forge_core::agent::TurnId;
+    use forge_ui::agent::state::SessionUi;
+    use forge_ui::composer::send_button_is_stop;
+    let mut ui_state = SessionUi::default();
+    assert!(!send_button_is_stop(&ui_state));
+    ui_state.running_turn = Some(TurnId(7));
+    assert!(send_button_is_stop(&ui_state));
+    ui_state.running_turn = None;
+    assert!(!send_button_is_stop(&ui_state));
+}
+
+#[test]
+fn enter_sends_shift_enter_newlines() {
+    use forge_ui::composer::{EnterAction, enter_action};
+    assert_eq!(enter_action(false), EnterAction::Send);
+    assert_eq!(enter_action(true), EnterAction::Newline);
+}
+
+#[test]
+fn mode_and_engine_persist_per_session() {
+    use forge_core::agent::{
+        AgentMode, ModelId, SessionPatch, SessionRow, SessionSettings, SessionStatus,
+    };
+    use forge_core::engine::EngineKind;
+    use forge_core::{ProjectId, Session, SessionId};
+    use forge_ui::agent::port::{AgentPort, FakePort, PortEvent, PortOperation, PortOutcome};
+    use forge_ui::agent::state::AgentState;
+
+    let now = forge_core::now_ms();
+    let make = |id: i64, mode: AgentMode| SessionRow {
+        session: Session {
+            id: SessionId(id),
+            project: ProjectId(1),
+            title: format!("s{id}"),
+            created_at_ms: now,
+        },
+        status: SessionStatus::Idle,
+        last_active_ms: now,
+        checkpoint: None,
+        settings: SessionSettings {
+            mode,
+            engine: EngineKind::Claude,
+            ..SessionSettings::default()
+        },
+    };
+    let mut state = AgentState {
+        sessions: vec![make(1, AgentMode::Build), make(2, AgentMode::Plan)],
+        selected: Some(SessionId(1)),
+        ..AgentState::default()
+    };
+    // Settings ride the session row: switching sessions restores each session's mode/engine.
+    assert_eq!(
+        state.selected_row().map(|r| r.settings.mode),
+        Some(AgentMode::Build)
+    );
+    state.selected = Some(SessionId(2));
+    assert_eq!(
+        state.selected_row().map(|r| r.settings.mode),
+        Some(AgentMode::Plan)
+    );
+    // An update patch changes only that session's settings.
+    let mut port = FakePort::new();
+    let mut settings = state.selected_row().expect("row").settings.clone();
+    settings.mode = AgentMode::Ask;
+    settings.model = ModelId::try_from("opus".to_owned()).ok();
+    port.update_session(
+        SessionId(2),
+        SessionPatch {
+            title: None,
+            settings: Some(settings),
+        },
+    );
+    for event in port.drain_events(std::time::Duration::from_millis(2)) {
+        assert!(matches!(
+            event,
+            PortEvent::Command {
+                operation: PortOperation::UpdateSession,
+                result: Ok(PortOutcome::SessionUpdated { .. }),
+                ..
+            }
+        ));
+        state.apply(&event);
+    }
+    assert_eq!(
+        state.selected_row().map(|r| r.settings.mode),
+        Some(AgentMode::Ask)
+    );
+    state.selected = Some(SessionId(1));
+    assert_eq!(
+        state.selected_row().map(|r| r.settings.mode),
+        Some(AgentMode::Build),
+        "session 1 keeps its own mode"
+    );
+}
+
+#[test]
+fn rewind_dialog_confirm_sends_rewind() {
+    use forge_core::SessionId;
+    use forge_ui::popups::{DialogChoice, rewind_dialog_resolves};
+    let session = SessionId(3);
+    assert_eq!(
+        rewind_dialog_resolves(DialogChoice::Confirmed, session, 2),
+        Some((session, 2)),
+        "confirm sends rewind for the dialog's checkpoint"
+    );
+    assert_eq!(
+        rewind_dialog_resolves(DialogChoice::Cancelled, session, 2),
+        None
+    );
+    assert_eq!(
+        rewind_dialog_resolves(DialogChoice::Pending, session, 2),
+        None
+    );
+}
+
+#[test]
+fn heads_panel_is_empty_state() {
+    use forge_ui::heads_panel::HEADS_EMPTY_TITLE;
+    assert_eq!(HEADS_EMPTY_TITLE, "No heads yet.");
+    let ctx = egui::Context::default();
+    let theme = forge_ui::Theme::forge_dark();
+    let mut texts = Vec::new();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(430.0, 600.0),
+        )),
+        ..Default::default()
+    };
+    let mut full = ctx.run_ui(input, |ui| {
+        forge_ui::heads_panel::show_heads_panel(ui, &theme, false);
+    });
+    full.textures_delta.clear();
+    fn collect(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    for clipped in &full.shapes {
+        collect(&clipped.shape, &mut texts);
+    }
+    assert!(
+        texts.iter().any(|t| t.contains("No heads yet")),
+        "{texts:?}"
+    );
 }
