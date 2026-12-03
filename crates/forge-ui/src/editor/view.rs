@@ -1,0 +1,546 @@
+//! Virtualized editor painter and input handling.
+
+use egui::{
+    Align2, Color32, Event, FontId, Key, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, pos2,
+    vec2,
+};
+
+use crate::editor::find::{find_matches, replace_all};
+use crate::editor::gutter::GutterMark;
+use crate::editor::state::Editor;
+use crate::syntax::{HighlightSpan, SyntaxToken};
+use crate::theme::Theme;
+
+/// What one editor frame produced.
+#[derive(Debug, Clone, Default)]
+pub struct EditorOutput {
+    /// Lines that were laid out this frame. This is the virtualisation proof.
+    pub laid_out_lines: usize,
+    /// Ctrl+S completed successfully with this outcome.
+    pub save_outcome: Option<crate::editor::document::SaveOutcome>,
+    /// Save error text for the shell to surface.
+    pub save_error: Option<String>,
+}
+
+/// Stateless editor view. State lives in [`Editor`].
+pub struct EditorView;
+
+#[derive(Clone, Copy)]
+struct Geometry {
+    content_top: f32,
+    text_x: f32,
+    line_height: f32,
+    char_width: f32,
+}
+
+struct PaintInput<'a> {
+    ui: &'a Ui,
+    editor: &'a Editor,
+    theme: &'a Theme,
+    font: &'a FontId,
+    geometry: Geometry,
+}
+
+impl EditorView {
+    /// Paint the editor. Only lines intersecting the viewport are laid out; the rope
+    /// still contributes the full virtual height to the scrollbar.
+    pub fn show(ui: &mut Ui, editor: &mut Editor, theme: &Theme) -> EditorOutput {
+        editor.sync_background();
+        let mut output = EditorOutput::default();
+        show_find_bar(ui, editor, theme);
+
+        let c = theme.colors;
+        let font = FontId::monospace(theme.text.editor);
+        let line_height = theme.text.editor_line;
+        let char_width = ui
+            .painter()
+            .layout_no_wrap("0".to_owned(), font.clone(), c.text)
+            .size()
+            .x
+            .max(1.0);
+        let lines = editor.document().len_lines();
+        let total_height = lines as f32 * line_height + theme.space.s8;
+        let scroll_id = ui
+            .scope_id()
+            .with(("forge-editor", editor.document().path()));
+        ScrollArea::vertical()
+            .id_salt(scroll_id)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                let width = ui.available_width().max(1.0);
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(width, total_height), Sense::click_and_drag());
+                if response.clicked() || response.drag_started() {
+                    response.request_focus();
+                }
+
+                let number_width = theme.sizes.line_number_col;
+                let gutter_width = theme.sizes.gutter;
+                let text_x = rect.left() + number_width + gutter_width + theme.space.s12;
+                let geometry = Geometry {
+                    content_top: rect.top(),
+                    text_x,
+                    line_height,
+                    char_width,
+                };
+                handle_pointer(ui, &response, editor, geometry);
+                let changed = handle_keyboard(ui, &response, editor);
+                if changed {
+                    let (line, column) = editor.document().line_col(editor.cursor());
+                    let cursor_rect = Rect::from_min_size(
+                        pos2(
+                            text_x
+                                + (column.saturating_sub(editor.x_scroll_chars)) as f32
+                                    * char_width,
+                            rect.top() + line as f32 * line_height,
+                        ),
+                        vec2(2.0, line_height),
+                    );
+                    ui.scroll_to_rect(cursor_rect, None);
+                }
+                if ui.input(|input| input.key_pressed(Key::S) && input.modifiers.command) {
+                    match editor.save() {
+                        Ok(outcome) => output.save_outcome = Some(outcome),
+                        Err(err) => output.save_error = Some(err.to_string()),
+                    }
+                }
+
+                let clip = ui.clip_rect();
+                let first = ((clip.top() - rect.top()) / line_height).floor().max(0.0) as usize;
+                let last = ((clip.bottom() - rect.top()) / line_height).ceil() as usize;
+                let first = first.min(lines);
+                let last = last.min(lines).max(first);
+                output.laid_out_lines = last - first;
+
+                let visible_cols =
+                    ((clip.right() - text_x).max(0.0) / char_width).ceil() as usize + 2;
+                update_horizontal_window(editor, visible_cols);
+                let paint = PaintInput {
+                    ui,
+                    editor,
+                    theme,
+                    font: &font,
+                    geometry,
+                };
+                paint_visible(&paint, rect, clip, first..last, visible_cols);
+            });
+        output
+    }
+}
+
+fn update_horizontal_window(editor: &mut Editor, visible_cols: usize) {
+    let (_, column) = editor.document().line_col(editor.cursor());
+    if column < editor.x_scroll_chars {
+        editor.x_scroll_chars = column;
+    }
+    if visible_cols > 0 && column > editor.x_scroll_chars + visible_cols {
+        editor.x_scroll_chars = column.saturating_sub(visible_cols);
+    }
+}
+
+fn handle_pointer(ui: &Ui, response: &egui::Response, editor: &mut Editor, geometry: Geometry) {
+    let Some(pos) = response.interact_pointer_pos() else {
+        if !response.dragged() {
+            editor.drag_anchor = None;
+        }
+        return;
+    };
+    let index = hit_index(editor, geometry, pos);
+    if response.drag_started() || response.clicked() {
+        editor.set_cursor(index, false);
+        editor.drag_anchor = Some(index);
+    } else if response.dragged()
+        && let Some(anchor) = editor.drag_anchor
+    {
+        editor.set_cursor(anchor, false);
+        editor.set_cursor(index, true);
+    }
+    if response.drag_stopped() {
+        editor.drag_anchor = None;
+    }
+    let _ = ui;
+}
+
+fn hit_index(editor: &Editor, geometry: Geometry, pos: Pos2) -> usize {
+    let line = ((pos.y - geometry.content_top) / geometry.line_height)
+        .floor()
+        .max(0.0) as usize;
+    let line = line.min(editor.document().len_lines().saturating_sub(1));
+    let column = ((pos.x - geometry.text_x) / geometry.char_width)
+        .round()
+        .max(0.0) as usize
+        + editor.x_scroll_chars;
+    editor.document().char_index(line, column)
+}
+
+fn handle_keyboard(ui: &Ui, response: &egui::Response, editor: &mut Editor) -> bool {
+    if !response.has_focus() {
+        return false;
+    }
+    let events = ui.input(|input| input.events.clone());
+    let mut changed = false;
+    for event in events {
+        match event {
+            Event::Text(text) | Event::Paste(text) => {
+                if editor.insert_text(&text).is_ok() {
+                    changed = true;
+                }
+            }
+            Event::Copy => {
+                ui.ctx().copy_text(editor.selected_text());
+            }
+            Event::Cut => {
+                ui.ctx().copy_text(editor.selected_text());
+                if editor.delete_forward().is_ok() {
+                    changed = true;
+                }
+            }
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                let command = modifiers.command;
+                let shift = modifiers.shift;
+                let edit = match key {
+                    Key::Backspace => editor.backspace().is_ok(),
+                    Key::Delete => editor.delete_forward().is_ok(),
+                    Key::Enter => editor.insert_newline_with_indent().is_ok(),
+                    Key::Tab => editor.insert_text("    ").is_ok(),
+                    Key::ArrowLeft => {
+                        editor.move_left(shift);
+                        false
+                    }
+                    Key::ArrowRight => {
+                        editor.move_right(shift);
+                        false
+                    }
+                    Key::ArrowUp => {
+                        editor.move_vertical(-1, shift);
+                        false
+                    }
+                    Key::ArrowDown => {
+                        editor.move_vertical(1, shift);
+                        false
+                    }
+                    Key::Home => {
+                        editor.move_home_end(false, shift);
+                        false
+                    }
+                    Key::End => {
+                        editor.move_home_end(true, shift);
+                        false
+                    }
+                    Key::A if command => {
+                        editor.select_all();
+                        false
+                    }
+                    Key::Z if command && shift => {
+                        editor.redo();
+                        true
+                    }
+                    Key::Z if command => {
+                        editor.undo();
+                        true
+                    }
+                    Key::Y if command => {
+                        editor.redo();
+                        true
+                    }
+                    Key::F if command => {
+                        editor.find.open = true;
+                        editor.find.replace_open = false;
+                        false
+                    }
+                    Key::H if command => {
+                        editor.find.open = true;
+                        editor.find.replace_open = true;
+                        false
+                    }
+                    Key::Escape => {
+                        editor.find.open = false;
+                        false
+                    }
+                    _ => false,
+                };
+                changed |= edit;
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+fn show_find_bar(ui: &mut Ui, editor: &mut Editor, theme: &Theme) {
+    if !editor.find.open {
+        return;
+    }
+    let c = theme.colors;
+    egui::Frame::new()
+        .fill(c.surface)
+        .stroke(Stroke::new(1.0, c.border_strong))
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Find")
+                        .color(c.text_muted)
+                        .size(theme.text.small),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut editor.find.query)
+                        .desired_width(160.0)
+                        .font(FontId::monospace(theme.text.small)),
+                );
+                toggle(ui, "Aa", &mut editor.find.options.case_sensitive, theme);
+                toggle(ui, ".*", &mut editor.find.options.regex, theme);
+                toggle(ui, "W", &mut editor.find.options.whole_word, theme);
+                let text = editor.document().text();
+                let matches = find_matches(&text, &editor.find.query, editor.find.options)
+                    .unwrap_or_default();
+                if !editor.find.query.is_empty() {
+                    ui.label(
+                        RichText::new(format!("{} matches", matches.len()))
+                            .color(c.text_muted)
+                            .size(theme.text.micro),
+                    );
+                }
+                if ui.button("↓").clicked() && !matches.is_empty() {
+                    editor.find.current = (editor.find.current + 1) % matches.len();
+                }
+                if ui.button("↑").clicked() && !matches.is_empty() {
+                    editor.find.current = editor.find.current.saturating_sub(1);
+                }
+                if ui.button("×").clicked() {
+                    editor.find.open = false;
+                }
+            });
+            if editor.find.replace_open {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Replace")
+                            .color(c.text_muted)
+                            .size(theme.text.small),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut editor.find.replacement)
+                            .desired_width(160.0)
+                            .font(FontId::monospace(theme.text.small)),
+                    );
+                    if ui.button("All").clicked() {
+                        let query = editor.find.query.clone();
+                        let replacement = editor.find.replacement.clone();
+                        let options = editor.find.options;
+                        let _ = replace_all(editor.document_mut(), &query, &replacement, options);
+                    }
+                });
+            }
+        });
+}
+
+fn toggle(ui: &mut Ui, label: &str, value: &mut bool, theme: &Theme) {
+    let color = if *value {
+        theme.colors.text_strong
+    } else {
+        theme.colors.text_muted
+    };
+    if ui
+        .button(RichText::new(label).color(color).size(theme.text.micro))
+        .clicked()
+    {
+        *value = !*value;
+    }
+}
+
+fn paint_visible(
+    input: &PaintInput<'_>,
+    content: Rect,
+    clip: Rect,
+    range: std::ops::Range<usize>,
+    visible_cols: usize,
+) {
+    let c = input.theme.colors;
+    let painter = input.ui.painter().with_clip_rect(clip);
+    let editor = input.editor;
+    let theme = input.theme;
+    let geometry = input.geometry;
+    let font = input.font;
+    let (cursor_line, cursor_col) = editor.document().line_col(editor.cursor());
+    for line in range {
+        let y = content.top() + line as f32 * geometry.line_height;
+        let row = Rect::from_min_size(
+            pos2(content.left(), y),
+            vec2(content.width(), geometry.line_height),
+        );
+        if line == cursor_line {
+            painter.rect_filled(row, 0.0, c.line_highlight);
+        }
+        paint_selection(editor, theme, &painter, geometry, row, line);
+        painter.text(
+            pos2(
+                content.left() + theme.sizes.line_number_col - theme.space.s14,
+                y + 2.0,
+            ),
+            Align2::RIGHT_TOP,
+            (line + 1).to_string(),
+            font.clone(),
+            c.line_number,
+        );
+        if let Some(mark) = editor.gutter_marks().and_then(|marks| marks.at(line)) {
+            let color = match mark {
+                GutterMark::Agent => c.ok,
+                GutterMark::User => c.warn,
+                GutterMark::Deleted => c.error,
+            };
+            painter.rect_filled(
+                Rect::from_min_size(
+                    pos2(content.left() + theme.sizes.line_number_col, y),
+                    vec2(theme.sizes.gutter, geometry.line_height),
+                ),
+                0.0,
+                color,
+            );
+        }
+        paint_text_line(input, line, y, visible_cols, cursor_col);
+    }
+}
+
+fn paint_selection(
+    editor: &Editor,
+    theme: &Theme,
+    painter: &egui::Painter,
+    geometry: Geometry,
+    row: Rect,
+    line: usize,
+) {
+    let Some((start, end)) = editor.selection_range() else {
+        return;
+    };
+    let line_start = editor.document().char_index(line, 0);
+    let line_end = line_start + editor.document().line_len_chars(line);
+    let sel_start = start.max(line_start);
+    let sel_end = end.min(line_end.max(line_start + usize::from(end > line_start)));
+    if sel_start >= sel_end {
+        return;
+    }
+    let start_col = sel_start - line_start;
+    let end_col = sel_end - line_start;
+    let x0 = geometry.text_x
+        + start_col.saturating_sub(editor.x_scroll_chars) as f32 * geometry.char_width;
+    let x1 = geometry.text_x
+        + end_col.saturating_sub(editor.x_scroll_chars) as f32 * geometry.char_width;
+    painter.rect_filled(
+        Rect::from_min_max(pos2(x0, row.top()), pos2(x1.max(x0 + 2.0), row.bottom())),
+        0.0,
+        theme.colors.selected,
+    );
+}
+
+fn paint_text_line(
+    input: &PaintInput<'_>,
+    line: usize,
+    y: f32,
+    visible_cols: usize,
+    cursor_col: usize,
+) {
+    let editor = input.editor;
+    let theme = input.theme;
+    let font = input.font;
+    let geometry = input.geometry;
+    let c = theme.colors;
+    let painter = input.ui.painter();
+    let full_line = editor.document().line(line);
+    let start_col = editor.x_scroll_chars.min(full_line.chars().count());
+    let end_col = (start_col + visible_cols.max(1)).min(full_line.chars().count());
+    let visible: String = full_line
+        .chars()
+        .skip(start_col)
+        .take(end_col.saturating_sub(start_col))
+        .collect();
+    let segments = if start_col == 0 && end_col == full_line.chars().count() {
+        highlighted_segments(editor, line, &visible, theme)
+    } else {
+        vec![(visible.clone(), theme.syntax.text)]
+    };
+    let mut x = geometry.text_x;
+    let text_y = y + (geometry.line_height - theme.text.editor) / 2.0 - 1.0;
+    for (text, color) in segments {
+        if text.is_empty() {
+            continue;
+        }
+        let galley = painter.layout_no_wrap(text, font.clone(), color);
+        let width = galley.size().x;
+        painter.galley(pos2(x, text_y), galley, color);
+        x += width;
+    }
+    let (cursor_line, _) = editor.document().line_col(editor.cursor());
+    if cursor_line == line {
+        let cursor_x = geometry.text_x
+            + cursor_col.saturating_sub(editor.x_scroll_chars) as f32 * geometry.char_width;
+        painter.line_segment(
+            [
+                pos2(cursor_x, y + 2.0),
+                pos2(cursor_x, y + geometry.line_height - 2.0),
+            ],
+            Stroke::new(1.0, c.text),
+        );
+    }
+}
+
+fn highlighted_segments(
+    editor: &Editor,
+    line: usize,
+    text: &str,
+    theme: &Theme,
+) -> Vec<(String, Color32)> {
+    let Some(highlighted) = editor.highlighted() else {
+        return vec![(text.to_owned(), theme.syntax.text)];
+    };
+    let Some(line) = highlighted.lines.get(line) else {
+        return vec![(text.to_owned(), theme.syntax.text)];
+    };
+    spans_to_segments(text, &line.spans, theme)
+}
+
+fn spans_to_segments(text: &str, spans: &[HighlightSpan], theme: &Theme) -> Vec<(String, Color32)> {
+    if spans.is_empty() {
+        return vec![(text.to_owned(), theme.syntax.text)];
+    }
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for span in spans {
+        let start = span.start.min(text.len());
+        let end = span.end.min(text.len()).max(start);
+        if cursor < start
+            && let Some(gap) = text.get(cursor..start)
+        {
+            out.push((gap.to_owned(), theme.syntax.text));
+        }
+        if let Some(part) = text.get(start..end) {
+            out.push((part.to_owned(), token_color(span.token, theme)));
+        }
+        cursor = end;
+    }
+    if cursor < text.len()
+        && let Some(rest) = text.get(cursor..)
+    {
+        out.push((rest.to_owned(), theme.syntax.text));
+    }
+    if out.is_empty() {
+        out.push((text.to_owned(), theme.syntax.text));
+    }
+    out
+}
+
+fn token_color(token: SyntaxToken, theme: &Theme) -> Color32 {
+    match token {
+        SyntaxToken::Keyword => theme.syntax.keyword,
+        SyntaxToken::String => theme.syntax.string,
+        SyntaxToken::Function => theme.syntax.function,
+        SyntaxToken::Comment => theme.syntax.comment,
+        SyntaxToken::Number => theme.syntax.number,
+        SyntaxToken::Text => theme.syntax.text,
+    }
+}

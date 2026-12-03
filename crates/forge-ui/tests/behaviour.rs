@@ -125,6 +125,38 @@ fn ide_switch_persists_per_project() {
 }
 
 #[test]
+fn ide_sample_uses_real_editor_buffer() {
+    let ctx = Context::default();
+    let mut shell = Shell::new_sample(&ctx);
+    shell.set_layout_mode(LayoutMode::Ide);
+    let mut texts = Vec::new();
+    for frame in 0..4 {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+            time: Some(frame as f64 * 0.05),
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(input, |ui| {
+            shell.show(ui);
+        });
+        full.textures_delta.clear();
+        texts.clear();
+        for clipped in &full.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+    }
+    assert!(texts.iter().any(|text| text == "page.tsx"), "{texts:?}");
+    assert!(
+        texts.iter().any(|text| text.contains("getPosts")),
+        "sample source should be painted by the real editor: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.starts_with("Editor slot")),
+        "placeholder must be gone: {texts:?}"
+    );
+}
+
+#[test]
 fn disabled_app_destinations_render_but_do_not_switch() {
     let mut h = Harness::new(1.0);
     h.frame(vec![]);
