@@ -9,6 +9,7 @@ use egui::{
 
 use crate::copy;
 use crate::icons::{self, Icon};
+use crate::ide::LayoutMode;
 use crate::project_menu;
 use crate::shell::AppKind;
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
@@ -37,7 +38,9 @@ pub struct TitleBarInput<'a> {
     pub branch: Option<&'a str>,
     pub agents_running: usize,
     pub left_visible: &'a mut bool,
+    pub bottom_visible: &'a mut bool,
     pub right_visible: &'a mut bool,
+    pub mode: &'a mut LayoutMode,
 }
 
 /// Where the title bar's interactive parts ended up this frame.
@@ -382,7 +385,13 @@ fn branch_chip(ui: &mut Ui, x: f32, center_y: f32, theme: &Theme, label: &str) -
     (rect, width)
 }
 
-fn mode_switch(ui: &mut Ui, x: f32, center_y: f32, theme: &Theme) -> ([Rect; 2], f32) {
+fn mode_switch(
+    ui: &mut Ui,
+    x: f32,
+    center_y: f32,
+    theme: &Theme,
+    mode: &mut LayoutMode,
+) -> ([Rect; 2], f32) {
     let c = theme.colors;
     let frame = 1.0 + theme.space.s2;
     let item_h = (theme.text.small * theme.text.line + 6.0).round();
@@ -406,15 +415,23 @@ fn mode_switch(ui: &mut Ui, x: f32, center_y: f32, theme: &Theme) -> ([Rect; 2],
         let rect = Rect::from_min_size(pos2(x, outer.top() + frame), vec2(widths[i], item_h));
         x += widths[i];
         rects[i] = rect;
-        let active = i == 0;
-        let fg = if active {
-            c.text_strong
+        let item_mode = if i == 0 {
+            LayoutMode::Agentic
         } else {
-            c.text_disabled
+            LayoutMode::Ide
         };
+        let active = item_mode == *mode;
+        let response = ui.interact(rect, ui.scope_id().with(("layout-mode", i)), Sense::click());
+        let fg = if active { c.text_strong } else { c.text_muted };
         if active {
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(theme.radii.r6), c.border_strong);
+        } else if response.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(theme.radii.r6), c.hover);
+        }
+        if response.clicked() {
+            *mode = item_mode;
         }
         let g = text(ui, labels[i], font_regular(theme.text.small), fg);
         galley_at(ui, rect, rect.center().x - g.size().x / 2.0, g, fg);
@@ -483,7 +500,7 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                 out.branch_chip = rect;
                 x += used + theme.space.s8;
             }
-            let (modes, used) = mode_switch(ui, x, center_y, theme);
+            let (modes, used) = mode_switch(ui, x, center_y, theme, input.mode);
             out.mode_rects = modes;
             x += used + theme.space.s8;
 
@@ -540,7 +557,7 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                 right -= button.x + theme.space.s4;
                 out.layout_rects[i] =
                     Rect::from_min_size(pos2(right, center_y - button.y / 2.0), button);
-                let enabled = i != 1;
+                let enabled = true;
                 let rect = out.layout_rects[i];
                 let response = enabled_icon_button(
                     ui,
@@ -557,6 +574,9 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                 if response.clicked() && enabled {
                     if i == 0 {
                         *input.left_visible = !*input.left_visible;
+                    }
+                    if i == 1 {
+                        *input.bottom_visible = !*input.bottom_visible;
                     }
                     if i == 2 {
                         *input.right_visible = !*input.right_visible;

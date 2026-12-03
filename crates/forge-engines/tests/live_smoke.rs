@@ -38,6 +38,7 @@ fn request(kind: EngineKind, prompt: &str, resume: Option<ResumeToken>) -> TurnR
         resume,
         mode: TurnMode::ReadOnly,
         effort: None,
+        mcp: None,
         timeouts: TimeoutPolicy {
             idle: Duration::from_secs(120),
             ceiling: Duration::from_secs(240),

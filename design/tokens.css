@@ -35,8 +35,26 @@
   --color-dot-idle: #3F3F46;        /* NEW Colors.dot_idle: older-session dot */
   --color-engine-claude: #E8875B;   /* NEW Colors.engine_claude: engine dot */
   --color-thinking: #8E8E95;        /* NEW Colors.thinking: collapsed thinking line */
-  --color-line-number: #55555A;     /* NEW Colors.line_number: editor line numbers */
   --color-line-highlight: rgba(255, 255, 255, 0.05); /* NEW Colors.line_highlight: current editor line */
+  --color-line-number: #55555A;     /* NEW Colors.line_number */
+
+  /* ansi: terminal palette (NEW group Theme.ansi) */
+  --ansi-black: #0B0B0C;
+  --ansi-red: #F87171;
+  --ansi-green: #4ADE80;
+  --ansi-yellow: #FBBF24;
+  --ansi-blue: #8CAAE8;
+  --ansi-magenta: #C4A7E7;
+  --ansi-cyan: #9CCFD8;
+  --ansi-white: #C8C8CC;
+  --ansi-bright-black: #6B6B72;
+  --ansi-bright-red: #FCA5A5;
+  --ansi-bright-green: #86EFAC;
+  --ansi-bright-yellow: #FDE68A;
+  --ansi-bright-blue: #B4C7F8;
+  --ansi-bright-magenta: #D8B4FE;
+  --ansi-bright-cyan: #BAE6FD;
+  --ansi-bright-white: #EDEDED;
 
   /* syntax: code blocks, from IDE.dc.html (NEW group Theme.syntax) */
   --syntax-keyword: #C4A7E7;        /* NEW */
@@ -84,9 +102,12 @@
   --size-chip-dot-small: 6px;       /* NEW Sizes.chip_dot_small: agents-running chip */
   --size-chip-dot: 7px;             /* NEW Sizes.chip_dot: session status */
   --size-chip-dot-large: 8px;       /* NEW Sizes.chip_dot_large: composer engine chip */
-  --size-tab-bar: 34px;             /* NEW Sizes.tab_bar: IDE editor tabs */
-  --size-breadcrumb: 26px;          /* NEW Sizes.breadcrumb: editor breadcrumb row */
-  --size-gutter: 3px;               /* NEW Sizes.gutter: editor diff lane */
+  --size-explorer: 230px;           /* NEW Sizes.explorer */
+  --size-ide-right-panel: 380px;    /* NEW Sizes.ide_right_panel */
+  --size-tab-bar: 34px;             /* NEW Sizes.tab_bar */
+  --size-breadcrumb: 26px;          /* NEW Sizes.breadcrumb */
+  --size-bottom-panel: 190px;       /* NEW Sizes.bottom_panel */
+  --size-gutter: 3px;               /* NEW Sizes.gutter */
   --size-line-number-col: 48px;     /* NEW Sizes.line_number_col */
 
   /* type: Theme.text (TextSizes), px; line is a multiplier */
@@ -103,6 +124,8 @@
   --text-chip-small: 10.5px;        /* NEW TextSizes.chip_small */
   --text-editor: 12.5px;            /* NEW TextSizes.editor */
   --text-editor-line: 20px;         /* NEW TextSizes.editor_line */
+  --text-terminal: 12px;            /* NEW TextSizes.terminal */
+  --text-terminal-line: 19px;       /* NEW TextSizes.terminal_line */
 
   /* fonts: Theme::install_fonts; weights 400/500/600 (D21, D69) */
   --font-ui: "Inter", sans-serif;                       /* FONT regular: font_regular() */

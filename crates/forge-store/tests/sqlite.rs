@@ -8,6 +8,7 @@ use forge_core::agent::{
     TurnCompletion,
 };
 use forge_core::engine::{EngineKind, ResumeToken, TokenUsage, TurnEnd};
+use forge_core::hydra::{EngineSpec, HeadPatch, HeadSlug, NewHead, NewNotice, NoticeKind, RoleId};
 use forge_core::{EventSeq, NewEvent, ProjectId, Topic};
 use forge_store::{SqliteStore, Store, StoreError};
 use rusqlite::Connection;
@@ -34,12 +35,12 @@ fn open_sets_wal_fk_and_memory_temp() {
     let dir = scratch("pragmas");
     let path = dir.join("forge.db");
     let store = SqliteStore::open(&path).expect("open");
-    assert_eq!(store.schema_version().expect("ver"), 2);
+    assert_eq!(store.schema_version().expect("ver"), 3);
     drop(store);
     let health = SqliteStore::inspect(&path).expect("inspect");
     assert_eq!(health.journal_mode, "wal");
     assert!(health.exists && health.quick_check_ok);
-    assert_eq!((health.schema_version, health.supported), (2, 2));
+    assert_eq!((health.schema_version, health.supported), (3, 3));
 }
 
 #[test]
@@ -66,7 +67,7 @@ fn open_refuses_newer_db_and_leaves_it_alone() {
         err,
         StoreError::TooNew {
             found: 42,
-            supported: 2
+            supported: 3
         }
     ));
     let health = SqliteStore::inspect(&path).expect("inspect");
@@ -173,9 +174,13 @@ fn schema_v2_tables_and_indexes() {
         .expect("rows");
     let want: Vec<(String, String)> = [
         ("index", "events_topic_seq"),
+        ("index", "head_notices_lead_undelivered"),
+        ("index", "heads_lead"),
         ("index", "sessions_project"),
         ("index", "turns_session"),
         ("table", "events"),
+        ("table", "head_notices"),
+        ("table", "heads"),
         ("table", "kv"),
         ("table", "projects"),
         ("table", "sessions"),
@@ -229,7 +234,7 @@ fn migrate_v2_adds_turns_and_kv() {
     }
 
     let store = SqliteStore::open(&path).expect("reopen");
-    assert_eq!(store.schema_version().expect("version"), 2);
+    assert_eq!(store.schema_version().expect("version"), 3);
     assert_eq!(store.kv_get("setup.done").expect("missing"), None);
     store.kv_set("setup.done", "yes").expect("set");
     assert_eq!(
@@ -388,4 +393,125 @@ fn session_patch_and_delete_round_trip() {
         store.session_row(session.id).expect_err("deleted"),
         StoreError::NotFound("session")
     ));
+}
+
+fn head_input(lead: forge_core::SessionId, session: forge_core::SessionId) -> NewHead {
+    NewHead {
+        lead,
+        session,
+        slug: HeadSlug::try_from("h1-test-head").expect("slug"),
+        role: RoleId::try_from("worker").expect("role"),
+        spec: EngineSpec {
+            engine: EngineKind::Codex,
+            model: Some(ModelId::try_from("gpt-5.5").expect("model")),
+            effort: Some(EffortLevel::try_from("medium").expect("effort")),
+        },
+        branch: Some("forge/head/h1-test-head".to_owned()),
+        base_oid: Some("abc123".to_owned()),
+        created_ms: 1_000,
+    }
+}
+
+#[test]
+fn migrate_v3_adds_heads_and_notices() {
+    let dir = scratch("schema-v3");
+    let path = dir.join("forge.db");
+    drop(SqliteStore::open(&path).expect("open"));
+    let conn = Connection::open(&path).expect("raw");
+    for table in ["heads", "head_notices"] {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .expect("table query");
+        assert!(exists, "{table} missing");
+    }
+    let version: u32 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("version");
+    assert_eq!(version, 3);
+}
+
+#[test]
+fn list_sessions_hides_head_sessions() {
+    let store = SqliteStore::open_in_memory().expect("open");
+    let project = store
+        .upsert_project(Path::new("proj/hydra"), "hydra")
+        .expect("project");
+    let lead = store.create_session(project.id, "lead").expect("lead");
+    let head_session = store
+        .create_session(project.id, "head")
+        .expect("head session");
+    let ordinary = store
+        .create_session(project.id, "ordinary")
+        .expect("ordinary");
+
+    let new_head = head_input(lead.id, head_session.id);
+    let head = store.create_head(&new_head).expect("create head");
+    assert_eq!(head.lead, lead.id);
+    assert_eq!(head.session, head_session.id);
+    assert_eq!(head.spec.engine, EngineKind::Codex);
+
+    let visible: Vec<_> = store
+        .sessions(project.id)
+        .expect("sessions")
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(visible, vec![lead.id, ordinary.id]);
+    let rows_visible: Vec<_> = store
+        .session_rows(project.id)
+        .expect("rows")
+        .into_iter()
+        .map(|row| row.session.id)
+        .collect();
+    assert_eq!(rows_visible, vec![lead.id, ordinary.id]);
+
+    let patched = store
+        .update_head(
+            head.id,
+            &HeadPatch {
+                pending_message: Some(Some("continue".to_owned())),
+                ..HeadPatch::default()
+            },
+        )
+        .expect("patch head");
+    assert_eq!(patched.pending_message.as_deref(), Some("continue"));
+    let cleared = store
+        .update_head(
+            head.id,
+            &HeadPatch {
+                pending_message: Some(None),
+                merged_tip: Some("def456".to_owned()),
+                ..HeadPatch::default()
+            },
+        )
+        .expect("clear pending");
+    assert_eq!(cleared.pending_message, None);
+    assert_eq!(cleared.merged_tip.as_deref(), Some("def456"));
+
+    let notice = store
+        .add_notice(&NewNotice {
+            lead: lead.id,
+            head: head.id,
+            kind: NoticeKind::Done,
+            text: "Head finished".to_owned(),
+            created_ms: 2_000,
+        })
+        .expect("notice");
+    assert_eq!(
+        store.undelivered_notices(lead.id).expect("undelivered"),
+        vec![notice.clone()]
+    );
+    store
+        .mark_delivered(&[notice.id], 3_000)
+        .expect("mark delivered");
+    assert!(
+        store
+            .undelivered_notices(lead.id)
+            .expect("delivered")
+            .is_empty()
+    );
 }

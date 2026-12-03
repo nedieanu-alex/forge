@@ -50,10 +50,10 @@ pub struct Colors {
     pub engine_claude: Color32,
     /// Collapsed thinking lines in a transcript.
     pub thinking: Color32,
-    /// Editor line numbers.
-    pub line_number: Color32,
-    /// Editor current-line wash.
+    /// Current editor line fill (white at 5% alpha).
     pub line_highlight: Color32,
+    /// Editor line-number colour.
+    pub line_number: Color32,
 }
 
 impl Colors {
@@ -66,6 +66,27 @@ impl Colors {
     pub fn card_bg(&self) -> Color32 {
         self.seg_bg
     }
+}
+
+/// ANSI terminal palette. The terminal renderer uses these instead of literal colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnsiColors {
+    pub black: Color32,
+    pub red: Color32,
+    pub green: Color32,
+    pub yellow: Color32,
+    pub blue: Color32,
+    pub magenta: Color32,
+    pub cyan: Color32,
+    pub white: Color32,
+    pub bright_black: Color32,
+    pub bright_red: Color32,
+    pub bright_green: Color32,
+    pub bright_yellow: Color32,
+    pub bright_blue: Color32,
+    pub bright_magenta: Color32,
+    pub bright_cyan: Color32,
+    pub bright_white: Color32,
 }
 
 /// Syntax highlighting colours (code blocks and, later, the editor).
@@ -130,11 +151,17 @@ pub struct Sizes {
     pub chip_dot: f32,
     /// Engine dot in composer chips.
     pub chip_dot_large: f32,
-    /// IDE editor tab strip height.
+    /// IDE Explorer width.
+    pub explorer: f32,
+    /// IDE right panel width.
+    pub ide_right_panel: f32,
+    /// Editor tab bar height.
     pub tab_bar: f32,
-    /// IDE breadcrumb row height.
+    /// Editor breadcrumb strip height.
     pub breadcrumb: f32,
-    /// Editor gutter diff lane width.
+    /// IDE bottom panel height.
+    pub bottom_panel: f32,
+    /// Editor change-gutter lane width.
     pub gutter: f32,
     /// Editor line-number column width.
     pub line_number_col: f32,
@@ -158,10 +185,14 @@ pub struct TextSizes {
     pub chip: f32,
     /// Small chip text, for role chips in the Heads panel.
     pub chip_small: f32,
-    /// Editor monospace type size.
+    /// Editor text size.
     pub editor: f32,
     /// Editor line height in points.
     pub editor_line: f32,
+    /// Terminal text size.
+    pub terminal: f32,
+    /// Terminal line height in points.
+    pub terminal_line: f32,
 }
 
 /// All tokens of one theme.
@@ -169,6 +200,7 @@ pub struct TextSizes {
 pub struct Theme {
     pub colors: Colors,
     pub syntax: SyntaxColors,
+    pub ansi: AnsiColors,
     pub radii: Radii,
     pub space: Spacing,
     pub sizes: Sizes,
@@ -229,8 +261,26 @@ impl Theme {
                 dot_idle: hex(0x3F3F46),
                 engine_claude: hex(0xE8875B),
                 thinking: hex(0x8E8E95),
-                line_number: hex(0x55555A),
                 line_highlight: Color32::from_white_alpha(13),
+                line_number: hex(0x55555A),
+            },
+            ansi: AnsiColors {
+                black: hex(0x0B0B0C),
+                red: hex(0xF87171),
+                green: hex(0x4ADE80),
+                yellow: hex(0xFBBF24),
+                blue: hex(0x8CAAE8),
+                magenta: hex(0xC4A7E7),
+                cyan: hex(0x9CCFD8),
+                white: hex(0xC8C8CC),
+                bright_black: hex(0x6B6B72),
+                bright_red: hex(0xFCA5A5),
+                bright_green: hex(0x86EFAC),
+                bright_yellow: hex(0xFDE68A),
+                bright_blue: hex(0xB4C7F8),
+                bright_magenta: hex(0xD8B4FE),
+                bright_cyan: hex(0xBAE6FD),
+                bright_white: hex(0xEDEDED),
             },
             syntax: SyntaxColors {
                 keyword: hex(0xC4A7E7),
@@ -278,8 +328,11 @@ impl Theme {
                 chip_dot_small: 6.0,
                 chip_dot: 7.0,
                 chip_dot_large: 8.0,
+                explorer: 230.0,
+                ide_right_panel: 380.0,
                 tab_bar: 34.0,
                 breadcrumb: 26.0,
+                bottom_panel: 190.0,
                 gutter: 3.0,
                 line_number_col: 48.0,
             },
@@ -297,6 +350,8 @@ impl Theme {
                 chip_small: 10.5,
                 editor: 12.5,
                 editor_line: 20.0,
+                terminal: 12.0,
+                terminal_line: 19.0,
             },
         }
     }

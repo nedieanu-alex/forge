@@ -34,6 +34,7 @@ fn session_row() -> forge_core::agent::SessionRow {
             mode: AgentMode::Build,
             ask_model: Some(model("haiku")),
             idle_timeout_s: Some(600),
+            pair: None,
         },
     }
 }

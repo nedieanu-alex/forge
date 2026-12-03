@@ -123,6 +123,27 @@ pub fn spawn_in_process_tree(spec: &ProcessSpec) -> io::Result<ContainedChild> {
     }
 }
 
+/// Open one folder in the operating system's file manager and return immediately.
+/// The path is supplied as one argv item; no shell is involved. Windows uses Explorer,
+/// macOS uses `open`, and other Unix systems use `xdg-open`.
+pub fn open_in_file_manager(path: &std::path::Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let mut cmd = {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
+        Command::new(std::path::PathBuf::from(root).join("explorer.exe"))
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("/usr/bin/open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hide_child_console(&mut cmd);
+    cmd.spawn().map(|_| ())
+}
+
 /// Whether this process has a console and whether its window is visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleState {

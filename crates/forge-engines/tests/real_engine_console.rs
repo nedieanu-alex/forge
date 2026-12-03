@@ -69,6 +69,7 @@ fn claude_with_bash() -> CliRegistry {
         model_args: row.model_args,
         effort_args: &[],
         extra_env: &[],
+        mcp: forge_engines::backend::McpMode::Unsupported,
         plan_usage: PlanUsageMode::Unsupported,
     }])
 }
@@ -101,6 +102,7 @@ async fn probe_console(kind: EngineKind, registry: CliRegistry, model: Option<&s
             resume: None,
             mode: TurnMode::Build,
             effort: None,
+            mcp: None,
             timeouts: TimeoutPolicy {
                 idle: Duration::from_secs(120),
                 ceiling: Duration::from_secs(300),

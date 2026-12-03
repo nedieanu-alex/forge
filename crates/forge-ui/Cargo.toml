@@ -11,11 +11,14 @@ workspace = true
 
 [dependencies]
 forge-core.workspace = true
+forge-paths = { path = "../forge-paths" }
+serde.workspace = true
 egui.workspace = true
 egui_extras.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 pulldown-cmark = "=0.13.6"
+ignore = "=0.4.35"
 ropey = "=1.6.1"
 similar = "=2.7.0"
 regex = "=1.13.2"

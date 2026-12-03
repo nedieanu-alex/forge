@@ -1,0 +1,191 @@
+//! IDE bottom panel: Terminal | Problems | Tests | Output. S3/S5 own the real panes.
+
+use egui::{Align2, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
+
+use crate::theme::{Theme, font_medium, font_regular};
+
+/// Bottom-panel tabs in canvas order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BottomTab {
+    #[default]
+    Terminal,
+    Problems,
+    Tests,
+    Output,
+}
+
+impl BottomTab {
+    pub const ALL: [BottomTab; 4] = [
+        BottomTab::Terminal,
+        BottomTab::Problems,
+        BottomTab::Tests,
+        BottomTab::Output,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BottomTab::Terminal => "Terminal",
+            BottomTab::Problems => "Problems",
+            BottomTab::Tests => "Tests",
+            BottomTab::Output => "Output",
+        }
+    }
+}
+
+fn tab(ui: &mut Ui, theme: &Theme, active: bool, label: &str) -> bool {
+    let c = theme.colors;
+    let font = if active {
+        font_medium(theme.text.meta)
+    } else {
+        font_regular(theme.text.meta)
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), c.text_muted);
+    let width = galley.size().x + theme.space.s12;
+    let height = theme.sizes.tab_bar - theme.space.s8;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if active {
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.left() + theme.space.s6, rect.bottom() - 1.0),
+                Pos2::new(rect.right() - theme.space.s6, rect.bottom() - 1.0),
+            ],
+            Stroke::new(1.0, c.text),
+        );
+    }
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        if active { c.text } else { c.text_muted },
+    );
+    response.clicked()
+}
+
+fn terminal_sample(ui: &mut Ui, theme: &Theme) {
+    let c = theme.colors;
+    let mono = egui::FontId::monospace(theme.text.terminal);
+    ui.add_space(theme.space.s8);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("~/nedware-v2")
+                .font(mono.clone())
+                .color(theme.ansi.green),
+        );
+        ui.label(
+            RichText::new(" $ npm test -- pager")
+                .font(mono.clone())
+                .color(c.text_2),
+        );
+    });
+    for (text, color) in [
+        ("  ✓ shows 10 posts on page 1 (12 ms)", c.text_muted),
+        ("  ✓ reads ?page=2 from the URL (8 ms)", c.text_muted),
+        ("  ✓ hides Next on the last page (5 ms)", c.text_muted),
+    ] {
+        ui.label(RichText::new(text).font(mono.clone()).color(color));
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Tests: ").font(mono.clone()).color(c.text_2));
+        ui.label(RichText::new("3 passed").font(mono.clone()).color(c.ok));
+        ui.label(RichText::new(", 3 total").font(mono).color(c.text_2));
+    });
+}
+
+/// Draw the bottom panel contents into `rect`. Returns the selected tab after this frame.
+pub fn show_bottom_panel(
+    ui: &mut Ui,
+    theme: &Theme,
+    rect: Rect,
+    active_tab: &mut BottomTab,
+    project_name: Option<&str>,
+    sample_mode: bool,
+) {
+    let c = theme.colors;
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, c.panel);
+    ui.painter()
+        .hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, c.border));
+    let tabs_rect = Rect::from_min_max(
+        rect.min,
+        Pos2::new(rect.right(), rect.top() + theme.sizes.tab_bar),
+    );
+    let mut tabs_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(tabs_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    tabs_ui.add_space(theme.space.s12);
+    for item in BottomTab::ALL {
+        let label = if item == BottomTab::Problems && sample_mode {
+            "Problems 0"
+        } else {
+            item.label()
+        };
+        if tab(&mut tabs_ui, theme, *active_tab == item, label) {
+            *active_tab = item;
+        }
+        tabs_ui.add_space(theme.space.s14);
+    }
+    tabs_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add_space(theme.space.s12);
+        let shell = project_name.unwrap_or("project");
+        ui.label(
+            RichText::new(format!("bash · {shell} +"))
+                .font(font_regular(theme.text.meta))
+                .color(c.text_muted),
+        );
+    });
+    ui.painter().hline(
+        rect.x_range(),
+        tabs_rect.bottom() - 0.5,
+        Stroke::new(1.0, c.border),
+    );
+
+    let body = Rect::from_min_max(Pos2::new(rect.left(), tabs_rect.bottom()), rect.max);
+    let mut body_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(body)
+            .layout(egui::Layout::top_down(egui::Align::LEFT)),
+    );
+    body_ui.add_space(theme.space.s4);
+    body_ui.horizontal(|ui| {
+        ui.add_space(theme.space.s12);
+        ui.vertical(|ui| match *active_tab {
+            BottomTab::Terminal if sample_mode => terminal_sample(ui, theme),
+            BottomTab::Terminal => {
+                ui.add_space(theme.space.s18);
+                ui.label(
+                    RichText::new("Terminal arrives with the PTY slice.")
+                        .font(font_regular(theme.text.small))
+                        .color(c.text_muted),
+                );
+            }
+            BottomTab::Problems => {
+                ui.add_space(theme.space.s18);
+                ui.label(
+                    RichText::new("No language server yet")
+                        .font(font_regular(theme.text.small))
+                        .color(c.text_muted),
+                );
+            }
+            BottomTab::Tests => {
+                ui.add_space(theme.space.s18);
+                ui.label(
+                    RichText::new("No test run yet · Run tests")
+                        .font(font_regular(theme.text.small))
+                        .color(c.text_muted),
+                );
+            }
+            BottomTab::Output => {
+                ui.add_space(theme.space.s18);
+                ui.label(
+                    RichText::new("Dev server")
+                        .font(font_regular(theme.text.small))
+                        .color(c.text_muted),
+                );
+            }
+        });
+    });
+}
