@@ -8,7 +8,9 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use forge_paths::fence::ProcessFence;
-use forge_paths::os::{StdioMode, process_alive, spawn_in_process_tree};
+use forge_paths::os::{
+    StdioMode, TerminalPtySize, process_alive, spawn_in_process_tree, spawn_in_terminal_pty,
+};
 use forge_paths::project::ProjectDirs;
 
 fn scratch(name: &str) -> PathBuf {
@@ -122,6 +124,53 @@ fn drop_kills_tree() {
         .expect("numeric pid");
     drop(child);
     assert!(wait_until_dead(grandchild), "grandchild {grandchild} died");
+}
+
+#[test]
+fn terminal_spawn_contains_immediate_grandchild_from_creation() {
+    let dir = scratch("terminal-grandchild");
+    let pid_file = dir.join("grandchild.pid");
+    let process_spec = spec(
+        &dir,
+        &["spawn-sleep", pid_file.to_str().expect("utf8 path")],
+    );
+    let spawned = spawn_in_terminal_pty(&process_spec, TerminalPtySize { rows: 24, cols: 80 })
+        .expect("spawn terminal parent");
+    let (mut master, _child, mut tree) = spawned.into_parts();
+    let mut reader = master.try_clone_reader().expect("terminal reader");
+    let (query_tx, query_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut query = [0u8; 4];
+        query_tx.send(reader.read_exact(&mut query)).ok();
+    });
+    query_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("initial cursor query")
+        .expect("read initial cursor query");
+    let mut writer = master.take_writer().expect("terminal writer");
+    writer
+        .write_all(b"[1;1R")
+        .expect("answer initial cursor query");
+    #[cfg(windows)]
+    assert!(
+        tree.active_processes() > 0,
+        "terminal shell was not in its job from creation"
+    );
+    assert!(wait_for_file(&pid_file), "grandchild pid file appeared");
+    let grandchild: u32 = std::fs::read_to_string(&pid_file)
+        .expect("read pid")
+        .trim()
+        .parse()
+        .expect("numeric pid");
+    assert!(process_alive(grandchild));
+
+    tree.terminate_tree(Duration::from_millis(200))
+        .expect("terminate terminal tree");
+    assert!(
+        wait_until_dead(grandchild),
+        "terminal grandchild {grandchild} escaped the kill tree"
+    );
+    drop(master);
 }
 
 #[test]

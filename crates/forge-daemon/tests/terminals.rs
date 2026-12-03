@@ -33,9 +33,9 @@ struct SpinnerPool {
 }
 
 impl SpinnerPool {
-    fn start() -> Self {
+    fn start(count: usize) -> Self {
         let stop = Arc::new(AtomicU32::new(0));
-        let handles = (0..std::thread::available_parallelism().map_or(8, |n| n.get() * 2))
+        let handles = (0..count)
             .map(|_| {
                 let stop = Arc::clone(&stop);
                 std::thread::spawn(move || {
@@ -240,13 +240,14 @@ async fn close_kills_process_tree() {
 async fn pty_grandchild_spawned_immediately_is_killed_on_close() {
     let shell = env!("CARGO_BIN_EXE_forge-term-grandchild-shell");
     let (terminals, _busy) = service();
-    let _spinners = SpinnerPool::start();
     for round in 0..12 {
         let root = project(&format!("grandchild-{round}"));
         let pid_file = root.join("grandchild.pid");
+        let spinners = SpinnerPool::start(2);
         let term = terminals
             .open(spec(&root, None), Some(shell))
             .expect("open grandchild shell");
+        drop(spinners);
         answer_conpty_probe(&terminals, term.id).await;
         wait_for_file(&pid_file, "grandchild pid file", &terminals, term.id).await;
         let pid: u32 = std::fs::read_to_string(&pid_file)

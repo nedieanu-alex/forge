@@ -189,6 +189,7 @@ fn command_new_is_only_used_by_the_fence_os_and_client() {
         "forge-paths/src/bin/forge-process-test.rs",
         "forge-engines/src/bin/forge-fake-engine.rs",
         "forge-daemon/src/client.rs",
+        "forge-daemon/src/bin/forge-term-grandchild-shell.rs",
     ];
     let mut offenders = Vec::new();
     for file in all_sources() {

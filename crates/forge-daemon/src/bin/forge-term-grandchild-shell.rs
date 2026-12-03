@@ -17,9 +17,10 @@ fn main() -> ExitCode {
     } else {
         "forge-term-console-probe"
     });
-    let spawned = std::process::Command::new(probe)
-        .args(["--sleep", "grandchild.pid", "4"])
-        .spawn();
+    let mut command = std::process::Command::new(probe);
+    command.args(["--sleep", "grandchild.pid", "30"]);
+    forge_paths::os::hide_child_console(&mut command);
+    let spawned = command.spawn();
     if let Err(err) = spawned {
         let _ = std::fs::write("grandchild-shell-error", err.to_string());
         return ExitCode::from(1);
