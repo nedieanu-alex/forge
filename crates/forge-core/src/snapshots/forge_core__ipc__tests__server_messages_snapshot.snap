@@ -286,6 +286,37 @@ expression: msgs
     }
   },
   {
+    "t": "response",
+    "id": 16,
+    "result": {
+      "Ok": {
+        "r": "browser",
+        "reply": {
+          "result": {
+            "Ok": {
+              "browser_r": "subscribed",
+              "sub": 8
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "t": "browser",
+    "sub": 8,
+    "tab": 4,
+    "push": {
+      "push": "page",
+      "url": "https://example.com",
+      "title": "Example",
+      "loading": false,
+      "can_back": true,
+      "control": "agent",
+      "device": "desktop"
+    }
+  },
+  {
     "t": "bye",
     "reason": {
       "code": "bad_token",

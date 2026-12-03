@@ -726,6 +726,26 @@ mod tests {
                     },
                 }),
             },
+            ServerMsg::Response {
+                id: 16,
+                result: Ok(Reply::Browser {
+                    reply: crate::ipc_browser::BrowserResponse {
+                        result: Ok(crate::ipc_browser::BrowserServiceReply::Subscribed { sub: 8 }),
+                    },
+                }),
+            },
+            ServerMsg::Browser {
+                sub: 8,
+                tab: TabId(4),
+                push: BrowserPush::Page {
+                    url: "https://example.com".into(),
+                    title: "Example".into(),
+                    loading: false,
+                    can_back: true,
+                    control: crate::browser::Control::Agent,
+                    device: crate::browser::DevicePreset::Desktop,
+                },
+            },
             ServerMsg::Bye {
                 reason: IpcError {
                     code: IpcErrorCode::BadToken,
