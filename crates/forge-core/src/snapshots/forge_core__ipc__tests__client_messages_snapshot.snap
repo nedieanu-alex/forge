@@ -178,8 +178,11 @@ expression: msgs
     "id": 18,
     "req": {
       "op": "index",
-      "index_op": "explore",
-      "query": "index owner"
+      "cap": null,
+      "call": {
+        "index_op": "explore",
+        "query": "index owner"
+      }
     }
   }
 ]

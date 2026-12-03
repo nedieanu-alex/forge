@@ -983,8 +983,66 @@ pub fn derive_phase(
     }
 }
 
-/// Turn-scoped capability that lets one lead turn use the head tools. The value is
-/// 128 bits encoded as 32 lowercase hex characters. It is never logged or persisted.
+/// Which tool groups one turn-scoped MCP capability may use. Every turn with an MCP
+/// attachment has the read-only index tool; pair-lead Build turns also have Hydra tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum McpScope {
+    /// Only the read-only code-index tool.
+    IndexOnly,
+    /// Both Hydra head tools and the read-only code-index tool.
+    HeadsAndIndex,
+}
+
+impl McpScope {
+    /// Whether the Hydra `subagent_*` group is allowed.
+    pub fn allows_heads(self) -> bool {
+        matches!(self, McpScope::HeadsAndIndex)
+    }
+
+    /// Whether the code-index group is allowed. Currently every scope has it.
+    pub fn allows_index(self) -> bool {
+        true
+    }
+
+    /// Unprefixed tool names in this scope.
+    pub fn tool_names(self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.allows_heads() {
+            names.extend([
+                "subagent_create",
+                "subagent_wait",
+                "subagent_send",
+                "subagent_list",
+                "subagent_interrupt",
+                "subagent_close",
+                "subagent_merge",
+            ]);
+        }
+        if self.allows_index() {
+            names.push("codegraph_explore");
+        }
+        names
+    }
+
+    /// Engine-facing MCP tool names in this scope.
+    pub fn engine_tool_names(self) -> Vec<String> {
+        self.tool_names()
+            .into_iter()
+            .map(|name| format!("mcp__forge__{name}"))
+            .collect()
+    }
+
+    /// The stable value passed to `forge mcp-serve --tool-groups`.
+    pub fn as_tool_groups(self) -> &'static str {
+        match self {
+            McpScope::IndexOnly => "index",
+            McpScope::HeadsAndIndex => "heads,index",
+        }
+    }
+}
+
+/// Turn-scoped capability that lets one agent turn use the MCP tools in its scope. The
+/// value is 128 bits encoded as 32 lowercase hex characters. It is never logged or persisted.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
 pub struct McpCap(String);

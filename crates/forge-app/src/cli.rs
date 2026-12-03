@@ -57,15 +57,51 @@ pub enum Command {
         #[arg(long, value_name = "TEXT")]
         publish: Option<String>,
     },
+    /// Inspect or manage the local code index.
+    Index {
+        /// Index operation.
+        #[command(subcommand)]
+        command: IndexCommand,
+    },
     /// Serve the per-turn Hydra MCP endpoint on stdio. Engines start this hidden command.
     #[command(hide = true)]
     McpServe {
         /// Turn-scoped lead capability, as 32 hexadecimal characters.
         #[arg(long, value_name = "HEX")]
         cap: String,
+        /// Comma-separated tool groups minted for this turn (internal).
+        #[arg(long, value_name = "GROUPS")]
+        tool_groups: String,
         /// Maximum seconds one subagent_wait call may wait.
         #[arg(long, value_name = "N", default_value_t = forge_mcp::DEFAULT_MAX_WAIT_S)]
         max_wait_s: u32,
+    },
+}
+
+/// Code-index subcommands.
+#[derive(Debug, Subcommand)]
+pub enum IndexCommand {
+    /// Print daemon-wide index status as JSON.
+    Status,
+    /// Install the pinned CodeGraph backend into a user-chosen folder.
+    Install {
+        /// Chosen install parent folder. There is no default because the user chooses locations.
+        #[arg(long, value_name = "DIR", required = true)]
+        dest: PathBuf,
+        /// Confirm that a destination on the system drive was intentional.
+        #[arg(long)]
+        confirm_system_drive: bool,
+    },
+    /// Synchronize one project's index.
+    Sync {
+        /// Forge project id.
+        #[arg(long, value_name = "ID")]
+        project: i64,
+    },
+    /// Ask one natural-language question of the project index.
+    Explore {
+        /// Query text.
+        query: String,
     },
 }
 
@@ -237,12 +273,16 @@ mod tests {
             "data",
             "--cap",
             "0123456789abcdef0123456789abcdef",
+            "--tool-groups",
+            "heads,index",
             "--max-wait-s",
             "42",
         ])
         .expect("mcp-serve");
         match cli.command {
-            Some(Command::McpServe { cap, max_wait_s }) => {
+            Some(Command::McpServe {
+                cap, max_wait_s, ..
+            }) => {
                 assert_eq!(cap, "0123456789abcdef0123456789abcdef");
                 assert_eq!(max_wait_s, 42);
             }
@@ -255,11 +295,42 @@ mod tests {
             "mcp-serve",
             "--cap",
             "0123456789abcdef0123456789abcdef",
+            "--tool-groups",
+            "index",
         ])
         .expect("default wait");
         match default.command {
             Some(Command::McpServe { max_wait_s, .. }) => {
                 assert_eq!(max_wait_s, forge_mcp::DEFAULT_MAX_WAIT_S);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn index_cli_install_requires_dest() {
+        let err = parse(["forge", "index", "install"]).expect_err("dest is required");
+        assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+
+        let cli = parse([
+            "forge",
+            "index",
+            "install",
+            "--dest",
+            "G:/Forge/tools",
+            "--confirm-system-drive",
+        ])
+        .expect("install parses");
+        match cli.command {
+            Some(Command::Index {
+                command:
+                    IndexCommand::Install {
+                        dest,
+                        confirm_system_drive,
+                    },
+            }) => {
+                assert_eq!(dest, PathBuf::from("G:/Forge/tools"));
+                assert!(confirm_system_drive);
             }
             other => panic!("unexpected {other:?}"),
         }

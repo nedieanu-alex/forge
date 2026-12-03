@@ -1,6 +1,7 @@
 //! A minimal newline-delimited JSON-RPC 2.0 server for the MCP methods Forge needs.
 
 use forge_core::hydra::HeadCall;
+use forge_core::index::IndexReply;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
@@ -191,15 +192,30 @@ async fn tool_call_result<B: ToolBackend>(
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    let explore_tool = backend.explore_tool();
+    if name == explore_tool.name {
+        let call = match tools::explore_call_from_tool(name, &explore_tool, arguments) {
+            Ok(call) => call,
+            Err(err) => return Ok(tool_error(err.message())),
+        };
+        return Ok(match backend.index(call).await {
+            Ok(Ok(IndexReply::Explored { explored })) => {
+                tool_success(&tools::explore_text(&explored))
+            }
+            Ok(Ok(_)) => tool_error("index service answered Explore with the wrong reply"),
+            Ok(Err(err)) => tool_error(&tools::index_error_text(&err)),
+            Err(err) => tool_error(err.message()),
+        });
+    }
+    if !backend.scope().allows_heads() {
+        return Ok(tool_error(&format!("unknown tool {name:?}")));
+    }
     let call = match tools::head_call_from_tool(name, arguments, config.max_wait_s) {
         Ok(call) => call,
         Err(err) => return Ok(tool_error(err.message())),
     };
     match forward(call, backend).await {
-        Ok(text) => Ok(json!({
-            "content": [{"type": "text", "text": text}],
-            "isError": false,
-        })),
+        Ok(text) => Ok(tool_success(&text)),
         Err(err) => Ok(tool_error(err.message())),
     }
 }
@@ -207,6 +223,13 @@ async fn tool_call_result<B: ToolBackend>(
 async fn forward<B: ToolBackend>(call: HeadCall, backend: &B) -> Result<String, ToolError> {
     let reply = backend.heads(call).await?;
     tools::reply_text(&reply)
+}
+
+fn tool_success(text: &str) -> Value {
+    json!({
+        "content": [{"type": "text", "text": text}],
+        "isError": false,
+    })
 }
 
 fn tool_error(message: &str) -> Value {

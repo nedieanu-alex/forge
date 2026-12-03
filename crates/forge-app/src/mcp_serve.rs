@@ -3,14 +3,20 @@
 use std::process::ExitCode;
 
 use anyhow::Context as _;
-use forge_core::hydra::{HeadCall, HeadReply, McpCap};
+use forge_core::hydra::{HeadCall, HeadReply, McpCap, McpScope};
+use forge_core::index::{IndexCall, IndexError, IndexReply};
 use forge_daemon::client::Client;
 use forge_mcp::{BoxFuture, ServerConfig, ToolBackend, ToolError};
 use forge_paths::DataDir;
 
 /// Run the MCP server until the engine closes stdin. This function never attaches a
 /// console and writes only protocol frames to stdout.
-pub fn run_mcp_serve(data: &DataDir, cap: &str, max_wait_s: u32) -> anyhow::Result<ExitCode> {
+pub fn run_mcp_serve(
+    data: &DataDir,
+    cap: &str,
+    scope: McpScope,
+    max_wait_s: u32,
+) -> anyhow::Result<ExitCode> {
     let cap = McpCap::try_from(cap).context("invalid --cap")?;
     if max_wait_s == 0 {
         anyhow::bail!("--max-wait-s must be at least 1");
@@ -19,11 +25,16 @@ pub fn run_mcp_serve(data: &DataDir, cap: &str, max_wait_s: u32) -> anyhow::Resu
         .enable_all()
         .build()
         .context("cannot start the async runtime")?;
-    runtime.block_on(run_async(data, cap, max_wait_s))?;
+    runtime.block_on(run_async(data, cap, scope, max_wait_s))?;
     Ok(ExitCode::SUCCESS)
 }
 
-async fn run_async(data: &DataDir, cap: McpCap, max_wait_s: u32) -> anyhow::Result<()> {
+async fn run_async(
+    data: &DataDir,
+    cap: McpCap,
+    scope: McpScope,
+    max_wait_s: u32,
+) -> anyhow::Result<()> {
     let client = Client::connect(data, "forge-mcp")
         .await
         .context("cannot connect to the Forge daemon")?;
@@ -31,7 +42,7 @@ async fn run_async(data: &DataDir, cap: McpCap, max_wait_s: u32) -> anyhow::Resu
         pid = client.daemon_pid(),
         "mcp server connected to the daemon"
     );
-    let backend = DaemonBackend { client, cap };
+    let backend = DaemonBackend { client, cap, scope };
     let io = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
     forge_mcp::serve(io, backend, ServerConfig { max_wait_s })
         .await
@@ -43,9 +54,14 @@ async fn run_async(data: &DataDir, cap: McpCap, max_wait_s: u32) -> anyhow::Resu
 struct DaemonBackend {
     client: Client,
     cap: McpCap,
+    scope: McpScope,
 }
 
 impl ToolBackend for DaemonBackend {
+    fn scope(&self) -> McpScope {
+        self.scope
+    }
+
     fn heads<'a>(&'a self, call: HeadCall) -> BoxFuture<'a, Result<HeadReply, ToolError>> {
         Box::pin(async move {
             self.client
@@ -53,5 +69,27 @@ impl ToolBackend for DaemonBackend {
                 .await
                 .map_err(|err| ToolError::new(err.to_string()))
         })
+    }
+
+    fn index<'a>(
+        &'a self,
+        call: IndexCall,
+    ) -> BoxFuture<'a, Result<Result<IndexReply, IndexError>, ToolError>> {
+        Box::pin(async move {
+            self.client
+                .index_with_cap(Some(self.cap.clone()), call)
+                .await
+                .map(|response| response.result)
+                .map_err(|err| ToolError::new(err.to_string()))
+        })
+    }
+}
+
+/// Parse the internal `--tool-groups` value at the CLI boundary.
+pub fn parse_tool_groups(raw: &str) -> anyhow::Result<McpScope> {
+    match raw {
+        "index" => Ok(McpScope::IndexOnly),
+        "heads,index" => Ok(McpScope::HeadsAndIndex),
+        _ => anyhow::bail!("invalid --tool-groups {raw:?}"),
     }
 }

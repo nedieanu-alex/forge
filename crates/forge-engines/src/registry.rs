@@ -438,7 +438,7 @@ impl CliRegistry {
                     )));
                     args.push(OsString::from(format!(
                         "--allowedTools={}",
-                        forge_mcp_tool_names().join(",")
+                        mcp.allowed_tools().join(",")
                     )));
                 }
                 McpMode::TomlConfig => {
@@ -543,18 +543,6 @@ impl CliRegistry {
             stdin,
         })
     }
-}
-
-fn forge_mcp_tool_names() -> [&'static str; 7] {
-    [
-        "mcp__forge__subagent_create",
-        "mcp__forge__subagent_wait",
-        "mcp__forge__subagent_send",
-        "mcp__forge__subagent_list",
-        "mcp__forge__subagent_interrupt",
-        "mcp__forge__subagent_close",
-        "mcp__forge__subagent_merge",
-    ]
 }
 
 fn claude_mcp_json(mcp: &McpAttach) -> String {

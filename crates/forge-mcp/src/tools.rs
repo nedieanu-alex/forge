@@ -1,8 +1,9 @@
-//! The seven Hydra tools exposed over MCP, and their conversion to `HeadCall`.
+//! The Hydra and code-index tools exposed over MCP, and their protocol-boundary conversions.
 
 use std::pin::Pin;
 
-use forge_core::hydra::{HeadCall, HeadReply, WaitHeads};
+use forge_core::hydra::{HeadCall, HeadReply, McpScope, WaitHeads};
+use forge_core::index::{ExploreTool, IndexCall, IndexError, IndexReply};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -15,10 +16,24 @@ pub const DEFAULT_MAX_WAIT_S: u32 = 55;
 /// A boxed future, so the backend trait stays object safe without an async-trait crate.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// The transport-independent head-service boundary used by the MCP server.
+/// The transport-independent daemon boundary used by the MCP server.
 pub trait ToolBackend: Send {
+    /// Tool groups this server instance may expose.
+    fn scope(&self) -> McpScope;
+
+    /// Static metadata of the backend's explore tool.
+    fn explore_tool(&self) -> ExploreTool {
+        ExploreTool::codegraph()
+    }
+
     /// Forward one head call.
     fn heads<'a>(&'a self, call: HeadCall) -> BoxFuture<'a, Result<HeadReply, ToolError>>;
+
+    /// Forward one index call. Domain errors stay typed so the adapter can make them actionable.
+    fn index<'a>(
+        &'a self,
+        call: IndexCall,
+    ) -> BoxFuture<'a, Result<Result<IndexReply, IndexError>, ToolError>>;
 }
 
 /// A backend or tool-input failure shown to the calling agent as a tool error.
@@ -47,28 +62,46 @@ pub fn clamp_wait_budget(requested: Option<u32>, max_wait_s: u32) -> u32 {
     requested.unwrap_or(DEFAULT_WAIT_BUDGET_S).min(max_wait_s)
 }
 
-/// Build the `tools/list` result. The pair comes from the daemon on every call so role
-/// choices cannot drift from the session binding.
+/// Build the `tools/list` result from the turn scope. Hydra role choices still come
+/// from the daemon on every call so they cannot drift from the session binding.
 pub async fn tools_list<B: ToolBackend>(backend: &B) -> Result<Value, ToolError> {
-    let reply = backend.heads(HeadCall::List).await?;
-    let HeadReply::Listed(view) = reply else {
-        return Err(ToolError::new(
-            "head service answered List with the wrong reply",
-        ));
-    };
-    let roles = view
-        .pair
-        .map(|pair| {
-            pair.roles
-                .into_iter()
-                .map(|role| (role.id.as_str().to_owned(), role.label, role.access))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    Ok(json!({ "tools": tool_schemas(&roles) }))
+    let scope = backend.scope();
+    let mut tools = Vec::new();
+    if scope.allows_heads() {
+        let reply = backend.heads(HeadCall::List).await?;
+        let HeadReply::Listed(view) = reply else {
+            return Err(ToolError::new(
+                "head service answered List with the wrong reply",
+            ));
+        };
+        let roles = view
+            .pair
+            .map(|pair| {
+                pair.roles
+                    .into_iter()
+                    .map(|role| (role.id.as_str().to_owned(), role.label, role.access))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        tools.extend(subagent_tool_schemas(&roles));
+    }
+    if scope.allows_index() {
+        tools.push(explore_tool_schema(&backend.explore_tool()));
+    }
+    Ok(json!({ "tools": tools }))
 }
 
-fn tool_schemas(roles: &[(String, String, forge_core::hydra::Access)]) -> Vec<Value> {
+fn explore_tool_schema(tool: &ExploreTool) -> Value {
+    json!({
+        "name": tool.name,
+        "description": tool.description,
+        "inputSchema": object_schema(&["query"], json!({
+            "query": {"type": "string", "description": "Natural-language code question."}
+        }))
+    })
+}
+
+fn subagent_tool_schemas(roles: &[(String, String, forge_core::hydra::Access)]) -> Vec<Value> {
     let role_enum = roles
         .iter()
         .map(|(id, _, _)| Value::String(id.clone()))
@@ -221,6 +254,41 @@ pub fn head_call_from_tool(
     }
 }
 
+/// Parse the explore tool's input at the MCP boundary.
+pub fn explore_call_from_tool(
+    name: &str,
+    tool: &ExploreTool,
+    arguments: Value,
+) -> Result<IndexCall, ToolError> {
+    if name != tool.name {
+        return Err(ToolError::new(format!("unknown tool {name:?}")));
+    }
+    let args: ExploreArgs = parse_args(arguments)?;
+    Ok(IndexCall::Explore { query: args.query })
+}
+
+/// Render one explore answer as compact tool text.
+pub fn explore_text(explored: &forge_core::index::Explored) -> String {
+    if explored.stale {
+        format!("⚠ index updating\n\n{}", explored.text)
+    } else {
+        explored.text.clone()
+    }
+}
+
+/// Make an index domain error actionable for an agent.
+pub fn index_error_text(error: &IndexError) -> String {
+    let install_hint = "the code index is off or not installed. Ask the user to install or enable it from the Forge status chip, or ask the user where to install it and then run `forge index install --dest <dir>`.";
+    match error {
+        IndexError::NotInstalled => install_hint.to_owned(),
+        IndexError::Refused(message) if message.contains("off") => install_hint.to_owned(),
+        IndexError::Building => {
+            "the index is being built; use grep or file reads meanwhile".to_owned()
+        }
+        other => other.to_string(),
+    }
+}
+
 fn parse_args<T: for<'de> Deserialize<'de>>(arguments: Value) -> Result<T, ToolError> {
     serde_json::from_value(arguments)
         .map_err(|err| ToolError::new(format!("invalid tool arguments: {err}")))
@@ -266,6 +334,12 @@ struct CloseArgs {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmptyArgs {}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExploreArgs {
+    query: forge_core::index::ExploreQuery,
+}
 
 /// Render a successful head reply as the text payload lead engines can consume.
 pub fn reply_text(reply: &HeadReply) -> Result<String, ToolError> {

@@ -155,8 +155,14 @@ pub enum Request {
     },
     /// One source-control repository operation.
     Repo(RepoRequest),
-    /// One code-index operation.
-    Index(IndexCall),
+    /// One code-index operation. MCP explore calls carry their turn capability;
+    /// user-actor CLI and UI calls pass none.
+    Index {
+        /// Turn-scoped capability for agent explore calls.
+        cap: Option<McpCap>,
+        /// Index operation.
+        call: IndexCall,
+    },
     /// Ask the daemon to exit.
     Shutdown,
     /// One Hydra head-service call. `cap` identifies a lead turn through the MCP
@@ -553,10 +559,13 @@ mod tests {
             },
             ClientMsg::Request {
                 id: 18,
-                req: Request::Index(IndexCall::Explore {
-                    query: crate::index::ExploreQuery::new("index owner")
-                        .unwrap_or_else(|err| panic!("{err}")),
-                }),
+                req: Request::Index {
+                    cap: None,
+                    call: IndexCall::Explore {
+                        query: crate::index::ExploreQuery::new("index owner")
+                            .unwrap_or_else(|err| panic!("{err}")),
+                    },
+                },
             },
         ];
         insta::assert_json_snapshot!(msgs);

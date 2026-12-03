@@ -86,10 +86,7 @@ impl Index for CodeGraph {
     }
 
     fn explore_tool(&self) -> ExploreTool {
-        ExploreTool {
-            name: "codegraph_explore".into(),
-            description: "Explore the repository's CodeGraph index with a natural-language code question. Answers reflect the project root index and may omit a head's uncommitted worktree edits.".into(),
-        }
+        ExploreTool::codegraph()
     }
 
     fn status<'a>(&'a self, root: &'a RepoRoot) -> BoxFuture<'a, Result<DiskState, IndexError>> {

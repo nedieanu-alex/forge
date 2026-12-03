@@ -11,8 +11,8 @@ expression: "serde_json::Value::Object(out.clone())"
       "--verbose",
       "--permission-mode",
       "acceptEdits",
-      "--mcp-config={\"mcpServers\":{\"forge\":{\"args\":[\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--max-wait-s\",\"55\"],\"command\":\"C:/Forge/forge.exe\"}}}",
-      "--allowedTools=mcp__forge__subagent_create,mcp__forge__subagent_wait,mcp__forge__subagent_send,mcp__forge__subagent_list,mcp__forge__subagent_interrupt,mcp__forge__subagent_close,mcp__forge__subagent_merge",
+      "--mcp-config={\"mcpServers\":{\"forge\":{\"args\":[\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--tool-groups\",\"heads,index\",\"--max-wait-s\",\"55\"],\"command\":\"C:/Forge/forge.exe\"}}}",
+      "--allowedTools=mcp__forge__subagent_create,mcp__forge__subagent_wait,mcp__forge__subagent_send,mcp__forge__subagent_list,mcp__forge__subagent_interrupt,mcp__forge__subagent_close,mcp__forge__subagent_merge,mcp__forge__codegraph_explore",
       "say pong"
     ],
     "env": []
@@ -27,7 +27,7 @@ expression: "serde_json::Value::Object(out.clone())"
       "-c",
       "mcp_servers.forge.command=\"C:/Forge/forge.exe\"",
       "-c",
-      "mcp_servers.forge.args=[\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--max-wait-s\",\"55\"]",
+      "mcp_servers.forge.args=[\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--tool-groups\",\"heads,index\",\"--max-wait-s\",\"55\"]",
       "-c",
       "mcp_servers.forge.tool_timeout_sec=600"
     ],
@@ -44,7 +44,7 @@ expression: "serde_json::Value::Object(out.clone())"
       "say pong"
     ],
     "env": [
-      "OPENCODE_CONFIG_CONTENT={\"mcp\":{\"servers\":{\"forge\":{\"command\":[\"C:/Forge/forge.exe\",\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--max-wait-s\",\"55\"],\"type\":\"local\"}}}}"
+      "OPENCODE_CONFIG_CONTENT={\"mcp\":{\"servers\":{\"forge\":{\"command\":[\"C:/Forge/forge.exe\",\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--tool-groups\",\"heads,index\",\"--max-wait-s\",\"55\"],\"type\":\"local\"}}}}"
     ]
   }
 }

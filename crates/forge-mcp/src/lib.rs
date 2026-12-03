@@ -9,5 +9,6 @@ pub use rpc::{
 };
 pub use tools::{
     BoxFuture, DEFAULT_MAX_WAIT_S, DEFAULT_WAIT_BUDGET_S, ToolBackend, ToolError,
-    clamp_wait_budget, head_call_from_tool, reply_text,
+    clamp_wait_budget, explore_call_from_tool, explore_text, head_call_from_tool, index_error_text,
+    reply_text,
 };

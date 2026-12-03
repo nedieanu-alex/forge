@@ -117,7 +117,14 @@ fn mcp_serve_exe_speaks_stdio_with_piped_handles_and_exits_on_eof() {
     let mut cmd = Command::new(forge());
     cmd.args(["mcp-serve", "--data-dir"])
         .arg(&dir)
-        .args(["--cap", cap, "--max-wait-s", "55"])
+        .args([
+            "--cap",
+            cap,
+            "--tool-groups",
+            "heads,index",
+            "--max-wait-s",
+            "55",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

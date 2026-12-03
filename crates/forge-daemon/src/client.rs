@@ -377,9 +377,18 @@ impl Client {
         }
     }
 
-    /// Run one code-index operation.
+    /// Run one user-actor code-index operation.
     pub async fn index(&self, call: IndexCall) -> Result<IndexResponse, ClientError> {
-        match self.request(Request::Index(call)).await? {
+        self.index_with_cap(None, call).await
+    }
+
+    /// Run one code-index operation, with the turn capability when the caller is an agent MCP server.
+    pub async fn index_with_cap(
+        &self,
+        cap: Option<McpCap>,
+        call: IndexCall,
+    ) -> Result<IndexResponse, ClientError> {
+        match self.request(Request::Index { cap, call }).await? {
             Reply::Index { reply } => Ok(reply),
             other => unexpected(other),
         }

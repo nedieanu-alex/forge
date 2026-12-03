@@ -401,7 +401,7 @@ async fn run_fake_turn(behavior: Behavior) {
         .await;
 
     let mut text = format!("done {n}");
-    if let Some(attach) = req.mcp.clone() {
+    if let Some(attach) = req.mcp.clone().filter(|attach| attach.scope.allows_heads()) {
         let prompt = req.prompt.clone();
         let script = tokio::task::spawn_blocking(move || run_lead_script(&prompt, &attach)).await;
         match script {
@@ -966,7 +966,15 @@ async fn head_cannot_write_outside_its_worktree() {
         .expect("recorded escape head request");
     assert_eq!(request.0, worktree);
     assert_eq!(request.2.mode, TurnMode::Build);
-    assert!(request.2.mcp.is_none(), "heads must not receive MCP");
+    let mcp = request.2.mcp.as_ref().expect("head has index MCP");
+    assert!(
+        !mcp.scope.allows_heads(),
+        "heads must not receive Hydra tools"
+    );
+    assert_eq!(
+        mcp.allowed_tools(),
+        vec!["mcp__forge__codegraph_explore".to_owned()]
+    );
     assert_eq!(
         request.3.expect("head fence had TEMP"),
         scratch.join("tmp"),
