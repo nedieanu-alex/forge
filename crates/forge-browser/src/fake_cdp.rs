@@ -1,10 +1,13 @@
 //! Scripted CDP transport for tests. It never opens sockets or processes.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
+use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
+use tokio_stream::wrappers::BroadcastStream;
 
 use crate::cdp::{BoxFuture, CdpError, CdpEvent, CdpLink, CdpSession};
 
@@ -23,13 +26,26 @@ pub struct CdpCall {
 struct FakeState {
     calls: Vec<CdpCall>,
     responses: VecDeque<Result<Value, CdpError>>,
+    method_responses: HashMap<&'static str, VecDeque<Result<Value, CdpError>>>,
     events: Vec<CdpEvent>,
 }
 
 /// Scripted fake transport.
-#[derive(Default)]
 pub struct FakeCdp {
     state: Mutex<FakeState>,
+    events_tx: broadcast::Sender<CdpEvent>,
+    live: bool,
+}
+
+impl Default for FakeCdp {
+    fn default() -> Self {
+        let (events_tx, _) = broadcast::channel(128);
+        FakeCdp {
+            state: Mutex::new(FakeState::default()),
+            events_tx,
+            live: false,
+        }
+    }
 }
 
 impl FakeCdp {
@@ -38,22 +54,45 @@ impl FakeCdp {
         Self::default()
     }
 
-    /// Fake with one canned event.
-    pub fn with_events(events: Vec<CdpEvent>) -> Self {
+    /// Empty fake whose event stream stays open and accepts [`FakeCdp::push_event`].
+    pub fn live() -> Self {
         FakeCdp {
-            state: Mutex::new(FakeState {
-                calls: Vec::new(),
-                responses: VecDeque::new(),
-                events,
-            }),
+            live: true,
+            ..Self::default()
         }
     }
 
-    /// Queue one successful response.
+    /// Fake with canned events.
+    pub fn with_events(events: Vec<CdpEvent>) -> Self {
+        let fake = Self::default();
+        if let Ok(mut state) = fake.state.lock() {
+            state.events = events;
+        }
+        fake
+    }
+
+    /// Queue one successful response in FIFO order.
     pub fn respond(&self, value: Value) {
         if let Ok(mut state) = self.state.lock() {
             state.responses.push_back(Ok(value));
         }
+    }
+
+    /// Queue one successful response for one CDP method. Method responses are consumed before
+    /// the generic FIFO queue so initialization traffic cannot misalign a scripted target id.
+    pub fn respond_for(&self, method: &'static str, value: Value) {
+        if let Ok(mut state) = self.state.lock() {
+            state
+                .method_responses
+                .entry(method)
+                .or_default()
+                .push_back(Ok(value));
+        }
+    }
+
+    /// Push one live event to current subscribers.
+    pub fn push_event(&self, event: CdpEvent) {
+        let _ = self.events_tx.send(event);
     }
 
     /// Recorded calls.
@@ -82,6 +121,11 @@ impl CdpLink for FakeCdp {
                 method,
                 params,
             });
+            if let Some(queue) = state.method_responses.get_mut(method)
+                && let Some(response) = queue.pop_front()
+            {
+                return response;
+            }
             state.responses.pop_front().unwrap_or_else(|| Ok(json!({})))
         })
     }
@@ -92,7 +136,14 @@ impl CdpLink for FakeCdp {
             .lock()
             .map(|state| state.events.clone())
             .unwrap_or_default();
-        Box::pin(stream::iter(events))
+        let initial = stream::iter(events);
+        if self.live {
+            let live = BroadcastStream::new(self.events_tx.subscribe())
+                .filter_map(|event| async move { event.ok() });
+            Box::pin(initial.chain(live))
+        } else {
+            Box::pin(initial)
+        }
     }
 }
 

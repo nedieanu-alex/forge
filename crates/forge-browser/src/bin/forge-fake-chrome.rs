@@ -15,7 +15,14 @@ fn main() -> ExitCode {
     };
     let args = std::env::args().skip(1).collect::<Vec<_>>().join("\n");
     match std::fs::write(out, format!("{state}\n{args}")) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            if std::env::var_os("FORGE_FAKE_CHROME_STAY").is_some() {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                }
+            }
+            ExitCode::SUCCESS
+        }
         Err(_) => ExitCode::from(1),
     }
 }

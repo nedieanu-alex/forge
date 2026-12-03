@@ -1,0 +1,16 @@
+<!doctype html>
+<title>Forge browser fixture</title>
+<body>
+  <main>
+    <h1>Forge browser fixture</h1>
+    <button id="save-button" onclick="document.body.dataset.clicked='yes';document.querySelector('#result').textContent='clicked';console.warn('fixture clicked')">Save changes</button>
+    <a href="second.html">Second page</a>
+    <input id="name" aria-label="Name" placeholder="Name">
+    <input id="password" aria-label="Password" type="password">
+    <div id="result">not clicked</div>
+    <script>
+      console.log('fixture ready');
+      fetch('/api/token?token=fixture-secret&ok=1').catch(() => {});
+    </script>
+  </main>
+</body>

@@ -14,6 +14,7 @@ name = "forge-fake-chrome"
 path = "src/bin/forge-fake-chrome.rs"
 
 [dependencies]
+base64.workspace = true
 forge-core.workspace = true
 forge-install = { path = "../forge-install" }
 forge-paths.workspace = true
