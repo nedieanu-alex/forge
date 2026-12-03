@@ -202,3 +202,5 @@ Dogfooding: from M4 on, use Forge to build Forge where it helps.
   Engine side (S1 contracts/store/modes, S2 daemon turns + checkpoints) on main; screen slices S3–S6 pending the user's approval of the plan's §6 states.
 - [ ] M7 — Agent browser {#r2} (docs: docs/plans/M7-browser.md)
   S1 (domain, forge-install, launch, CDP seam) and Chrome for Testing 158 pins with live proof are on main; S2 BrowserService and the data-folder default are in flight; S3–S5 per the plan.
+- [ ] M7 S3–S4: browser wiring and Browser view {#r3} (spec: specs/002-m7-agent-browser-wiring-view) (docs: docs/ROADMAP.md)
+  Daemon/IPC/MCP/CLI wiring for the BrowserService and the egui Browser view to Browser.dc.html.
