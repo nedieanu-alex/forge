@@ -90,6 +90,17 @@ impl FakeCdp {
         }
     }
 
+    /// Queue one failed response for one CDP method.
+    pub fn fail_for(&self, method: &'static str, error: CdpError) {
+        if let Ok(mut state) = self.state.lock() {
+            state
+                .method_responses
+                .entry(method)
+                .or_default()
+                .push_back(Err(error));
+        }
+    }
+
     /// Push one live event to current subscribers.
     pub fn push_event(&self, event: CdpEvent) {
         let _ = self.events_tx.send(event);

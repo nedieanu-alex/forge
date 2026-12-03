@@ -939,6 +939,22 @@ mod tests {
     }
 
     #[test]
+    fn shot_png_serializes_as_base64() {
+        let reply = BrowserReply::Shot {
+            png_path: std::path::PathBuf::from("shot.png"),
+            png: b"png-bytes".to_vec(),
+        };
+        let value = serde_json::to_value(&reply).expect("serialize shot");
+        assert_eq!(
+            value["png"],
+            serde_json::Value::String("cG5nLWJ5dGVz".into()),
+            "PNG bytes must not serialize as a JSON number array"
+        );
+        let back: BrowserReply = serde_json::from_value(value).expect("deserialize shot");
+        assert_eq!(back, reply);
+    }
+
+    #[test]
     fn device_presets_match_plan() {
         assert_eq!(
             DevicePreset::Desktop.spec(),

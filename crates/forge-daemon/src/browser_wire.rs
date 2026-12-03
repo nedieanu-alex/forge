@@ -485,3 +485,132 @@ impl BrowserServices {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+    use forge_browser::{FakeCdp, NoSignIns};
+    use forge_core::browser::{BrowserAccess, BrowserCall, HttpUrl};
+    use forge_store::SqliteStore;
+    use serde_json::json;
+
+    struct FakeFactory {
+        fake: Arc<FakeCdp>,
+    }
+
+    impl std::fmt::Debug for FakeFactory {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("FakeFactory").finish_non_exhaustive()
+        }
+    }
+
+    impl BrowserFactory for FakeFactory {
+        fn build(&self, config: BrowserServiceConfig) -> BrowserService {
+            BrowserService::with_cdp(config, self.fake.clone(), Arc::new(NoSignIns))
+        }
+    }
+
+    fn queue_agent_tab(fake: &FakeCdp) {
+        fake.respond_for(
+            "Target.createBrowserContext",
+            json!({"browserContextId":"ctx-test"}),
+        );
+        fake.respond_for("Target.createTarget", json!({"targetId":"target-test"}));
+        fake.respond_for("Target.attachToTarget", json!({"sessionId":"cdp-test"}));
+    }
+
+    fn harness() -> (
+        tempfile::TempDir,
+        Arc<FakeCdp>,
+        BrowserServices,
+        ProjectId,
+        Arc<dyn Store>,
+    ) {
+        let temp = tempfile::tempdir().expect("temp");
+        let data = DataDir::from_flag(&temp.path().join("data")).expect("data dir");
+        let store: Arc<dyn Store> = Arc::new(SqliteStore::open(&data.db_path()).expect("store"));
+        let project_root = temp.path().join("project");
+        std::fs::create_dir_all(&project_root).expect("project root");
+        let project = store
+            .upsert_project(&project_root, "browser-wire-test")
+            .expect("project");
+        let fake = Arc::new(FakeCdp::new());
+        let hub = Arc::new(EventHub::new(store.clone(), 16));
+        let services = BrowserServices::new(
+            data,
+            store.clone(),
+            hub,
+            Some(Arc::new(FakeFactory { fake: fake.clone() })),
+        );
+        (temp, fake, services, project.id, store)
+    }
+
+    async fn navigate(services: &BrowserServices, project: ProjectId, url: &str) {
+        services
+            .agent_call(
+                project,
+                Caller::Agent {
+                    session: SessionId(7),
+                    access: BrowserAccess::Full,
+                },
+                BrowserCall::Navigate {
+                    url: HttpUrl::new(url).expect("url"),
+                },
+            )
+            .await
+            .expect("navigate");
+    }
+
+    #[tokio::test]
+    async fn steps_publish_after_reinstall() {
+        let (_temp, fake, services, project, store) = harness();
+        queue_agent_tab(&fake);
+        queue_agent_tab(&fake);
+        navigate(&services, project, "https://example.com/one").await;
+        services.reset_after_install().await;
+        navigate(&services, project, "https://example.com/two").await;
+
+        let events = store
+            .events_after(None, Some(&Topic::project(project)), 100)
+            .expect("events");
+        let steps = events
+            .iter()
+            .filter(|event| event.kind == "browser.step")
+            .count();
+        assert_eq!(steps, 2, "events: {events:?}");
+    }
+
+    #[tokio::test]
+    async fn durable_tab_event_strips_url_query() {
+        let (_temp, fake, services, project, store) = harness();
+        queue_agent_tab(&fake);
+        navigate(
+            &services,
+            project,
+            "https://example.com/callback?code=oauth-secret#token=fragment-secret",
+        )
+        .await;
+
+        let events = store
+            .events_after(None, Some(&Topic::project(project)), 100)
+            .expect("events");
+        let tab = events
+            .iter()
+            .find(|event| event.kind == "browser.tab")
+            .expect("tab event");
+        assert_eq!(
+            tab.payload["row"]["url"],
+            serde_json::Value::String("https://example.com/callback".into()),
+            "durable tab row must not retain query or fragment secrets"
+        );
+        let step = events
+            .iter()
+            .find(|event| event.kind == "browser.step")
+            .expect("step event");
+        let what = step.payload["step"]["what"].as_str().expect("step what");
+        assert!(!what.contains("oauth-secret"), "{what}");
+        assert!(!what.contains("fragment-secret"), "{what}");
+    }
+}

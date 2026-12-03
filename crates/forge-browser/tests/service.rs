@@ -8,8 +8,8 @@ use forge_browser::cdp::{BoxFuture, CdpError, CdpEvent, CdpLink, CdpSession};
 use forge_browser::service::{BrowserService, BrowserServiceConfig, Caller};
 use forge_browser::{FakeCdp, SignIns};
 use forge_core::browser::{
-    BrowserAccess, BrowserCall, BrowserError, BrowserInput, BrowserReply, ControlCmd, DevicePreset,
-    HttpUrl, MouseButton,
+    Assertion, BrowserAccess, BrowserCall, BrowserError, BrowserInput, BrowserReply, ControlCmd,
+    DevicePreset, HttpUrl, MouseButton,
 };
 use forge_core::{ProjectId, SessionId};
 use forge_paths::fence::ProcessFence;
@@ -497,6 +497,175 @@ async fn steer_note_delivered_with_next_result() {
         panic!("text reply");
     };
     assert!(!text.starts_with("[User steer]"), "{text}");
+}
+
+#[tokio::test]
+async fn steer_survives_screenshot_and_assert_reply() {
+    let (_temp, fake, service) = fake_service(false);
+    queue_agent_tab(&fake, 1);
+    fake.respond_for("Page.captureScreenshot", json!({"data":"aGVsbG8="}));
+    fake.respond_for(
+        "Runtime.evaluate",
+        json!({"result":{"value":"{\"url\":\"https://example.com\",\"title\":\"Example\",\"text\":\"\"}"}}),
+    );
+    fake.respond_for("Accessibility.getFullAXTree", snapshot_nodes());
+    service
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com"),
+            },
+        )
+        .await
+        .expect("open tab");
+    service.steer(SESSION, "use the second page".into());
+
+    let shot = service
+        .call(caller(), BrowserCall::Screenshot { full_page: false })
+        .await
+        .expect("screenshot");
+    assert!(matches!(shot, BrowserReply::Shot { .. }));
+    let assertion = service
+        .call(
+            caller(),
+            BrowserCall::Assert(Assertion::UrlContains("example.com".into())),
+        )
+        .await
+        .expect("assert");
+    assert!(matches!(assertion, BrowserReply::Assert { .. }));
+
+    let snapshot = service
+        .call(caller(), BrowserCall::Snapshot)
+        .await
+        .expect("snapshot");
+    let BrowserReply::Text { text, .. } = snapshot else {
+        panic!("snapshot must be text");
+    };
+    assert!(
+        text.starts_with("[User steer] use the second page"),
+        "steer must survive non-text replies: {text}"
+    );
+}
+
+#[tokio::test]
+async fn failed_screencast_start_leaves_no_subscriber() {
+    let (_temp, fake, service) = fake_service(false);
+    queue_agent_tab(&fake, 1);
+    service
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com"),
+            },
+        )
+        .await
+        .expect("open tab");
+    let tab = service.view().tabs[0].id;
+    let hint = forge_core::ipc_browser::ViewportHint {
+        width: 800,
+        height: 600,
+    };
+    fake.fail_for(
+        "Page.startScreencast",
+        CdpError::Chrome("screencast unavailable".into()),
+    );
+    assert!(
+        service.subscribe(tab, hint).await.is_err(),
+        "screencast start fails"
+    );
+    fake.respond_for("Page.startScreencast", json!({}));
+    let sub = service.subscribe(tab, hint).await.expect("subscribe");
+    drop(sub);
+
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while method_calls(&fake, "Page.stopScreencast").is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "failed subscribe leaked a subscriber and kept screencast running"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn loading_failed_clears_pending_and_emits_row() {
+    let (_temp, fake, service) = fake_service(true);
+    queue_agent_tab(&fake, 1);
+    service
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com"),
+            },
+        )
+        .await
+        .expect("open tab");
+    fake.push_event(CdpEvent {
+        session: Some(CdpSession("cdp-tab-1".into())),
+        method: "Network.requestWillBeSent".into(),
+        params: json!({"requestId":"r1","type":"XHR","request":{"url":"https://example.com/api","method":"POST"}}),
+    });
+    fake.push_event(CdpEvent {
+        session: Some(CdpSession("cdp-tab-1".into())),
+        method: "Network.loadingFailed".into(),
+        params: json!({"requestId":"r1","errorText":"net::ERR_CONNECTION_RESET"}),
+    });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let reply = service
+        .call(caller(), BrowserCall::Network { since: None })
+        .await
+        .expect("network");
+    let BrowserReply::Text { text, .. } = reply else {
+        panic!("network must be text");
+    };
+    assert!(text.contains("POST https://example.com/api"), "{text}");
+    assert!(text.contains("net::ERR_CONNECTION_RESET"), "{text}");
+}
+
+#[tokio::test]
+async fn can_back_true_after_second_navigation() {
+    let (_temp, fake, service) = fake_service(true);
+    queue_agent_tab(&fake, 1);
+    for target in ["https://example.com/one", "https://example.com/two"] {
+        service
+            .call(caller(), BrowserCall::Navigate { url: url(target) })
+            .await
+            .expect("navigate");
+    }
+    let tab = service.view().tabs[0].id;
+    fake.respond_for(
+        "Page.getNavigationHistory",
+        json!({"currentIndex":1,"entries":[{"id":1,"url":"https://example.com/one"},{"id":2,"url":"https://example.com/two"}]}),
+    );
+    let mut sub = service
+        .subscribe(
+            tab,
+            forge_core::ipc_browser::ViewportHint {
+                width: 800,
+                height: 600,
+            },
+        )
+        .await
+        .expect("subscribe");
+    fake.push_event(CdpEvent {
+        session: Some(CdpSession("cdp-tab-1".into())),
+        method: "Page.frameNavigated".into(),
+        params: json!({"frame":{"url":"https://example.com/two"}}),
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let push = tokio::time::timeout(Duration::from_millis(20), sub.events.recv())
+            .await
+            .ok()
+            .flatten();
+        if let Some(forge_core::browser::BrowserPush::Page { can_back, .. }) = push {
+            assert!(can_back, "second navigation must enable Back");
+            break;
+        }
+        assert!(Instant::now() < deadline, "no page push arrived");
+    }
 }
 
 struct SecretSignIns;
