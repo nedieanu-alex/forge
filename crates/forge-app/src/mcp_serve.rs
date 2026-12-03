@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use anyhow::Context as _;
-use forge_core::hydra::{HeadCall, HeadCap, HeadReply};
+use forge_core::hydra::{HeadCall, HeadReply, McpCap};
 use forge_daemon::client::Client;
 use forge_mcp::{BoxFuture, ServerConfig, ToolBackend, ToolError};
 use forge_paths::DataDir;
@@ -11,7 +11,7 @@ use forge_paths::DataDir;
 /// Run the MCP server until the engine closes stdin. This function never attaches a
 /// console and writes only protocol frames to stdout.
 pub fn run_mcp_serve(data: &DataDir, cap: &str, max_wait_s: u32) -> anyhow::Result<ExitCode> {
-    let cap = HeadCap::try_from(cap).context("invalid --cap")?;
+    let cap = McpCap::try_from(cap).context("invalid --cap")?;
     if max_wait_s == 0 {
         anyhow::bail!("--max-wait-s must be at least 1");
     }
@@ -23,7 +23,7 @@ pub fn run_mcp_serve(data: &DataDir, cap: &str, max_wait_s: u32) -> anyhow::Resu
     Ok(ExitCode::SUCCESS)
 }
 
-async fn run_async(data: &DataDir, cap: HeadCap, max_wait_s: u32) -> anyhow::Result<()> {
+async fn run_async(data: &DataDir, cap: McpCap, max_wait_s: u32) -> anyhow::Result<()> {
     let client = Client::connect(data, "forge-mcp")
         .await
         .context("cannot connect to the Forge daemon")?;
@@ -42,7 +42,7 @@ async fn run_async(data: &DataDir, cap: HeadCap, max_wait_s: u32) -> anyhow::Res
 
 struct DaemonBackend {
     client: Client,
-    cap: HeadCap,
+    cap: McpCap,
 }
 
 impl ToolBackend for DaemonBackend {

@@ -987,42 +987,42 @@ pub fn derive_phase(
 /// 128 bits encoded as 32 lowercase hex characters. It is never logged or persisted.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
-pub struct HeadCap(String);
+pub struct McpCap(String);
 
-impl std::fmt::Debug for HeadCap {
+impl std::fmt::Debug for McpCap {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("HeadCap(<redacted>)")
+        f.write_str("McpCap(<redacted>)")
     }
 }
 
-impl HeadCap {
+impl McpCap {
     /// The hex text, for placing in a child process argv exactly once.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-impl TryFrom<String> for HeadCap {
-    type Error = InvalidHeadCap;
+impl TryFrom<String> for McpCap {
+    type Error = InvalidMcpCap;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         if value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
-            Ok(HeadCap(value.to_ascii_lowercase()))
+            Ok(McpCap(value.to_ascii_lowercase()))
         } else {
-            Err(InvalidHeadCap)
+            Err(InvalidMcpCap)
         }
     }
 }
 
-impl TryFrom<&str> for HeadCap {
-    type Error = InvalidHeadCap;
+impl TryFrom<&str> for McpCap {
+    type Error = InvalidMcpCap;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         Self::try_from(value.to_owned())
     }
 }
 
-impl<'de> Deserialize<'de> for HeadCap {
+impl<'de> Deserialize<'de> for McpCap {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -1035,7 +1035,7 @@ impl<'de> Deserialize<'de> for HeadCap {
 /// Why a capability string is invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("head capability must be 32 hexadecimal characters")]
-pub struct InvalidHeadCap;
+pub struct InvalidMcpCap;
 
 /// A durable event on the `heads:<lead>` topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

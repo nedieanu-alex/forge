@@ -325,7 +325,7 @@ struct Inner {
     busy: BusyCounter,
     state: Mutex<TurnsState>,
     ended: watch::Sender<u64>,
-    caps: Arc<crate::hydra_wire::HeadCaps>,
+    caps: Arc<crate::hydra_wire::McpCaps>,
     lead_mcp: std::sync::Mutex<Option<LeadMcp>>,
 }
 
@@ -355,7 +355,7 @@ impl TurnService {
                 busy,
                 state: Mutex::new(TurnsState::default()),
                 ended,
-                caps: Arc::new(crate::hydra_wire::HeadCaps::default()),
+                caps: Arc::new(crate::hydra_wire::McpCaps::default()),
                 lead_mcp: std::sync::Mutex::new(None),
             }),
         }
@@ -372,7 +372,7 @@ impl TurnService {
     }
 
     /// The in-memory Hydra capability registry used by IPC dispatch.
-    pub fn head_caps(&self) -> Arc<crate::hydra_wire::HeadCaps> {
+    pub fn head_caps(&self) -> Arc<crate::hydra_wire::McpCaps> {
         Arc::clone(&self.inner.caps)
     }
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 pub use forge_core::engine::Capabilities;
 use forge_core::engine::{EngineEvent, EngineKind, PlanUsage, ResumeToken, TurnEnd};
-use forge_core::hydra::HeadCap;
+use forge_core::hydra::McpCap;
 
 use crate::error::EngineError;
 
@@ -93,7 +93,7 @@ pub struct McpAttach {
     /// The Forge data folder the server connects through.
     pub data_dir: PathBuf,
     /// Turn-scoped lead capability. It is intentionally in argv exactly once.
-    pub cap: HeadCap,
+    pub cap: McpCap,
     /// Maximum `subagent_wait` budget the server accepts.
     pub max_wait_s: u32,
 }

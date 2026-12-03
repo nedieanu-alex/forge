@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use forge_core::agent::{SessionPatch, SessionRow, StartTurn, TurnId};
-use forge_core::hydra::{HeadCall, HeadCap, HeadReply};
+use forge_core::hydra::{HeadCall, HeadReply, McpCap};
 use forge_core::index::IndexCall;
 use forge_core::ipc::{
     ClientMsg, DaemonStatus, IpcError, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request,
@@ -389,7 +389,7 @@ impl Client {
     /// authenticated UI passes a lead session instead.
     pub async fn heads(
         &self,
-        cap: Option<HeadCap>,
+        cap: Option<McpCap>,
         lead: Option<SessionId>,
         call: HeadCall,
     ) -> Result<HeadReply, ClientError> {

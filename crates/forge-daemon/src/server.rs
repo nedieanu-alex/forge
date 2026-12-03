@@ -23,7 +23,7 @@ use tokio::task::AbortHandle;
 
 use crate::frame::{FrameRead, read_frame, write_frame};
 use crate::hub::{EventHub, blocking};
-use crate::hydra_wire::{DaemonHeadTurns, HeadCaps, HubHeadEvents};
+use crate::hydra_wire::{DaemonHeadTurns, HubHeadEvents, McpCaps};
 use crate::lock::InstanceLock;
 use crate::repo::RepoService;
 use crate::terminals::{TerminalError, Terminals};
@@ -43,7 +43,7 @@ struct Shared {
     hub: Arc<EventHub>,
     turns: TurnService,
     heads: forge_hydra::HeadService,
-    caps: Arc<HeadCaps>,
+    caps: Arc<McpCaps>,
     repo: RepoService,
     terminals: Terminals,
     store: Arc<dyn Store>,

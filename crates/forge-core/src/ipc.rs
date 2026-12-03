@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::{ModelChoice, SessionPatch, SessionRow, StartTurn, TurnId};
 use crate::engine::{Capabilities, EngineKind};
-use crate::hydra::{HeadCall, HeadCap, HeadReply};
+use crate::hydra::{HeadCall, HeadReply, McpCap};
 use crate::index::IndexCall;
 use crate::ipc_index::IndexResponse;
 use crate::ipc_repo::{RepoReply, RepoRequest};
@@ -163,7 +163,7 @@ pub enum Request {
     /// server; without a cap the UI acts as the user and `lead` is required.
     Heads {
         /// Turn-scoped lead capability. Mutually exclusive with `lead`.
-        cap: Option<HeadCap>,
+        cap: Option<McpCap>,
         /// Lead session for user-actor calls.
         lead: Option<SessionId>,
         /// The call.
@@ -530,7 +530,7 @@ mod tests {
             ClientMsg::Request {
                 id: 15,
                 req: Request::Heads {
-                    cap: Some(HeadCap::try_from("0123456789abcdef0123456789abcdef").unwrap()),
+                    cap: Some(McpCap::try_from("0123456789abcdef0123456789abcdef").unwrap()),
                     lead: None,
                     call: HeadCall::List,
                 },

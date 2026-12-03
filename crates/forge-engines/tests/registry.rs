@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use forge_core::engine::EngineKind;
-use forge_core::hydra::HeadCap;
+use forge_core::hydra::McpCap;
 use forge_engines::backend::{Effort, McpAttach, TimeoutPolicy, TurnMode, TurnRequest};
 use forge_engines::detect::DetectedCli;
 use forge_engines::registry::{CliRegistry, MAX_ARGV_PROMPT_UTF16, StdinPlan};
@@ -49,7 +49,7 @@ fn mcp_attach() -> McpAttach {
     McpAttach {
         exe: PathBuf::from("C:/Forge/forge.exe"),
         data_dir: PathBuf::from("G:/Forge/data"),
-        cap: HeadCap::try_from("0123456789abcdef0123456789abcdef").expect("cap"),
+        cap: McpCap::try_from("0123456789abcdef0123456789abcdef").expect("cap"),
         max_wait_s: 55,
     }
 }
