@@ -45,7 +45,7 @@ async fn client_server_roundtrip_in_process() {
 
     let status = client.status().await.unwrap();
     assert_eq!(status.pid, std::process::id());
-    assert_eq!(status.schema_version, 1);
+    assert_eq!(status.schema_version, 2);
     assert_eq!(status.last_seq, Some(EventSeq(1)));
     assert!(status.clients >= 1);
 

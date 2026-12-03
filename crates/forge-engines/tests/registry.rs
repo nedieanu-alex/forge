@@ -467,3 +467,69 @@ fn resume_keeps_mode_and_effort() {
         }
     }
 }
+
+#[test]
+fn launch_modes_match_d61_per_engine() {
+    for kind in ALL_KINDS {
+        for mode in [TurnMode::ReadOnly, TurnMode::Build] {
+            let argv = argv_for(kind, mode, false, None);
+            match (kind, mode) {
+                (EngineKind::Claude, TurnMode::ReadOnly) => assert!(
+                    argv.windows(2).any(|w| w == ["--permission-mode", "plan"]),
+                    "{argv:?}"
+                ),
+                (EngineKind::Claude, TurnMode::Build) => assert!(
+                    argv.windows(2)
+                        .any(|w| w == ["--permission-mode", "acceptEdits"]),
+                    "{argv:?}"
+                ),
+                (EngineKind::Codex, TurnMode::ReadOnly) => assert!(
+                    argv.iter().any(|a| a == "sandbox_mode=\"read-only\""),
+                    "{argv:?}"
+                ),
+                (EngineKind::Codex, TurnMode::Build) => assert!(
+                    argv.iter().any(|a| a == "sandbox_mode=\"workspace-write\""),
+                    "{argv:?}"
+                ),
+                (EngineKind::CursorAgent, TurnMode::ReadOnly) => {
+                    assert!(argv.windows(2).any(|w| w == ["--mode", "plan"]), "{argv:?}")
+                }
+                (EngineKind::CursorAgent, TurnMode::Build) => {
+                    assert!(argv.iter().any(|a| a == "--force"), "{argv:?}");
+                    assert!(!argv.iter().any(|a| a == "--mode"), "{argv:?}");
+                }
+                (EngineKind::Opencode, TurnMode::ReadOnly) => assert!(
+                    argv.windows(2).any(|w| w == ["--agent", "plan"]),
+                    "{argv:?}"
+                ),
+                (EngineKind::Opencode, TurnMode::Build) => assert!(
+                    argv.windows(2).any(|w| w == ["--agent", "build"]),
+                    "{argv:?}"
+                ),
+                _ => panic!("unexpected engine/mode pair"),
+            }
+        }
+    }
+}
+
+#[test]
+fn registry_rejects_bad_model_before_substitution() {
+    let registry = CliRegistry::builtin();
+    for bad in ["-opus", "bad\nmodel"] {
+        let mut req = request("say pong");
+        req.model = Some(bad.to_string());
+        let err = registry
+            .build_launch(
+                EngineKind::Claude,
+                &detected(EngineKind::Claude, native()),
+                &req,
+            )
+            .err()
+            .expect("bad model must be rejected");
+        assert!(
+            matches!(err, forge_engines::error::EngineError::Config(ref message)
+                if message.contains("not start with '-'")),
+            "{bad:?}: {err}"
+        );
+    }
+}

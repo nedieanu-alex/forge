@@ -3,6 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+use forge_core::agent::{
+    AgentMode, EffortLevel, ModelId, SessionPatch, SessionSettings, SessionStatus, StartTurn,
+    TurnCompletion,
+};
+use forge_core::engine::{EngineKind, ResumeToken, TokenUsage, TurnEnd};
 use forge_core::{EventSeq, NewEvent, ProjectId, Topic};
 use forge_store::{SqliteStore, Store, StoreError};
 use rusqlite::Connection;
@@ -29,12 +34,12 @@ fn open_sets_wal_fk_and_memory_temp() {
     let dir = scratch("pragmas");
     let path = dir.join("forge.db");
     let store = SqliteStore::open(&path).expect("open");
-    assert_eq!(store.schema_version().expect("ver"), 1);
+    assert_eq!(store.schema_version().expect("ver"), 2);
     drop(store);
     let health = SqliteStore::inspect(&path).expect("inspect");
     assert_eq!(health.journal_mode, "wal");
     assert!(health.exists && health.quick_check_ok);
-    assert_eq!((health.schema_version, health.supported), (1, 1));
+    assert_eq!((health.schema_version, health.supported), (2, 2));
 }
 
 #[test]
@@ -61,7 +66,7 @@ fn open_refuses_newer_db_and_leaves_it_alone() {
         err,
         StoreError::TooNew {
             found: 42,
-            supported: 1
+            supported: 2
         }
     ));
     let health = SqliteStore::inspect(&path).expect("inspect");
@@ -153,7 +158,7 @@ fn session_fk_cascades_on_project_delete() {
 }
 
 #[test]
-fn schema_v1_tables_and_indexes() {
+fn schema_v2_tables_and_indexes() {
     let dir = scratch("schema");
     let path = dir.join("forge.db");
     drop(SqliteStore::open(&path).expect("open"));
@@ -169,12 +174,218 @@ fn schema_v1_tables_and_indexes() {
     let want: Vec<(String, String)> = [
         ("index", "events_topic_seq"),
         ("index", "sessions_project"),
+        ("index", "turns_session"),
         ("table", "events"),
+        ("table", "kv"),
         ("table", "projects"),
         ("table", "sessions"),
+        ("table", "turns"),
     ]
     .iter()
     .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
     .collect();
     assert_eq!(got, want);
+}
+
+fn start_turn(session: forge_core::SessionId) -> StartTurn {
+    StartTurn {
+        session,
+        prompt: "answer without editing".to_owned(),
+        mode: AgentMode::Ask,
+        engine: EngineKind::Claude,
+        model: Some(ModelId::try_from("haiku").expect("model")),
+        effort: Some(EffortLevel::try_from("low").expect("effort")),
+        attachments: Vec::new(),
+        approves_plan: None,
+    }
+}
+
+#[test]
+fn migrate_v2_adds_turns_and_kv() {
+    let dir = scratch("migrate-v2");
+    let path = dir.join("forge.db");
+    drop(SqliteStore::open(&path).expect("open"));
+    let conn = Connection::open(&path).expect("raw");
+
+    for table in ["turns", "kv"] {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .expect("table query");
+        assert!(exists, "{table} missing");
+    }
+    for column in ["last_active_ms", "settings_json"] {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name = ?1)",
+                [column],
+                |r| r.get(0),
+            )
+            .expect("column query");
+        assert!(exists, "sessions.{column} missing");
+    }
+
+    let store = SqliteStore::open(&path).expect("reopen");
+    assert_eq!(store.schema_version().expect("version"), 2);
+    assert_eq!(store.kv_get("setup.done").expect("missing"), None);
+    store.kv_set("setup.done", "yes").expect("set");
+    assert_eq!(
+        store.kv_get("setup.done").expect("get"),
+        Some("yes".to_owned())
+    );
+    store.kv_set("setup.done", "done").expect("upsert");
+    assert_eq!(
+        store.kv_get("setup.done").expect("upserted"),
+        Some("done".to_owned())
+    );
+}
+
+#[test]
+fn store_turn_roundtrip_and_resume_token() {
+    let store = SqliteStore::open_in_memory().expect("open");
+    let project = store
+        .upsert_project(Path::new("proj/turns"), "turns")
+        .expect("p");
+    let session = store.create_session(project.id, "turns").expect("s");
+    let start = start_turn(session.id);
+
+    let running = store.begin_turn(&start, 1_000).expect("begin");
+    assert_eq!(running.n, 1);
+    assert_eq!(running.mode, AgentMode::Ask);
+    assert_eq!(running.model.as_ref().map(ModelId::as_str), Some("haiku"));
+    assert!(running.ended_ms.is_none() && running.outcome.is_none());
+    let row = store.session_row(session.id).expect("running row");
+    assert_eq!(row.status, SessionStatus::Running);
+    assert_eq!(row.last_active_ms, 1_000);
+
+    let second = store.begin_turn(&start, 1_100).expect("second");
+    assert_eq!(second.n, 2);
+
+    let completion = TurnCompletion {
+        outcome: TurnEnd::Completed { exit_code: Some(0) },
+        usage: TokenUsage {
+            input_tokens: Some(1_200),
+            output_tokens: Some(340),
+            cache_read_tokens: Some(99),
+            cache_write_tokens: None,
+            cost_usd_micros: Some(3_100),
+        },
+        resume_token: Some(ResumeToken::new("resume-token")),
+        checkpoint_ref: Some("refs/forge/checkpoints/1".to_owned()),
+        ended_ms: 2_000,
+    };
+    let ended = store.end_turn(second.id, &completion).expect("end");
+    assert_eq!(ended.ended_ms, Some(2_000));
+    assert_eq!(ended.outcome, Some(completion.outcome));
+    assert_eq!(ended.input_tokens, Some(1_200));
+    assert_eq!(ended.output_tokens, Some(340));
+    assert_eq!(ended.cost_usd_micros, Some(3_100));
+    assert_eq!(
+        ended.resume_token.as_ref().map(ResumeToken::as_str),
+        Some("resume-token")
+    );
+    assert_eq!(
+        ended.checkpoint_ref.as_deref(),
+        Some("refs/forge/checkpoints/1")
+    );
+    assert_eq!(store.turns(session.id).expect("turns").len(), 2);
+    assert_eq!(
+        store
+            .last_resume_token(session.id, EngineKind::Claude)
+            .expect("token")
+            .as_ref()
+            .map(ResumeToken::as_str),
+        Some("resume-token")
+    );
+    assert_eq!(
+        store
+            .last_resume_token(session.id, EngineKind::Codex)
+            .expect("other engine"),
+        None
+    );
+    let row = store.session_row(session.id).expect("ended row");
+    assert_eq!(row.status, SessionStatus::Running);
+    assert_eq!(row.checkpoint, Some(2));
+    assert_eq!(row.last_active_ms, 2_000);
+}
+
+#[test]
+fn completed_plan_turn_marks_session_plan_waiting_until_newer_turn() {
+    let store = SqliteStore::open_in_memory().expect("open");
+    let project = store
+        .upsert_project(Path::new("proj/plan"), "plan")
+        .expect("p");
+    let session = store.create_session(project.id, "plan").expect("s");
+    let mut start = start_turn(session.id);
+    start.mode = AgentMode::Plan;
+    let turn = store.begin_turn(&start, 1_000).expect("begin plan");
+    let completion = TurnCompletion {
+        outcome: TurnEnd::Completed { exit_code: Some(0) },
+        usage: TokenUsage::default(),
+        resume_token: None,
+        checkpoint_ref: None,
+        ended_ms: 2_000,
+    };
+    store.end_turn(turn.id, &completion).expect("end plan");
+    assert_eq!(
+        store.session_row(session.id).expect("plan row").status,
+        SessionStatus::PlanWaiting
+    );
+
+    start.mode = AgentMode::Ask;
+    let answer = store.begin_turn(&start, 3_000).expect("begin ask");
+    assert_eq!(
+        store.session_row(session.id).expect("running row").status,
+        SessionStatus::Running
+    );
+    store
+        .end_turn(
+            answer.id,
+            &TurnCompletion {
+                ended_ms: 4_000,
+                ..completion
+            },
+        )
+        .expect("end ask");
+    assert_eq!(
+        store.session_row(session.id).expect("idle row").status,
+        SessionStatus::Idle
+    );
+}
+
+#[test]
+fn session_patch_and_delete_round_trip() {
+    let store = SqliteStore::open_in_memory().expect("open");
+    let project = store
+        .upsert_project(Path::new("proj/patch"), "patch")
+        .expect("p");
+    let session = store.create_session(project.id, "before").expect("s");
+    let settings = SessionSettings {
+        mode: AgentMode::Ask,
+        ask_model: Some(ModelId::try_from("haiku").expect("model")),
+        ..SessionSettings::default()
+    };
+
+    let updated = store
+        .update_session(
+            session.id,
+            &SessionPatch {
+                title: Some("after".to_owned()),
+                settings: Some(settings.clone()),
+            },
+        )
+        .expect("patch");
+    assert_eq!(updated.session.title, "after");
+    assert_eq!(updated.settings, settings);
+    assert_eq!(store.session_rows(project.id).expect("rows"), vec![updated]);
+
+    store.delete_session(session.id).expect("delete");
+    assert!(store.session_rows(project.id).expect("rows").is_empty());
+    assert!(matches!(
+        store.session_row(session.id).expect_err("deleted"),
+        StoreError::NotFound("session")
+    ));
 }

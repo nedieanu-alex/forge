@@ -16,11 +16,18 @@ pub struct Migration {
 }
 
 /// Every migration this build knows, oldest first.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "init",
-    sql: include_str!("../migrations/0001_init.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "init",
+        sql: include_str!("../migrations/0001_init.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "agentic",
+        sql: include_str!("../migrations/0002_agentic.sql"),
+    },
+];
 
 /// The highest version in `migrations` (0 when empty).
 pub fn latest_version(migrations: &[Migration]) -> u32 {
@@ -92,15 +99,40 @@ mod tests {
     #[test]
     fn migrate_fresh_db_reaches_latest() {
         let mut c = mem();
-        assert_eq!(migrate(&mut c, MIGRATIONS).expect("migrate"), 1);
+        assert_eq!(migrate(&mut c, MIGRATIONS).expect("migrate"), 2);
         assert!(has_table(&c, "events") && has_table(&c, "projects"));
+    }
+
+    #[test]
+    fn migrate_v2_backfills_existing_session_activity() {
+        let mut c = mem();
+        migrate(&mut c, &MIGRATIONS[..1]).expect("v1");
+        c.execute_batch(
+            "INSERT INTO projects (id, root, name, created_at_ms) VALUES (1, 'p', 'p', 900);
+             INSERT INTO sessions (id, project_id, title, created_at_ms) VALUES (1, 1, 's', 1000);",
+        )
+        .expect("v1 rows");
+        assert_eq!(migrate(&mut c, MIGRATIONS).expect("v2"), 2);
+        let (last_active, settings): (i64, String) = c
+            .query_row(
+                "SELECT last_active_ms, settings_json FROM sessions WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("session row");
+        assert_eq!(last_active, 1_000);
+        assert_eq!(settings, "{}");
+        assert!(
+            serde_json::from_str::<forge_core::agent::SessionSettings>(&settings).is_ok(),
+            "migrated default settings must deserialize"
+        );
     }
 
     #[test]
     fn migrate_is_idempotent_on_reopen() {
         let mut c = mem();
         migrate(&mut c, MIGRATIONS).expect("first");
-        assert_eq!(migrate(&mut c, MIGRATIONS).expect("second"), 1);
+        assert_eq!(migrate(&mut c, MIGRATIONS).expect("second"), 2);
     }
 
     #[test]
@@ -146,7 +178,7 @@ mod tests {
             err,
             StoreError::TooNew {
                 found: 99,
-                supported: 1
+                supported: 2
             }
         ));
         assert!(!has_table(&c, "events"));

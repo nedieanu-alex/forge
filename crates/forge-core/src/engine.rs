@@ -26,6 +26,29 @@ pub enum EngineKind {
     Ollama,
 }
 
+/// What an engine backend can report or do. CLI capabilities come from the registry;
+/// API backends set their own honestly (no resume without conversation reconstruction,
+/// no invented cost).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    /// Streams assistant text incrementally.
+    pub streaming_text: bool,
+    /// Emits thinking text.
+    pub thinking: bool,
+    /// Reports tool call start and end.
+    pub tool_calls: bool,
+    /// Reports token usage.
+    pub usage: bool,
+    /// Reports exact cost in microdollars.
+    pub exact_cost: bool,
+    /// Can resume an earlier session.
+    pub resume: bool,
+    /// Exposes plan/quota usage anywhere (stream or reader).
+    pub plan_usage: bool,
+    /// Accepts an explicit effort level.
+    pub effort: bool,
+}
+
 /// An engine's own session id, opaque to Forge. Distinct from a Forge [`SessionId`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

@@ -4,10 +4,12 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Event, EventSeq, NewEvent, Topic, UnixMs};
+use crate::agent::{ModelChoice, SessionPatch, SessionRow, StartTurn, TurnId};
+use crate::engine::{Capabilities, EngineKind};
+use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -17,6 +19,23 @@ pub const HELLO_TIMEOUT_MS: u64 = 2_000;
 pub type RequestId = u64;
 /// Daemon-chosen id of one subscription.
 pub type SubId = u64;
+
+/// One engine row offered to the composer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineInfo {
+    /// Which engine.
+    pub kind: EngineKind,
+    /// Command name, for example `claude`.
+    pub command: String,
+    /// Whether the CLI was detected or the backend is configured.
+    pub installed: bool,
+    /// Detected version, when known.
+    pub version: Option<String>,
+    /// What the engine can report or do.
+    pub capabilities: Capabilities,
+    /// Model rows the picker shows.
+    pub model_choices: Vec<ModelChoice>,
+}
 
 /// A message from a client to the daemon.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +105,49 @@ pub enum Request {
         /// The subscription to stop.
         sub: SubId,
     },
+    /// Open or create a project by root folder.
+    OpenProject {
+        /// Absolute project folder.
+        root: PathBuf,
+    },
+    /// List the sessions of one project.
+    ListSessions {
+        /// The project.
+        project: ProjectId,
+    },
+    /// Create a session in one project.
+    CreateSession {
+        /// The project.
+        project: ProjectId,
+    },
+    /// Update a session title or settings.
+    UpdateSession {
+        /// The session.
+        session: SessionId,
+        /// The patch to apply.
+        patch: SessionPatch,
+    },
+    /// Delete a session, its turns and its event references.
+    DeleteSession {
+        /// The session.
+        session: SessionId,
+    },
+    /// List engine CLI detections, capabilities and model choices.
+    Engines,
+    /// Start one agent turn.
+    StartTurn(StartTurn),
+    /// Interrupt a running turn. Interrupt is idempotent.
+    InterruptTurn {
+        /// The turn.
+        turn: TurnId,
+    },
+    /// Rewind a session's files to a checkpoint.
+    Rewind {
+        /// The session.
+        session: SessionId,
+        /// Checkpoint number.
+        checkpoint: u32,
+    },
     /// Ask the daemon to exit.
     Shutdown,
 }
@@ -142,6 +204,44 @@ pub enum Reply {
     },
     /// Answer to `Unsubscribe`.
     Unsubscribed,
+    /// Answer to `OpenProject`.
+    Project {
+        /// The opened project.
+        project: Project,
+        /// Current git branch, when the root is a git repository.
+        branch: Option<String>,
+    },
+    /// Answer to `ListSessions`.
+    Sessions {
+        /// Session rows, oldest first.
+        sessions: Vec<SessionRow>,
+    },
+    /// Answer to `CreateSession`.
+    SessionCreated {
+        /// The new session row.
+        session: SessionRow,
+    },
+    /// Answer to `UpdateSession`.
+    SessionUpdated {
+        /// The updated session row.
+        session: SessionRow,
+    },
+    /// Answer to `DeleteSession`.
+    SessionDeleted,
+    /// Answer to `Engines`.
+    Engines {
+        /// Engine rows in registry order.
+        engines: Vec<EngineInfo>,
+    },
+    /// Answer to `StartTurn`.
+    TurnStarted {
+        /// The new turn id.
+        turn: TurnId,
+    },
+    /// Answer to `InterruptTurn`.
+    TurnInterrupted,
+    /// Answer to `Rewind`.
+    Rewound,
     /// Answer to `Shutdown`.
     ShuttingDown,
 }
@@ -189,6 +289,14 @@ pub enum IpcErrorCode {
     BadRequest,
     /// The store failed.
     Store,
+    /// The session already has a running turn.
+    SessionBusy,
+    /// The session does not exist.
+    NoSuchSession,
+    /// The requested engine is not installed or configured.
+    NoEngine,
+    /// A request value failed validation.
+    BadInput,
     /// Anything else.
     Internal,
 }
@@ -196,13 +304,64 @@ pub enum IpcErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ProjectId, Topic};
+    use crate::agent::{AgentMode, EffortLevel, ModelId, SessionSettings, SessionStatus};
+    use crate::{Project, ProjectId, Session, Topic};
 
     fn event() -> NewEvent {
         NewEvent {
             topic: Topic::project(ProjectId(1)),
             kind: "note".into(),
             payload: serde_json::json!({"k": 1}),
+        }
+    }
+
+    fn start_turn() -> StartTurn {
+        StartTurn {
+            session: SessionId(7),
+            prompt: "fix the failing test".into(),
+            mode: AgentMode::Build,
+            engine: EngineKind::Claude,
+            model: Some(ModelId::try_from("sonnet").unwrap_or_else(|_| unreachable!())),
+            effort: Some(EffortLevel::try_from("high").unwrap_or_else(|_| unreachable!())),
+            attachments: vec![PathBuf::from("src/main.rs")],
+            approves_plan: None,
+        }
+    }
+
+    fn project() -> Project {
+        Project {
+            id: ProjectId(1),
+            root: PathBuf::from("project"),
+            name: "project".into(),
+            created_at_ms: 50,
+        }
+    }
+
+    fn session_row() -> SessionRow {
+        SessionRow {
+            session: Session {
+                id: SessionId(7),
+                project: ProjectId(1),
+                title: "fix the failing test".into(),
+                created_at_ms: 100,
+            },
+            status: SessionStatus::Idle,
+            last_active_ms: 200,
+            checkpoint: Some(1),
+            settings: SessionSettings::default(),
+        }
+    }
+
+    fn capabilities() -> Capabilities {
+        Capabilities {
+            streaming_text: true,
+            thinking: true,
+            tool_calls: true,
+            usage: true,
+            exact_cost: true,
+            resume: true,
+            plan_usage: false,
+            effort: true,
         }
     }
 
@@ -247,6 +406,59 @@ mod tests {
             },
             ClientMsg::Request {
                 id: 5,
+                req: Request::OpenProject {
+                    root: PathBuf::from("project"),
+                },
+            },
+            ClientMsg::Request {
+                id: 6,
+                req: Request::ListSessions {
+                    project: ProjectId(1),
+                },
+            },
+            ClientMsg::Request {
+                id: 7,
+                req: Request::CreateSession {
+                    project: ProjectId(1),
+                },
+            },
+            ClientMsg::Request {
+                id: 8,
+                req: Request::UpdateSession {
+                    session: SessionId(7),
+                    patch: SessionPatch {
+                        title: Some("rename".into()),
+                        settings: None,
+                    },
+                },
+            },
+            ClientMsg::Request {
+                id: 9,
+                req: Request::DeleteSession {
+                    session: SessionId(7),
+                },
+            },
+            ClientMsg::Request {
+                id: 10,
+                req: Request::Engines,
+            },
+            ClientMsg::Request {
+                id: 11,
+                req: Request::StartTurn(start_turn()),
+            },
+            ClientMsg::Request {
+                id: 12,
+                req: Request::InterruptTurn { turn: TurnId(3) },
+            },
+            ClientMsg::Request {
+                id: 13,
+                req: Request::Rewind {
+                    session: SessionId(7),
+                    checkpoint: 1,
+                },
+            },
+            ClientMsg::Request {
+                id: 14,
                 req: Request::Shutdown,
             },
         ];
@@ -270,7 +482,7 @@ mod tests {
                     pid: 42,
                     started_at_ms: 1000,
                     data_dir: PathBuf::from("data"),
-                    schema_version: 1,
+                    schema_version: 2,
                     clients: 1,
                     last_seq: Some(EventSeq(3)),
                 })),
@@ -281,6 +493,67 @@ mod tests {
                     code: IpcErrorCode::BadRequest,
                     message: "nope".into(),
                 }),
+            },
+            ServerMsg::Response {
+                id: 4,
+                result: Ok(Reply::Project {
+                    project: project(),
+                    branch: Some("main".into()),
+                }),
+            },
+            ServerMsg::Response {
+                id: 5,
+                result: Ok(Reply::Sessions {
+                    sessions: vec![session_row()],
+                }),
+            },
+            ServerMsg::Response {
+                id: 6,
+                result: Ok(Reply::SessionCreated {
+                    session: session_row(),
+                }),
+            },
+            ServerMsg::Response {
+                id: 7,
+                result: Ok(Reply::SessionUpdated {
+                    session: session_row(),
+                }),
+            },
+            ServerMsg::Response {
+                id: 8,
+                result: Ok(Reply::SessionDeleted),
+            },
+            ServerMsg::Response {
+                id: 9,
+                result: Ok(Reply::Engines {
+                    engines: vec![EngineInfo {
+                        kind: EngineKind::Claude,
+                        command: "claude".into(),
+                        installed: true,
+                        version: Some("2.1.280".into()),
+                        capabilities: capabilities(),
+                        model_choices: vec![
+                            ModelChoice::Default,
+                            ModelChoice::Model {
+                                model: ModelId::try_from("sonnet")
+                                    .unwrap_or_else(|_| unreachable!()),
+                            },
+                            ModelChoice::Custom,
+                        ],
+                    }],
+                }),
+            },
+            ServerMsg::Response {
+                id: 10,
+                result: Ok(Reply::TurnStarted { turn: TurnId(3) }),
+            },
+            ServerMsg::Response {
+                id: 11,
+                result: Ok(Reply::TurnInterrupted),
+            },
+            ServerMsg::Response {
+                id: 12,
+                result: Ok(Reply::Rewound),
             },
             ServerMsg::Event {
                 sub: 7,
@@ -300,6 +573,29 @@ mod tests {
             },
         ];
         insta::assert_json_snapshot!(msgs);
+    }
+
+    #[test]
+    fn ipc_start_turn_rejects_bad_model() {
+        let msg = ClientMsg::Request {
+            id: 11,
+            req: Request::StartTurn(start_turn()),
+        };
+        let json = serde_json::to_string(&msg).unwrap_or_default();
+        assert!(json.contains("\"model\":\"sonnet\""), "{json}");
+
+        for bad_model in ["-sonnet", "bad\\nmodel"] {
+            let bad = json.replacen(
+                "\"model\":\"sonnet\"",
+                &format!("\"model\":\"{bad_model}\""),
+                1,
+            );
+            let parsed = serde_json::from_str::<ClientMsg>(&bad);
+            assert!(parsed.is_err(), "{bad_model} must not cross IPC");
+        }
+
+        let parsed = serde_json::from_str::<ClientMsg>(&json);
+        assert!(parsed.is_ok(), "the valid start turn must round-trip");
     }
 
     #[test]

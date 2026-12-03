@@ -1,12 +1,11 @@
 ---
 source: crates/forge-core/src/ipc.rs
-assertion_line: 269
 expression: msgs
 ---
 [
   {
     "t": "welcome",
-    "protocol": 1,
+    "protocol": 2,
     "daemon_pid": 42
   },
   {
@@ -27,7 +26,7 @@ expression: msgs
         "pid": 42,
         "started_at_ms": 1000,
         "data_dir": "data",
-        "schema_version": 1,
+        "schema_version": 2,
         "clients": 1,
         "last_seq": 3
       }
@@ -40,6 +39,184 @@ expression: msgs
       "Err": {
         "code": "bad_request",
         "message": "nope"
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 4,
+    "result": {
+      "Ok": {
+        "r": "project",
+        "project": {
+          "id": 1,
+          "root": "project",
+          "name": "project",
+          "created_at_ms": 50
+        },
+        "branch": "main"
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 5,
+    "result": {
+      "Ok": {
+        "r": "sessions",
+        "sessions": [
+          {
+            "session": {
+              "id": 7,
+              "project": 1,
+              "title": "fix the failing test",
+              "created_at_ms": 100
+            },
+            "status": "idle",
+            "last_active_ms": 200,
+            "checkpoint": 1,
+            "settings": {
+              "engine": "claude",
+              "model": null,
+              "effort": null,
+              "mode": "build",
+              "ask_model": null,
+              "idle_timeout_s": null
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 6,
+    "result": {
+      "Ok": {
+        "r": "session_created",
+        "session": {
+          "session": {
+            "id": 7,
+            "project": 1,
+            "title": "fix the failing test",
+            "created_at_ms": 100
+          },
+          "status": "idle",
+          "last_active_ms": 200,
+          "checkpoint": 1,
+          "settings": {
+            "engine": "claude",
+            "model": null,
+            "effort": null,
+            "mode": "build",
+            "ask_model": null,
+            "idle_timeout_s": null
+          }
+        }
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 7,
+    "result": {
+      "Ok": {
+        "r": "session_updated",
+        "session": {
+          "session": {
+            "id": 7,
+            "project": 1,
+            "title": "fix the failing test",
+            "created_at_ms": 100
+          },
+          "status": "idle",
+          "last_active_ms": 200,
+          "checkpoint": 1,
+          "settings": {
+            "engine": "claude",
+            "model": null,
+            "effort": null,
+            "mode": "build",
+            "ask_model": null,
+            "idle_timeout_s": null
+          }
+        }
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 8,
+    "result": {
+      "Ok": {
+        "r": "session_deleted"
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 9,
+    "result": {
+      "Ok": {
+        "r": "engines",
+        "engines": [
+          {
+            "kind": "claude",
+            "command": "claude",
+            "installed": true,
+            "version": "2.1.280",
+            "capabilities": {
+              "streaming_text": true,
+              "thinking": true,
+              "tool_calls": true,
+              "usage": true,
+              "exact_cost": true,
+              "resume": true,
+              "plan_usage": false,
+              "effort": true
+            },
+            "model_choices": [
+              {
+                "choice": "default"
+              },
+              {
+                "choice": "model",
+                "model": "sonnet"
+              },
+              {
+                "choice": "custom"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 10,
+    "result": {
+      "Ok": {
+        "r": "turn_started",
+        "turn": 3
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 11,
+    "result": {
+      "Ok": {
+        "r": "turn_interrupted"
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 12,
+    "result": {
+      "Ok": {
+        "r": "rewound"
       }
     }
   },

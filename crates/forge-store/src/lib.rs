@@ -8,7 +8,11 @@ pub use sqlite::{SqliteStore, StoreHealth};
 
 use std::path::{Path, PathBuf};
 
-use forge_core::{Event, EventSeq, NewEvent, Project, ProjectId, Session, Topic, UnixMs};
+use forge_core::agent::{SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow};
+use forge_core::engine::{EngineKind, ResumeToken};
+use forge_core::{
+    Event, EventSeq, NewEvent, Project, ProjectId, Session, SessionId, Topic, UnixMs,
+};
 
 /// Errors from a [`Store`].
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +46,9 @@ pub enum StoreError {
     /// A JSON column could not be read or written.
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
+    /// A stored value violates the domain type it belongs to.
+    #[error("invalid stored value: {0}")]
+    InvalidData(String),
     /// A store lock was poisoned by a panic.
     #[error("store lock poisoned")]
     Poisoned,
@@ -70,6 +77,34 @@ pub trait Store: Send + Sync + 'static {
     fn create_session(&self, project: ProjectId, title: &str) -> Result<Session, StoreError>;
     /// The sessions of a project, oldest first.
     fn sessions(&self, project: ProjectId) -> Result<Vec<Session>, StoreError>;
+    /// One session with its sidebar state and settings.
+    fn session_row(&self, session: SessionId) -> Result<SessionRow, StoreError>;
+    /// The session rows of a project, oldest first.
+    fn session_rows(&self, project: ProjectId) -> Result<Vec<SessionRow>, StoreError>;
+    /// Start a turn and assign its per-session number.
+    fn begin_turn(&self, start: &StartTurn, started_ms: UnixMs) -> Result<TurnRow, StoreError>;
+    /// Record a turn's terminal state and return the updated row.
+    fn end_turn(&self, turn: TurnId, completion: &TurnCompletion) -> Result<TurnRow, StoreError>;
+    /// Turns of a session, oldest first.
+    fn turns(&self, session: SessionId) -> Result<Vec<TurnRow>, StoreError>;
+    /// The newest resume token for one engine in one session.
+    fn last_resume_token(
+        &self,
+        session: SessionId,
+        engine: EngineKind,
+    ) -> Result<Option<ResumeToken>, StoreError>;
+    /// Update a session title or settings and return its row.
+    fn update_session(
+        &self,
+        session: SessionId,
+        patch: &SessionPatch,
+    ) -> Result<SessionRow, StoreError>;
+    /// Delete a session and rows owned by it.
+    fn delete_session(&self, session: SessionId) -> Result<(), StoreError>;
+    /// Read a key from the small key/value table.
+    fn kv_get(&self, key: &str) -> Result<Option<String>, StoreError>;
+    /// Write a key in the small key/value table.
+    fn kv_set(&self, key: &str, value: &str) -> Result<(), StoreError>;
 }
 
 #[cfg(test)]
@@ -86,9 +121,9 @@ mod tests {
     fn too_new_message_names_both_versions() {
         let msg = StoreError::TooNew {
             found: 9,
-            supported: 1,
+            supported: 2,
         }
         .to_string();
-        assert!(msg.contains('9') && msg.contains('1'));
+        assert!(msg.contains('9') && msg.contains('2'));
     }
 }

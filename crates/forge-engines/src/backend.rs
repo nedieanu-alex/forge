@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+pub use forge_core::engine::Capabilities;
 use forge_core::engine::{EngineEvent, EngineKind, PlanUsage, ResumeToken, TurnEnd};
 
 use crate::error::EngineError;
@@ -23,28 +24,6 @@ pub trait EngineBackend: Send + Sync {
     fn start_turn<'a>(&'a self, req: TurnRequest) -> BoxFuture<'a, Result<Turn, EngineError>>;
     /// Read plan/quota usage, when the engine exposes it. `Ok(None)` means unsupported.
     fn read_plan_usage<'a>(&'a self) -> BoxFuture<'a, Result<Option<PlanUsage>, EngineError>>;
-}
-
-/// What a backend can do. CLI capabilities come from the registry; API backends set
-/// their own honestly (no resume without conversation reconstruction, no invented cost).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Capabilities {
-    /// Streams assistant text incrementally.
-    pub streaming_text: bool,
-    /// Emits thinking text.
-    pub thinking: bool,
-    /// Reports tool call start and end.
-    pub tool_calls: bool,
-    /// Reports token usage.
-    pub usage: bool,
-    /// Reports exact cost in microdollars.
-    pub exact_cost: bool,
-    /// Can resume an earlier session.
-    pub resume: bool,
-    /// Exposes plan/quota usage anywhere (stream or reader).
-    pub plan_usage: bool,
-    /// Accepts an explicit effort level.
-    pub effort: bool,
 }
 
 /// What a turn may do. `ReadOnly` is the safe default: analysis, planning and reading

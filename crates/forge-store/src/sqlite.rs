@@ -3,6 +3,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use forge_core::agent::{
+    AgentMode, EffortLevel, ModelId, SessionPatch, SessionRow, SessionSettings, SessionStatus,
+    StartTurn, TurnCompletion, TurnId, TurnRow,
+};
+use forge_core::engine::{EngineKind, ResumeToken, TurnEnd};
 use forge_core::{
     Event, EventSeq, NewEvent, Project, ProjectId, Session, SessionId, Topic, UnixMs, now_ms,
 };
@@ -116,6 +121,212 @@ fn read_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<EventRow> {
     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
 }
 
+type TurnSqlRow = (
+    i64,
+    i64,
+    i64,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    i64,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+);
+
+fn invalid_data(field: &str) -> StoreError {
+    StoreError::InvalidData(field.to_owned())
+}
+
+fn parse_json<T: serde::de::DeserializeOwned>(text: &str, field: &str) -> Result<T, StoreError> {
+    serde_json::from_str(text).map_err(|_| invalid_data(field))
+}
+
+fn enum_text<T: serde::Serialize>(value: &T, field: &str) -> Result<String, StoreError> {
+    match serde_json::to_value(value).map_err(|_| invalid_data(field))? {
+        serde_json::Value::String(text) => Ok(text),
+        _ => Err(invalid_data(field)),
+    }
+}
+
+fn parse_enum_text<T: serde::de::DeserializeOwned>(
+    text: &str,
+    field: &str,
+) -> Result<T, StoreError> {
+    serde_json::from_value(serde_json::Value::String(text.to_owned()))
+        .map_err(|_| invalid_data(field))
+}
+
+fn parse_model(text: Option<String>) -> Result<Option<ModelId>, StoreError> {
+    text.map(|value| ModelId::try_from(value).map_err(|_| invalid_data("turns.model")))
+        .transpose()
+}
+
+fn parse_effort(text: Option<String>) -> Result<Option<EffortLevel>, StoreError> {
+    text.map(|value| EffortLevel::try_from(value).map_err(|_| invalid_data("turns.effort")))
+        .transpose()
+}
+
+fn optional_u64(value: Option<i64>, field: &str) -> Result<Option<u64>, StoreError> {
+    value
+        .map(|v| u64::try_from(v).map_err(|_| invalid_data(field)))
+        .transpose()
+}
+
+fn sqlite_u64(value: Option<u64>, field: &str) -> Result<Option<i64>, StoreError> {
+    value
+        .map(|v| i64::try_from(v).map_err(|_| invalid_data(field)))
+        .transpose()
+}
+
+fn turn_from_sql(row: TurnSqlRow) -> Result<TurnRow, StoreError> {
+    let (
+        id,
+        session,
+        n,
+        mode,
+        engine,
+        model,
+        effort,
+        started_ms,
+        ended_ms,
+        outcome,
+        resume_token,
+        input_tokens,
+        output_tokens,
+        cost_usd_micros,
+        checkpoint_ref,
+    ) = row;
+    Ok(TurnRow {
+        id: TurnId(id),
+        session: SessionId(session),
+        n: u32::try_from(n).map_err(|_| invalid_data("turns.n"))?,
+        mode: parse_enum_text(&mode, "turns.mode")?,
+        engine: parse_enum_text(&engine, "turns.engine")?,
+        model: parse_model(model)?,
+        effort: parse_effort(effort)?,
+        started_ms,
+        ended_ms,
+        outcome: outcome
+            .map(|text| parse_json::<TurnEnd>(&text, "turns.outcome"))
+            .transpose()?,
+        resume_token: resume_token.map(ResumeToken::new),
+        input_tokens: optional_u64(input_tokens, "turns.input_tokens")?,
+        output_tokens: optional_u64(output_tokens, "turns.output_tokens")?,
+        cost_usd_micros: optional_u64(cost_usd_micros, "turns.cost_usd_micros")?,
+        checkpoint_ref,
+    })
+}
+
+fn read_turn_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TurnSqlRow> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+        r.get(9)?,
+        r.get(10)?,
+        r.get(11)?,
+        r.get(12)?,
+        r.get(13)?,
+        r.get(14)?,
+    ))
+}
+
+const TURN_COLUMNS: &str = "id, session_id, n, mode, engine, model, effort, started_ms, \
+     ended_ms, outcome, resume_token, input_tokens, output_tokens, cost_usd_micros, checkpoint_ref";
+
+fn turn_row_by_id(conn: &Connection, turn: TurnId) -> Result<TurnRow, StoreError> {
+    let sql = format!("SELECT {TURN_COLUMNS} FROM turns WHERE id = ?1");
+    let row = conn
+        .query_row(&sql, params![turn.0], read_turn_row)
+        .optional()?
+        .ok_or(StoreError::NotFound("turn"))?;
+    turn_from_sql(row)
+}
+
+fn session_row_by_id(conn: &Connection, session: SessionId) -> Result<SessionRow, StoreError> {
+    let row = conn
+        .query_row(
+            "SELECT id, project_id, title, created_at_ms, last_active_ms, settings_json \
+             FROM sessions WHERE id = ?1",
+            params![session.0],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or(StoreError::NotFound("session"))?;
+    let (id, project, title, created_at_ms, last_active_ms, settings_json) = row;
+    let running: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM turns WHERE session_id = ?1 AND ended_ms IS NULL)",
+        params![id],
+        |r| r.get(0),
+    )?;
+    let checkpoint: Option<i64> = conn.query_row(
+        "SELECT MAX(n) FROM turns WHERE session_id = ?1 AND checkpoint_ref IS NOT NULL",
+        params![id],
+        |r| r.get(0),
+    )?;
+    let latest_turn: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT mode, outcome FROM turns WHERE session_id = ?1 ORDER BY n DESC LIMIT 1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let plan_waiting = latest_turn
+        .map(|(mode, outcome)| {
+            let mode = parse_enum_text::<AgentMode>(&mode, "turns.mode")?;
+            let outcome = outcome
+                .map(|text| parse_json::<TurnEnd>(&text, "turns.outcome"))
+                .transpose()?;
+            Ok::<bool, StoreError>(
+                mode == AgentMode::Plan && matches!(outcome, Some(TurnEnd::Completed { .. })),
+            )
+        })
+        .transpose()?
+        .unwrap_or(false);
+    let status = if running {
+        SessionStatus::Running
+    } else if plan_waiting {
+        SessionStatus::PlanWaiting
+    } else {
+        SessionStatus::Idle
+    };
+    Ok(SessionRow {
+        session: Session {
+            id: SessionId(id),
+            project: ProjectId(project),
+            title,
+            created_at_ms,
+        },
+        status,
+        last_active_ms,
+        checkpoint: checkpoint
+            .map(|n| u32::try_from(n).map_err(|_| invalid_data("turns.n")))
+            .transpose()?,
+        settings: serde_json::from_str::<SessionSettings>(&settings_json)?,
+    })
+}
+
 impl Store for SqliteStore {
     fn schema_version(&self) -> Result<u32, StoreError> {
         current_version(&*self.lock()?)
@@ -221,9 +432,11 @@ impl Store for SqliteStore {
         if !exists {
             return Err(StoreError::NotFound("project"));
         }
+        let settings = serde_json::to_string(&SessionSettings::default())?;
         conn.execute(
-            "INSERT INTO sessions (project_id, title, created_at_ms) VALUES (?1, ?2, ?3)",
-            params![project.0, title, created],
+            "INSERT INTO sessions (project_id, title, created_at_ms, last_active_ms, settings_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![project.0, title, created, created, settings],
         )?;
         Ok(Session {
             id: SessionId(conn.last_insert_rowid()),
@@ -247,5 +460,195 @@ impl Store for SqliteStore {
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    fn session_row(&self, session: SessionId) -> Result<SessionRow, StoreError> {
+        let conn = self.lock()?;
+        session_row_by_id(&conn, session)
+    }
+
+    fn session_rows(&self, project: ProjectId) -> Result<Vec<SessionRow>, StoreError> {
+        let conn = self.lock()?;
+        let mut stmt =
+            conn.prepare_cached("SELECT id FROM sessions WHERE project_id = ?1 ORDER BY id")?;
+        let ids = stmt
+            .query_map(params![project.0], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.into_iter()
+            .map(|id| session_row_by_id(&conn, SessionId(id)))
+            .collect()
+    }
+
+    fn begin_turn(&self, start: &StartTurn, started_ms: UnixMs) -> Result<TurnRow, StoreError> {
+        let mode_text = enum_text(&start.mode, "turns.mode")?;
+        let engine_text = enum_text(&start.engine, "turns.engine")?;
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let session_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+            params![start.session.0],
+            |r| r.get(0),
+        )?;
+        if !session_exists {
+            return Err(StoreError::NotFound("session"));
+        }
+        let n_i64: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(n), 0) + 1 FROM turns WHERE session_id = ?1",
+            params![start.session.0],
+            |r| r.get(0),
+        )?;
+        let n = u32::try_from(n_i64).map_err(|_| invalid_data("turns.n"))?;
+        tx.execute(
+            "INSERT INTO turns (session_id, n, mode, engine, model, effort, started_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                start.session.0,
+                n,
+                mode_text,
+                engine_text,
+                start.model.as_ref().map(ModelId::as_str),
+                start.effort.as_ref().map(EffortLevel::as_str),
+                started_ms,
+            ],
+        )?;
+        let id = TurnId(tx.last_insert_rowid());
+        tx.execute(
+            "UPDATE sessions SET last_active_ms = ?2 WHERE id = ?1",
+            params![start.session.0, started_ms],
+        )?;
+        tx.commit()?;
+        Ok(TurnRow {
+            id,
+            session: start.session,
+            n,
+            mode: start.mode,
+            engine: start.engine,
+            model: start.model.clone(),
+            effort: start.effort.clone(),
+            started_ms,
+            ended_ms: None,
+            outcome: None,
+            resume_token: None,
+            input_tokens: None,
+            output_tokens: None,
+            cost_usd_micros: None,
+            checkpoint_ref: None,
+        })
+    }
+
+    fn end_turn(&self, turn: TurnId, completion: &TurnCompletion) -> Result<TurnRow, StoreError> {
+        let outcome_text = serde_json::to_string(&completion.outcome)?;
+        let input_tokens = sqlite_u64(completion.usage.input_tokens, "turns.input_tokens")?;
+        let output_tokens = sqlite_u64(completion.usage.output_tokens, "turns.output_tokens")?;
+        let cost_usd_micros =
+            sqlite_u64(completion.usage.cost_usd_micros, "turns.cost_usd_micros")?;
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let updated = tx.execute(
+            "UPDATE turns SET ended_ms = ?2, outcome = ?3, resume_token = ?4, \
+             input_tokens = ?5, output_tokens = ?6, cost_usd_micros = ?7, checkpoint_ref = ?8 \
+             WHERE id = ?1",
+            params![
+                turn.0,
+                completion.ended_ms,
+                outcome_text,
+                completion.resume_token.as_ref().map(ResumeToken::as_str),
+                input_tokens,
+                output_tokens,
+                cost_usd_micros,
+                completion.checkpoint_ref,
+            ],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::NotFound("turn"));
+        }
+        tx.execute(
+            "UPDATE sessions SET last_active_ms = ?2 \
+             WHERE id = (SELECT session_id FROM turns WHERE id = ?1)",
+            params![turn.0, completion.ended_ms],
+        )?;
+        let row = turn_row_by_id(&tx, turn)?;
+        tx.commit()?;
+        Ok(row)
+    }
+
+    fn turns(&self, session: SessionId) -> Result<Vec<TurnRow>, StoreError> {
+        let conn = self.lock()?;
+        let sql = format!("SELECT {TURN_COLUMNS} FROM turns WHERE session_id = ?1 ORDER BY n");
+        let mut stmt = conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(params![session.0], read_turn_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(turn_from_sql(row?)?);
+        }
+        Ok(out)
+    }
+
+    fn last_resume_token(
+        &self,
+        session: SessionId,
+        engine: EngineKind,
+    ) -> Result<Option<ResumeToken>, StoreError> {
+        let engine_text = enum_text(&engine, "turns.engine")?;
+        let conn = self.lock()?;
+        let token: Option<String> = conn
+            .query_row(
+                "SELECT resume_token FROM turns \
+                 WHERE session_id = ?1 AND engine = ?2 AND resume_token IS NOT NULL \
+                 ORDER BY n DESC LIMIT 1",
+                params![session.0, engine_text],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(token.map(ResumeToken::new))
+    }
+
+    fn update_session(
+        &self,
+        session: SessionId,
+        patch: &SessionPatch,
+    ) -> Result<SessionRow, StoreError> {
+        let conn = self.lock()?;
+        let current = session_row_by_id(&conn, session)?;
+        let title = patch.title.clone().unwrap_or(current.session.title);
+        let settings = patch.settings.clone().unwrap_or(current.settings);
+        let settings_json = serde_json::to_string(&settings)?;
+        let updated = conn.execute(
+            "UPDATE sessions SET title = ?2, settings_json = ?3 WHERE id = ?1",
+            params![session.0, title, settings_json],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::NotFound("session"));
+        }
+        session_row_by_id(&conn, session)
+    }
+
+    fn delete_session(&self, session: SessionId) -> Result<(), StoreError> {
+        let conn = self.lock()?;
+        let deleted = conn.execute("DELETE FROM sessions WHERE id = ?1", params![session.0])?;
+        if deleted == 0 {
+            return Err(StoreError::NotFound("session"));
+        }
+        Ok(())
+    }
+
+    fn kv_get(&self, key: &str) -> Result<Option<String>, StoreError> {
+        let conn = self.lock()?;
+        Ok(conn
+            .query_row("SELECT value FROM kv WHERE key = ?1", params![key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    fn kv_set(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO kv (key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
     }
 }

@@ -1,0 +1,79 @@
+---
+source: crates/forge-core/tests/agent.rs
+expression: "serde_json::json!({ \"start_turn\": start, \"events\": events, })"
+---
+{
+  "events": [
+    {
+      "approves_plan": 1,
+      "attachments": [
+        "src/main.rs"
+      ],
+      "effort": "high",
+      "engine": "claude",
+      "mode": "build",
+      "model": "sonnet",
+      "n": 2,
+      "prompt": "fix the failing test",
+      "t": "turn_started",
+      "turn": 3
+    },
+    {
+      "end": {
+        "end": "failed",
+        "kind": "interrupted"
+      },
+      "t": "turn_ended",
+      "turn": 3,
+      "usage": {
+        "cache_read_tokens": null,
+        "cache_write_tokens": null,
+        "cost_usd_micros": 3100,
+        "input_tokens": 1200,
+        "output_tokens": 340
+      }
+    },
+    {
+      "n": 2,
+      "t": "checkpoint_created",
+      "tracked": true
+    },
+    {
+      "restored": 4,
+      "t": "session_rewound",
+      "to": 1
+    },
+    {
+      "checkpoint": 2,
+      "last_active_ms": 200,
+      "session": {
+        "created_at_ms": 100,
+        "id": 7,
+        "project": 1,
+        "title": "fix the failing test"
+      },
+      "settings": {
+        "ask_model": "haiku",
+        "effort": "high",
+        "engine": "claude",
+        "idle_timeout_s": 600,
+        "mode": "build",
+        "model": "sonnet"
+      },
+      "status": "running",
+      "t": "session_updated"
+    }
+  ],
+  "start_turn": {
+    "approves_plan": null,
+    "attachments": [
+      "src/main.rs"
+    ],
+    "effort": "high",
+    "engine": "claude",
+    "mode": "build",
+    "model": "sonnet",
+    "prompt": "fix the failing test",
+    "session": 7
+  }
+}

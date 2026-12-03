@@ -356,6 +356,18 @@ async fn handle_request(
             }
             None => Err(ipc_error(IpcErrorCode::BadRequest, "unknown subscription")),
         },
+        Request::OpenProject { .. }
+        | Request::ListSessions { .. }
+        | Request::CreateSession { .. }
+        | Request::UpdateSession { .. }
+        | Request::DeleteSession { .. }
+        | Request::Engines
+        | Request::StartTurn(_)
+        | Request::InterruptTurn { .. }
+        | Request::Rewind { .. } => Err(ipc_error(
+            IpcErrorCode::Internal,
+            "agentic IPC is not wired into this daemon build",
+        )),
         Request::Shutdown => Ok((Reply::ShuttingDown, None)),
     }
 }

@@ -399,6 +399,11 @@ impl CliRegistry {
         }
 
         if let Some(model) = &req.model {
+            if forge_core::agent::ModelId::try_from(model.clone()).is_err() {
+                return Err(EngineError::Config(
+                    "model must be non-empty, at most 128 characters, contain no control characters, and not start with '-'".to_string(),
+                ));
+            }
             for part in spec.model_args {
                 if *part == MODEL_PLACEHOLDER {
                     args.push(OsString::from(model));

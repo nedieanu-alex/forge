@@ -1,13 +1,12 @@
 ---
 source: crates/forge-core/src/ipc.rs
-assertion_line: 220
 expression: msgs
 ---
 [
   {
     "t": "hello",
     "token": "sample-token",
-    "protocol": 1,
+    "protocol": 2,
     "client": "test"
   },
   {
@@ -51,6 +50,91 @@ expression: msgs
   {
     "t": "request",
     "id": 5,
+    "req": {
+      "op": "open_project",
+      "root": "project"
+    }
+  },
+  {
+    "t": "request",
+    "id": 6,
+    "req": {
+      "op": "list_sessions",
+      "project": 1
+    }
+  },
+  {
+    "t": "request",
+    "id": 7,
+    "req": {
+      "op": "create_session",
+      "project": 1
+    }
+  },
+  {
+    "t": "request",
+    "id": 8,
+    "req": {
+      "op": "update_session",
+      "session": 7,
+      "patch": {
+        "title": "rename",
+        "settings": null
+      }
+    }
+  },
+  {
+    "t": "request",
+    "id": 9,
+    "req": {
+      "op": "delete_session",
+      "session": 7
+    }
+  },
+  {
+    "t": "request",
+    "id": 10,
+    "req": {
+      "op": "engines"
+    }
+  },
+  {
+    "t": "request",
+    "id": 11,
+    "req": {
+      "op": "start_turn",
+      "session": 7,
+      "prompt": "fix the failing test",
+      "mode": "build",
+      "engine": "claude",
+      "model": "sonnet",
+      "effort": "high",
+      "attachments": [
+        "src/main.rs"
+      ],
+      "approves_plan": null
+    }
+  },
+  {
+    "t": "request",
+    "id": 12,
+    "req": {
+      "op": "interrupt_turn",
+      "turn": 3
+    }
+  },
+  {
+    "t": "request",
+    "id": 13,
+    "req": {
+      "op": "rewind",
+      "session": 7,
+      "checkpoint": 1
+    }
+  },
+  {
+    "t": "request",
+    "id": 14,
     "req": {
       "op": "shutdown"
     }

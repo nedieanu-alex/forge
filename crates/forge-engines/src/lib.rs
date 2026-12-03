@@ -9,6 +9,8 @@ pub mod canonical;
 pub mod cli_backend;
 pub mod detect;
 pub mod error;
+pub mod models;
+pub mod modes;
 pub mod parse_claude;
 pub mod parse_codex;
 pub mod parse_cursor_agent;

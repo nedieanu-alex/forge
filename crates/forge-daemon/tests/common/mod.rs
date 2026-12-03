@@ -5,7 +5,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use forge_core::{Event, EventSeq, NewEvent, Project, ProjectId, Session, Topic, UnixMs};
+use forge_core::agent::{SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow};
+use forge_core::engine::{EngineKind, ResumeToken};
+use forge_core::{
+    Event, EventSeq, NewEvent, Project, ProjectId, Session, SessionId, Topic, UnixMs,
+};
 use forge_daemon::client::{Client, ClientError};
 use forge_daemon::{DaemonConfig, DaemonError, serve};
 use forge_paths::DataDir;
@@ -18,11 +22,12 @@ use tokio::task::JoinHandle;
 #[derive(Default)]
 pub struct MemStore {
     events: Mutex<Vec<Event>>,
+    kv: Mutex<std::collections::BTreeMap<String, String>>,
 }
 
 impl Store for MemStore {
     fn schema_version(&self) -> Result<u32, StoreError> {
-        Ok(1)
+        Ok(2)
     }
 
     fn append_event(&self, event: &NewEvent, at_ms: UnixMs) -> Result<Event, StoreError> {
@@ -73,6 +78,57 @@ impl Store for MemStore {
 
     fn sessions(&self, _project: ProjectId) -> Result<Vec<Session>, StoreError> {
         Ok(Vec::new())
+    }
+
+    fn session_row(&self, _session: SessionId) -> Result<SessionRow, StoreError> {
+        Err(StoreError::NotFound("session"))
+    }
+
+    fn session_rows(&self, _project: ProjectId) -> Result<Vec<SessionRow>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    fn begin_turn(&self, _start: &StartTurn, _started_ms: UnixMs) -> Result<TurnRow, StoreError> {
+        Err(StoreError::NotFound("session"))
+    }
+
+    fn end_turn(&self, _turn: TurnId, _completion: &TurnCompletion) -> Result<TurnRow, StoreError> {
+        Err(StoreError::NotFound("turn"))
+    }
+
+    fn turns(&self, _session: SessionId) -> Result<Vec<TurnRow>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    fn last_resume_token(
+        &self,
+        _session: SessionId,
+        _engine: EngineKind,
+    ) -> Result<Option<ResumeToken>, StoreError> {
+        Ok(None)
+    }
+
+    fn update_session(
+        &self,
+        _session: SessionId,
+        _patch: &SessionPatch,
+    ) -> Result<SessionRow, StoreError> {
+        Err(StoreError::NotFound("session"))
+    }
+
+    fn delete_session(&self, _session: SessionId) -> Result<(), StoreError> {
+        Err(StoreError::NotFound("session"))
+    }
+
+    fn kv_get(&self, key: &str) -> Result<Option<String>, StoreError> {
+        let kv = self.kv.lock().map_err(|_| StoreError::Poisoned)?;
+        Ok(kv.get(key).cloned())
+    }
+
+    fn kv_set(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        let mut kv = self.kv.lock().map_err(|_| StoreError::Poisoned)?;
+        kv.insert(key.to_owned(), value.to_owned());
+        Ok(())
     }
 }
 
