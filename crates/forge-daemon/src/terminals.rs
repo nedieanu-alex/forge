@@ -29,6 +29,10 @@ const READ_CHUNK: usize = 16 * 1024;
 const SUBSCRIPTION_CHUNKS: usize = 128;
 const BUSY_POLL: Duration = Duration::from_millis(100);
 const CLOSE_GRACE: Duration = Duration::from_millis(200);
+/// Colour policy inherited from the process that launched Forge must not override what the
+/// interactive terminal itself reports through `TERM` and `COLORTERM`.
+const INHERITED_COLOUR_POLICY_VARS: &[&str] =
+    &["NO_COLOR", "CLICOLOR", "CLICOLOR_FORCE", "CARGO_TERM_COLOR"];
 
 /// Errors from terminal operations.
 #[derive(Debug, thiserror::Error)]
@@ -213,6 +217,10 @@ impl Terminals {
         let process = ProcessSpec {
             program: shell.as_os_str().to_os_string(),
             args,
+            env_removals: INHERITED_COLOUR_POLICY_VARS
+                .iter()
+                .map(|name| OsString::from(*name))
+                .collect(),
             env_overrides,
             cwd: spec.cwd.clone(),
             stdin: StdioMode::Null,

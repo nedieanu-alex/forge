@@ -1452,6 +1452,7 @@ dependencies = [
  "forge-index",
  "forge-paths",
  "forge-store",
+ "forge-term",
  "getrandom 0.4.3",
  "serde",
  "serde_json",
