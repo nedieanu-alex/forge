@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 
 use forge_core::agent::{SessionPatch, SessionRow, StartTurn, TurnId};
 use forge_core::hydra::{HeadCall, HeadCap, HeadReply};
+use forge_core::index::IndexCall;
 use forge_core::ipc::{
     ClientMsg, DaemonStatus, IpcError, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request,
     RequestId, ServerMsg, SubId,
 };
+use forge_core::ipc_index::IndexResponse;
 use forge_core::ipc_term::{TermId, TermInfo, TermReply, TermRequest, TermSize, TermSpec};
 use forge_core::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic};
 use forge_paths::{DataDir, PathsError};
@@ -371,6 +373,14 @@ impl Client {
     ) -> Result<forge_core::ipc_repo::RepoReply, ClientError> {
         match self.request(Request::Repo(request)).await? {
             Reply::Repo(reply) => Ok(reply),
+            other => unexpected(other),
+        }
+    }
+
+    /// Run one code-index operation.
+    pub async fn index(&self, call: IndexCall) -> Result<IndexResponse, ClientError> {
+        match self.request(Request::Index(call)).await? {
+            Reply::Index { reply } => Ok(reply),
             other => unexpected(other),
         }
     }

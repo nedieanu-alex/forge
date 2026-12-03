@@ -1,0 +1,15 @@
+---
+source: crates/forge-core/src/ipc_index.rs
+expression: explored
+---
+{
+  "result": {
+    "Ok": {
+      "index_r": "explored",
+      "explored": {
+        "text": "answer",
+        "stale": false
+      }
+    }
+  }
+}

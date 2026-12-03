@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 pub mod agent;
 pub mod engine;
 pub mod hydra;
+pub mod index;
 pub mod ipc;
+pub mod ipc_index;
 pub mod ipc_repo;
 pub mod ipc_term;
 
