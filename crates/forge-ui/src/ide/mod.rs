@@ -101,10 +101,17 @@ pub struct IdeOutput {
     pub layout_resizing: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AgentTurnBases {
+    session: SessionId,
+    before: u32,
+    after: Option<u32>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct GutterBaseRequest {
     head_requested: bool,
-    checkpoint_requested: Option<(SessionId, u32)>,
+    turn_bases: Option<AgentTurnBases>,
 }
 
 /// IDE layout state. The editor tabs own open document buffers; the Explorer owns file rows.
@@ -220,7 +227,8 @@ impl IdeLayout {
         let mut editor = Editor::from_text(&path, text);
         if file_name(&path) == "page.tsx" {
             editor.set_uncommitted_base(SAMPLE_PAGE_USER_BASE);
-            editor.set_agent_base(SAMPLE_PAGE_AGENT_BASE);
+            editor.set_agent_base(SAMPLE_PAGE_USER_BASE);
+            editor.set_agent_result_base(SAMPLE_PAGE_AGENT_RESULT);
         }
         self.tabs.push(editor);
         Ok(())
@@ -476,7 +484,7 @@ impl IdeLayout {
         let Some(root) = project_root else {
             return;
         };
-        let checkpoint = latest_checkpoint(state, project.id);
+        let turn_bases = latest_turn_bases(state, project.id);
         let paths: Vec<PathBuf> = self
             .tabs
             .editors()
@@ -496,29 +504,39 @@ impl IdeLayout {
                 });
                 request.head_requested = true;
             }
-            match checkpoint {
-                Some((session, n)) if request.checkpoint_requested != Some((session, n)) => {
+            if request.turn_bases != turn_bases {
+                request.turn_bases = turn_bases;
+                if let Some(bases) = turn_bases {
                     port.repo(RepoRequest::Blob {
                         project: project.id,
                         reference: RepoBlobRef::Checkpoint {
-                            session,
-                            checkpoint: n,
+                            session: bases.session,
+                            checkpoint: bases.before,
                         },
-                        path: relative,
+                        path: relative.clone(),
                     });
-                    request.checkpoint_requested = Some((session, n));
+                    if let Some(after) = bases.after {
+                        port.repo(RepoRequest::Blob {
+                            project: project.id,
+                            reference: RepoBlobRef::Checkpoint {
+                                session: bases.session,
+                                checkpoint: after,
+                            },
+                            path: relative.clone(),
+                        });
+                    }
                 }
-                Some(_) => {}
-                None => {
-                    request.checkpoint_requested = None;
-                    for index in 0..self.tabs.len() {
-                        if self
-                            .tabs
-                            .editor(index)
-                            .is_some_and(|editor| editor.document().path() == path)
-                            && let Some(editor) = self.tabs.editor_mut(index)
-                        {
+                for index in 0..self.tabs.len() {
+                    if self
+                        .tabs
+                        .editor(index)
+                        .is_some_and(|editor| editor.document().path() == path)
+                        && let Some(editor) = self.tabs.editor_mut(index)
+                    {
+                        if turn_bases.is_none() {
                             editor.clear_agent_base();
+                        } else if turn_bases.and_then(|bases| bases.after).is_none() {
+                            editor.clear_agent_result_base();
                         }
                     }
                 }
@@ -595,9 +613,16 @@ impl IdeLayout {
                     let current = absolute
                         .as_ref()
                         .and_then(|path| self.gutter_bases.get(path))
-                        .and_then(|request| request.checkpoint_requested);
-                    if current == Some((session, checkpoint)) {
-                        editor.set_agent_base(text.clone());
+                        .and_then(|request| request.turn_bases);
+                    if let Some(bases) = current
+                        && bases.session == session
+                    {
+                        if checkpoint == bases.before {
+                            editor.set_agent_base(text.clone());
+                        }
+                        if bases.after == Some(checkpoint) {
+                            editor.set_agent_result_base(text.clone());
+                        }
                     }
                 }
             }
@@ -805,24 +830,38 @@ impl IdeLayout {
     }
 }
 
-fn latest_checkpoint(state: &AgentState, project: ProjectId) -> Option<(SessionId, u32)> {
+fn latest_turn_bases(state: &AgentState, project: ProjectId) -> Option<AgentTurnBases> {
     let selected = state.selected.and_then(|selected| {
         state
             .sessions
             .iter()
             .find(|row| row.session.id == selected && row.session.project == project)
-            .and_then(|row| row.checkpoint.map(|checkpoint| (selected, checkpoint)))
     });
-    selected.or_else(|| {
+    let fallback = || {
         state
             .sessions
             .iter()
             .filter(|row| row.session.project == project)
-            .filter_map(|row| {
-                row.checkpoint
-                    .map(|checkpoint| (row.session.id, checkpoint))
-            })
-            .max_by_key(|(_, checkpoint)| *checkpoint)
+            .max_by_key(|row| row.checkpoint.unwrap_or(0))
+    };
+    let row = selected.or_else(fallback)?;
+    let session = row.session.id;
+    let running = state
+        .session_ui
+        .get(&session)
+        .is_some_and(|ui| ui.running_turn.is_some());
+    if running {
+        return Some(AgentTurnBases {
+            session,
+            before: row.checkpoint.unwrap_or(0),
+            after: None,
+        });
+    }
+    let after = row.checkpoint?;
+    Some(AgentTurnBases {
+        session,
+        before: after.saturating_sub(1),
+        after: Some(after),
     })
 }
 
@@ -913,7 +952,7 @@ export default async function BlogPage({ searchParams }) {
 }
 "#;
 
-const SAMPLE_PAGE_AGENT_BASE: &str = r#"import { getPosts } from '@/lib/posts'
+const SAMPLE_PAGE_AGENT_RESULT: &str = r#"import { getPosts } from '@/lib/posts'
 import { Pager } from '@/ui/Pager'
 
 const PER_PAGE = 10
@@ -1016,6 +1055,7 @@ mod tests {
 
     use super::*;
     use crate::agent::FakePort;
+    use crate::agent::state::SessionUi;
     use crate::editor::Editor;
 
     fn session_row(project: ProjectId, session: SessionId, checkpoint: Option<u32>) -> SessionRow {
@@ -1032,6 +1072,19 @@ mod tests {
             checkpoint,
             settings: SessionSettings::default(),
         }
+    }
+
+    fn has_checkpoint_request(port: &FakePort, session: SessionId, checkpoint: u32) -> bool {
+        port.repo_requests().iter().any(|request| {
+            matches!(
+                request,
+                RepoRequest::Blob {
+                    reference: RepoBlobRef::Checkpoint { session: s, checkpoint: n },
+                    path,
+                    ..
+                } if *s == session && *n == checkpoint && path == "src/lib.rs"
+            )
+        })
     }
 
     #[test]
@@ -1073,31 +1126,38 @@ mod tests {
             port.repo_requests()
         );
         assert!(
-            port.repo_requests().iter().any(|request| matches!(
-                request,
-                RepoRequest::Blob {
-                    reference: RepoBlobRef::Checkpoint { session: s, checkpoint: 1 },
-                    path,
-                    ..
-                } if *s == session && path == "src/lib.rs"
-            )),
-            "checkpoint 1 base was not requested: {:?}",
+            has_checkpoint_request(&port, session, 0),
+            "the pre-turn checkpoint was not requested: {:?}",
+            port.repo_requests()
+        );
+        assert!(
+            has_checkpoint_request(&port, session, 1),
+            "the post-turn checkpoint was not requested: {:?}",
             port.repo_requests()
         );
 
         state.sessions = vec![session_row(ProjectId(4), session, Some(2))];
         ide.sync_gutter_bases(&state, Some(root.as_path()), &mut port);
         assert!(
-            port.repo_requests().iter().any(|request| matches!(
-                request,
-                RepoRequest::Blob {
-                    reference: RepoBlobRef::Checkpoint { session: s, checkpoint: 2 },
-                    path,
-                    ..
-                } if *s == session && path == "src/lib.rs"
-            )),
-            "the newest checkpoint did not replace the stale gutter base: {:?}",
+            has_checkpoint_request(&port, session, 1),
+            "the new pre-turn checkpoint did not replace the stale one: {:?}",
             port.repo_requests()
         );
+        assert!(
+            has_checkpoint_request(&port, session, 2),
+            "the new post-turn checkpoint was not requested: {:?}",
+            port.repo_requests()
+        );
+
+        state.session_ui.insert(
+            session,
+            crate::agent::state::SessionUi {
+                running_turn: Some(forge_core::agent::TurnId(7)),
+                ..SessionUi::default()
+            },
+        );
+        let running = latest_turn_bases(&state, ProjectId(4)).expect("running bases");
+        assert_eq!(running.before, 2);
+        assert_eq!(running.after, None);
     }
 }
