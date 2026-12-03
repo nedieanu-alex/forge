@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use forge_core::ProjectId;
 use forge_core::ipc_term::{TermId, TermKind, TermSize, TermSpec};
 use forge_daemon::BusyCounter;
+use forge_daemon::client::Client;
 use forge_daemon::hub::EventHub;
 use forge_daemon::terminals::Terminals;
 
@@ -260,6 +261,75 @@ async fn task_command_runs() {
     );
     terminals.close(term.id).expect("close");
     terminals.close_all();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_client_methods_round_trip_over_ipc() {
+    let data = common::data_dir("term-ipc");
+    let store: Arc<dyn forge_store::Store> = Arc::new(common::MemStore::default());
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    store
+        .kv_set("terminal.shell", shell)
+        .expect("shell setting");
+    let running = common::start(common::config(&data), store).await;
+    let mut client = Client::connect(&data, "terminal-ipc-test")
+        .await
+        .expect("connect");
+    let root = project("ipc-roundtrip");
+    let term = client
+        .term_open(spec(&root, None))
+        .await
+        .expect("open over ipc");
+    let (_sub, _seq, initial) = client
+        .term_subscribe(term.id)
+        .await
+        .expect("subscribe over ipc");
+    let mut output = initial;
+
+    let roundtrip = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut answered = false;
+        let mut sent = false;
+        loop {
+            let (_, message) = client.next_term_event().await.expect("terminal stream");
+            let forge_daemon::client::TermStream::Data { data, .. } = message else {
+                continue;
+            };
+            output.extend(data);
+            if !answered && output.windows(4).any(|w| w == b"\x1b[6n") {
+                client
+                    .term_input(term.id, b"\x1b[1;1R".to_vec())
+                    .await
+                    .expect("answer cursor query");
+                answered = true;
+            }
+            if answered && !sent {
+                client
+                    .term_input(
+                        term.id,
+                        format!("echo IPC_ECHO_HI{}", newline()).into_bytes(),
+                    )
+                    .await
+                    .expect("write echo");
+                sent = true;
+            }
+            let text = String::from_utf8_lossy(&output);
+            if text.matches("IPC_ECHO_HI").count() >= 2 {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(roundtrip.is_ok(), "terminal IPC echo timed out");
+    client.term_close(term.id).await.expect("close over ipc");
+    assert!(
+        client
+            .term_list(term.project)
+            .await
+            .expect("list over ipc")
+            .is_empty()
+    );
+    drop(client);
+    running.stop().await.expect("daemon stop");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

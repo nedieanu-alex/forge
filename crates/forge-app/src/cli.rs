@@ -57,6 +57,16 @@ pub enum Command {
         #[arg(long, value_name = "TEXT")]
         publish: Option<String>,
     },
+    /// Serve the per-turn Hydra MCP endpoint on stdio. Engines start this hidden command.
+    #[command(hide = true)]
+    McpServe {
+        /// Turn-scoped lead capability, as 32 hexadecimal characters.
+        #[arg(long, value_name = "HEX")]
+        cap: String,
+        /// Maximum seconds one subagent_wait call may wait.
+        #[arg(long, value_name = "N", default_value_t = forge_mcp::DEFAULT_MAX_WAIT_S)]
+        max_wait_s: u32,
+    },
 }
 
 impl Cli {
@@ -216,6 +226,43 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert!(parse(["forge"]).expect("plain").command.is_none());
+    }
+
+    #[test]
+    fn mcp_serve_parses_cap_and_wait_limit() {
+        let cli = parse([
+            "forge",
+            "mcp-serve",
+            "--data-dir",
+            "data",
+            "--cap",
+            "0123456789abcdef0123456789abcdef",
+            "--max-wait-s",
+            "42",
+        ])
+        .expect("mcp-serve");
+        match cli.command {
+            Some(Command::McpServe { cap, max_wait_s }) => {
+                assert_eq!(cap, "0123456789abcdef0123456789abcdef");
+                assert_eq!(max_wait_s, 42);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(cli.data_dir, Some(PathBuf::from("data")));
+
+        let default = parse([
+            "forge",
+            "mcp-serve",
+            "--cap",
+            "0123456789abcdef0123456789abcdef",
+        ])
+        .expect("default wait");
+        match default.command {
+            Some(Command::McpServe { max_wait_s, .. }) => {
+                assert_eq!(max_wait_s, forge_mcp::DEFAULT_MAX_WAIT_S);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]

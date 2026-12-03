@@ -13,6 +13,7 @@ mod daemon_link;
 mod data_folder;
 mod doctor;
 mod logging;
+mod mcp_serve;
 mod screenshot;
 
 use std::ffi::OsStr;
@@ -231,6 +232,22 @@ fn main() -> ExitCode {
     }
 }
 
+fn viewport_builder(screenshot_run: bool) -> egui::ViewportBuilder {
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("Forge")
+        // Windows is fully frameless. macOS keeps a hidden native title bar so its traffic
+        // lights still exist; our bar leaves the left padding for them.
+        .with_decorations(cfg!(target_os = "macos"))
+        .with_visible(!screenshot_run)
+        .with_inner_size([1440.0, 900.0])
+        .with_min_inner_size([960.0, 600.0]);
+    #[cfg(target_os = "macos")]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false);
+    viewport
+}
+
 /// Everything `main` does. The log guard lives in here, so it is dropped (and the log file
 /// flushed) before the process exit code is returned.
 fn run() -> anyhow::Result<ExitCode> {
@@ -281,20 +298,7 @@ fn run() -> anyhow::Result<ExitCode> {
         _ => None,
     };
 
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Forge")
-        // Windows is fully frameless. macOS keeps a hidden native title bar so its traffic
-        // lights still exist; our bar leaves the left padding for them.
-        .with_decorations(!cfg!(target_os = "macos"))
-        .with_visible(!screenshot_run)
-        .with_inner_size([1440.0, 900.0])
-        .with_min_inner_size([960.0, 600.0]);
-    #[cfg(target_os = "macos")]
-    {
-        viewport = viewport
-            .with_fullsize_content_view(true)
-            .with_titlebar_shown(false);
-    }
+    let mut viewport = viewport_builder(screenshot_run);
     match window_icon() {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(err) => tracing::warn!("starting without a window icon: {err:#}"),
@@ -400,6 +404,13 @@ fn run_command(cli: &Cli, command: &Command, level: LevelFilter) -> anyhow::Resu
             let _log = logging::init(None, level, "forge")?;
             daemon_link::ping_main(&headless_data(cli)?, *spawn, publish.clone())
         }
+        Command::McpServe { cap, max_wait_s } => {
+            // Never attach here: stdout is the MCP transport and this process belongs to
+            // the engine's hidden process tree.
+            let data = headless_data(cli)?;
+            let _log = logging::init(Some(&data), level, "mcp-serve")?;
+            mcp_serve::run_mcp_serve(&data, cap, *max_wait_s)
+        }
     }
 }
 
@@ -494,6 +505,18 @@ mod tests {
             format!("{:?}", exit_code(Some(&timed_out))),
             format!("{:?}", ExitCode::from(2))
         );
+    }
+
+    #[test]
+    fn viewport_is_frameless_on_windows_with_a_minimum_size() {
+        let viewport = viewport_builder(false);
+        #[cfg(windows)]
+        assert_eq!(viewport.decorations, Some(false));
+        #[cfg(target_os = "macos")]
+        assert_eq!(viewport.decorations, Some(true));
+        assert_eq!(viewport.visible, Some(true));
+        assert_eq!(viewport.inner_size, Some(egui::vec2(1440.0, 900.0)));
+        assert_eq!(viewport.min_inner_size, Some(egui::vec2(960.0, 600.0)));
     }
 
     #[test]

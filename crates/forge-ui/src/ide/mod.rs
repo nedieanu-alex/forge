@@ -7,7 +7,7 @@ pub mod right;
 
 use std::path::{Path, PathBuf};
 
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, vec2};
+use egui::{CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use serde::{Deserialize, Serialize};
 
 use activity::{ActivityAction, ActivityItem, show_activity_bar};
@@ -16,7 +16,8 @@ use explorer::{Explorer, ExplorerAction};
 use right::{RightPanelOutput, RightTab, show_right_panel};
 
 use crate::agent::state::AgentState;
-use crate::theme::{Theme, font_regular};
+use crate::editor::{Editor, SaveMode, SaveOutcome, Tabs};
+use crate::theme::Theme;
 
 /// The Code app's two layouts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,7 +91,7 @@ pub struct IdeOutput {
     pub layout_resizing: bool,
 }
 
-/// IDE layout state. Files are represented by paths only; S4 owns document contents.
+/// IDE layout state. The editor tabs own open document buffers; the Explorer owns file rows.
 pub struct IdeLayout {
     pub explorer: Explorer,
     pub right_tab: RightTab,
@@ -98,8 +99,10 @@ pub struct IdeLayout {
     pub explorer_width: f32,
     pub right_width: f32,
     pub bottom_height: f32,
-    open_files: Vec<PathBuf>,
-    active_file: Option<PathBuf>,
+    tabs: Tabs,
+    editor_error: Option<String>,
+    save_conflict: Option<PathBuf>,
+    close_confirm: Option<usize>,
     project_root: Option<PathBuf>,
     sample_loaded: bool,
 }
@@ -113,8 +116,10 @@ impl IdeLayout {
             explorer_width: theme.sizes.explorer,
             right_width: theme.sizes.ide_right_panel,
             bottom_height: theme.sizes.bottom_panel,
-            open_files: Vec::new(),
-            active_file: None,
+            tabs: Tabs::new(),
+            editor_error: None,
+            save_conflict: None,
+            close_confirm: None,
             project_root: None,
             sample_loaded: false,
         }
@@ -142,8 +147,10 @@ impl IdeLayout {
             return;
         }
         self.project_root = project_root.map(Path::to_path_buf);
-        self.open_files.clear();
-        self.active_file = None;
+        self.tabs = Tabs::new();
+        self.editor_error = None;
+        self.save_conflict = None;
+        self.close_confirm = None;
         if sample_mode {
             self.explorer.load_sample();
             self.sample_loaded = true;
@@ -160,10 +167,32 @@ impl IdeLayout {
     }
 
     fn open_file(&mut self, path: PathBuf) {
-        if !self.open_files.contains(&path) {
-            self.open_files.push(path.clone());
+        let result = if path.starts_with("sample-project") {
+            self.open_sample_file(path)
+        } else {
+            self.tabs
+                .open(&path)
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        };
+        match result {
+            Ok(()) => self.editor_error = None,
+            Err(err) => self.editor_error = Some(err),
         }
-        self.active_file = Some(path);
+    }
+
+    fn open_sample_file(&mut self, path: PathBuf) -> Result<(), String> {
+        if self.tabs.activate_path(&path).is_some() {
+            return Ok(());
+        }
+        let text = sample_text_for_path(&path);
+        let mut editor = Editor::from_text(&path, text);
+        if file_name(&path) == "page.tsx" {
+            editor.set_uncommitted_base(SAMPLE_PAGE_USER_BASE);
+            editor.set_agent_base(SAMPLE_PAGE_AGENT_BASE);
+        }
+        self.tabs.push(editor);
+        Ok(())
     }
 
     /// Draw the IDE inside the central region.
@@ -310,15 +339,7 @@ impl IdeLayout {
             center_rect.min,
             Pos2::new(center_rect.right(), center_rect.bottom() - bottom_height),
         );
-        show_editor_slot(
-            ui,
-            theme,
-            editor_rect,
-            project_root,
-            &self.open_files,
-            self.active_file.as_deref(),
-            sample_mode,
-        );
+        self.show_editor_slot(ui, theme, editor_rect, project_root);
         if bottom_visible {
             let bottom_rect = Rect::from_min_max(
                 Pos2::new(center_rect.left(), center_rect.bottom() - bottom_height),
@@ -351,6 +372,203 @@ impl IdeLayout {
         }
         output.layout_resizing = ui.input(|input| input.pointer.any_down());
         output
+    }
+
+    fn show_editor_slot(
+        &mut self,
+        ui: &mut Ui,
+        theme: &Theme,
+        rect: Rect,
+        project_root: Option<&Path>,
+    ) {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, theme.colors.bg);
+        let mut editor_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+        );
+        editor_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        self.show_editor_error_bar(&mut editor_ui, theme);
+        self.show_close_confirm_bar(&mut editor_ui, theme);
+        self.show_save_conflict_bar(&mut editor_ui, theme);
+        let output = self.tabs.show(&mut editor_ui, theme, project_root);
+        self.handle_tabs_output(output);
+    }
+
+    fn show_editor_error_bar(&mut self, ui: &mut Ui, theme: &Theme) {
+        let Some(message) = self.editor_error.clone() else {
+            return;
+        };
+        let mut dismiss = false;
+        editor_bar(ui, theme, |ui| {
+            ui.label(
+                egui::RichText::new(message)
+                    .color(theme.colors.error)
+                    .size(theme.text.small),
+            );
+            if ui.button("×").clicked() {
+                dismiss = true;
+            }
+        });
+        if dismiss {
+            self.editor_error = None;
+        }
+    }
+
+    fn show_close_confirm_bar(&mut self, ui: &mut Ui, theme: &Theme) {
+        let Some(index) = self.close_confirm else {
+            return;
+        };
+        let Some(editor) = self.tabs.editor(index) else {
+            self.close_confirm = None;
+            return;
+        };
+        if !editor.document().is_dirty() {
+            self.close_confirm = None;
+            return;
+        }
+        let name = file_name(editor.document().path());
+        let mut choice = CloseChoice::Pending;
+        editor_bar(ui, theme, |ui| {
+            ui.label(
+                egui::RichText::new(format!("{name} has unsaved changes"))
+                    .color(theme.colors.text)
+                    .size(theme.text.small),
+            );
+            if ui.button("Save + Close").clicked() {
+                choice = CloseChoice::SaveClose;
+            }
+            if ui.button("Close without saving").clicked() {
+                choice = CloseChoice::Discard;
+            }
+            if ui.button("Cancel").clicked() {
+                choice = CloseChoice::Cancel;
+            }
+        });
+        match choice {
+            CloseChoice::Pending | CloseChoice::Cancel => {
+                if choice == CloseChoice::Cancel {
+                    self.close_confirm = None;
+                }
+            }
+            CloseChoice::Discard => {
+                self.tabs.close(index);
+                self.close_confirm = None;
+            }
+            CloseChoice::SaveClose => {
+                let path = self
+                    .tabs
+                    .editor(index)
+                    .map(|editor| editor.document().path().to_path_buf());
+                let outcome = self.tabs.editor_mut(index).map(|editor| editor.save());
+                match outcome {
+                    Some(Ok(SaveOutcome::Saved | SaveOutcome::Unchanged)) => {
+                        self.tabs.close(index);
+                        self.close_confirm = None;
+                    }
+                    Some(Ok(SaveOutcome::Conflict)) => {
+                        self.save_conflict = path;
+                        self.close_confirm = None;
+                    }
+                    Some(Ok(SaveOutcome::ReadOnly)) => {
+                        self.editor_error = Some(format!("{name} is read-only"));
+                    }
+                    Some(Err(err)) => self.editor_error = Some(err.to_string()),
+                    None => self.close_confirm = None,
+                }
+            }
+        }
+    }
+
+    fn show_save_conflict_bar(&mut self, ui: &mut Ui, theme: &Theme) {
+        let Some(conflict_path) = self.save_conflict.clone() else {
+            return;
+        };
+        if self.tabs.active_path() != Some(conflict_path.as_path()) {
+            return;
+        }
+        let name = file_name(&conflict_path);
+        let mut choice = ConflictChoice::Pending;
+        editor_bar(ui, theme, |ui| {
+            ui.label(
+                egui::RichText::new("File changed on disk —".to_owned())
+                    .color(theme.colors.warn)
+                    .size(theme.text.small),
+            );
+            if ui.button("Reload").clicked() {
+                choice = ConflictChoice::Reload;
+            }
+            if ui.button("Overwrite").clicked() {
+                choice = ConflictChoice::Overwrite;
+            }
+            if ui.button("Compare later").clicked() {
+                choice = ConflictChoice::CompareLater;
+            }
+        });
+        match choice {
+            ConflictChoice::Pending => {}
+            ConflictChoice::CompareLater => self.save_conflict = None,
+            ConflictChoice::Reload => {
+                let result = self
+                    .tabs
+                    .active_editor()
+                    .map(|editor| editor.reload_discarding_changes());
+                match result {
+                    Some(Ok(())) => self.save_conflict = None,
+                    Some(Err(err)) => self.editor_error = Some(err.to_string()),
+                    None => self.save_conflict = None,
+                }
+            }
+            ConflictChoice::Overwrite => {
+                let result = self
+                    .tabs
+                    .active_editor()
+                    .map(|editor| editor.save_with_mode(SaveMode::Overwrite));
+                match result {
+                    Some(Ok(SaveOutcome::Saved | SaveOutcome::Unchanged)) => {
+                        self.save_conflict = None;
+                    }
+                    Some(Ok(SaveOutcome::Conflict)) => {}
+                    Some(Ok(SaveOutcome::ReadOnly)) => {
+                        self.editor_error = Some(format!("{name} is read-only"));
+                    }
+                    Some(Err(err)) => self.editor_error = Some(err.to_string()),
+                    None => self.save_conflict = None,
+                }
+            }
+        }
+    }
+
+    fn handle_tabs_output(&mut self, output: crate::editor::TabsOutput) {
+        if let Some(outcome) = output.editor.save_outcome {
+            let active_path = self.tabs.active_path().map(Path::to_path_buf);
+            match outcome {
+                SaveOutcome::Conflict => self.save_conflict = active_path,
+                SaveOutcome::Saved | SaveOutcome::Unchanged => {
+                    if self.save_conflict == active_path {
+                        self.save_conflict = None;
+                    }
+                }
+                SaveOutcome::ReadOnly => {
+                    self.editor_error = Some("This file is read-only".to_owned());
+                }
+            }
+        }
+        if let Some(error) = output.editor.save_error {
+            self.editor_error = Some(error);
+        }
+        if let Some(index) = output.close_requested {
+            if self
+                .tabs
+                .editor(index)
+                .is_some_and(|editor| editor.document().is_dirty())
+            {
+                self.close_confirm = Some(index);
+            } else {
+                self.tabs.close(index);
+            }
+        }
     }
 }
 
@@ -409,275 +627,117 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-fn breadcrumb(project_root: Option<&Path>, path: &Path) -> String {
-    let rel = project_root
-        .and_then(|root| path.strip_prefix(root).ok())
-        .unwrap_or(path);
-    rel.components()
-        .map(|part| part.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join(" › ")
-}
+const SAMPLE_PAGE_CURRENT: &str = r#"import { getPosts } from '@/lib/posts'
+import { Pager } from '@/ui/Pager'
 
-fn editor_tabs(
-    ui: &mut Ui,
-    theme: &Theme,
-    rect: Rect,
-    open_files: &[PathBuf],
-    active: Option<&Path>,
-    sample_mode: bool,
-) {
-    let c = theme.colors;
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, c.panel);
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        Stroke::new(1.0, c.border),
-    );
-    let mut x = rect.left();
-    for path in open_files {
-        let label = file_name(path);
-        let is_active = active == Some(path.as_path());
-        let width = label.len() as f32 * theme.text.small * 0.55 + theme.space.s22 * 2.0;
-        let tab = Rect::from_min_size(Pos2::new(x, rect.top()), vec2(width, rect.height()));
-        if is_active {
-            ui.painter().rect_filled(tab, CornerRadius::ZERO, c.bg);
-            ui.painter()
-                .hline(tab.x_range(), tab.top() + 0.5, Stroke::new(1.0, c.text));
-        }
-        ui.painter()
-            .vline(tab.right() - 0.5, tab.y_range(), Stroke::new(1.0, c.border));
-        ui.painter().text(
-            Pos2::new(tab.left() + theme.space.s12, tab.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            font_regular(theme.text.small),
-            if is_active { c.text } else { c.text_muted },
-        );
-        if is_active {
-            ui.painter().text(
-                Pos2::new(tab.right() - theme.space.s12, tab.center().y),
-                Align2::RIGHT_CENTER,
-                "×",
-                font_regular(theme.text.small),
-                c.text_muted,
-            );
-        }
-        x += width;
-    }
-    if sample_mode {
-        for label in ["posts.ts", "Pager.tsx · Head 2 diff"] {
-            let width = label.len() as f32 * theme.text.small * 0.55 + theme.space.s22 * 2.0;
-            let tab = Rect::from_min_size(Pos2::new(x, rect.top()), vec2(width, rect.height()));
-            ui.painter()
-                .vline(tab.right() - 0.5, tab.y_range(), Stroke::new(1.0, c.border));
-            ui.painter().text(
-                Pos2::new(tab.left() + theme.space.s12, tab.center().y),
-                Align2::LEFT_CENTER,
-                label,
-                font_regular(theme.text.small),
-                c.text_muted,
-            );
-            x += width;
-        }
-    }
-}
+const PER_PAGE = 10
 
-fn sample_segments(theme: &Theme) -> Vec<Vec<(Color32, &'static str)>> {
-    let s = theme.syntax;
-    vec![
-        vec![
-            (s.keyword, "import"),
-            (s.text, " { getPosts } "),
-            (s.keyword, "from"),
-            (s.string, " '@/lib/posts'"),
-        ],
-        vec![
-            (s.keyword, "import"),
-            (s.text, " { Pager } "),
-            (s.keyword, "from"),
-            (s.string, " '@/ui/Pager'"),
-        ],
-        vec![],
-        vec![
-            (s.keyword, "const"),
-            (s.text, " PER_PAGE = "),
-            (s.number, "10"),
-        ],
-        vec![],
-        vec![
-            (s.keyword, "export default async function"),
-            (s.function, " BlogPage"),
-            (s.text, "({ searchParams }) {"),
-        ],
-        vec![
-            (s.text, "  "),
-            (s.keyword, "const"),
-            (s.text, " page = Number(searchParams.page ?? "),
-            (s.number, "1"),
-            (s.text, ")"),
-        ],
-        vec![
-            (s.text, "  "),
-            (s.keyword, "const"),
-            (s.text, " { posts, total } = "),
-            (s.keyword, "await"),
-            (s.function, " getPosts"),
-            (s.text, "({ page, perPage: PER_PAGE })"),
-        ],
-        vec![],
-        vec![(s.text, "  "), (s.keyword, "return"), (s.text, " (")],
-        vec![
-            (s.text, "    <"),
-            (s.function, "main"),
-            (s.text, " className="),
-            (s.string, "\"blog\""),
-            (s.text, ">"),
-        ],
-        vec![
-            (s.text, "      {posts.map(p => <"),
-            (s.function, "PostCard"),
-            (s.text, " key={p.slug} post={p} />)}"),
-        ],
-        vec![(
-            s.comment,
-            "      {/* hidden when there is a single page */}",
-        )],
-        vec![
-            (s.text, "      <"),
-            (s.function, "Pager"),
-            (s.text, " page={page} total={total} />"),
-        ],
-        vec![(s.text, "    </"), (s.function, "main"), (s.text, ">")],
-        vec![(s.text, "  )")],
-        vec![(s.text, "}")],
-    ]
-}
+export default async function BlogPage({ searchParams }) {
+  const page = Number(searchParams.page ?? 1)
+  const { posts, total } = await getPosts({ page, perPage: PER_PAGE })
 
-fn sample_editor(ui: &mut Ui, theme: &Theme, rect: Rect) {
-    let c = theme.colors;
-    let mono = egui::FontId::monospace(theme.text.editor);
-    let lines = sample_segments(theme);
-    let line_height = theme.text.editor_line;
-    for (index, parts) in lines.iter().enumerate() {
-        let top = rect.top() + theme.space.s8 + index as f32 * line_height;
-        if top > rect.bottom() {
-            break;
+  return (
+    <main className="blog">
+      {posts.map(p => <PostCard key={p.slug} post={p} />)}
+      {/* hidden when there is a single page */}
+      <Pager page={page} total={total} />
+    </main>
+  )
+}
+"#;
+
+const SAMPLE_PAGE_AGENT_BASE: &str = r#"import { getPosts } from '@/lib/posts'
+import { Pager } from '@/ui/Pager'
+
+const PER_PAGE = 10
+
+export default async function BlogPage({ searchParams }) {
+  const page = Number(searchParams.page ?? 1)
+  const { posts, total } = await getPosts({ page, perPage: PER_PAGE })
+
+  return (
+    <main className="blog">
+      {posts.map(p => <PostCard key={p.slug} post={p} />)}
+      {/* hidden when there is a single page */}
+    </main>
+  )
+}
+"#;
+
+const SAMPLE_PAGE_USER_BASE: &str = r#"import { getPosts } from '@/lib/posts'
+import { Pager } from '@/ui/Pager'
+
+export default async function BlogPage({ searchParams }) {
+  const { posts, total } = await getPosts()
+
+  return (
+    <main className="blog">
+      {posts.map(p => <PostCard key={p.slug} post={p} />)}
+    </main>
+  )
+}
+"#;
+
+fn sample_text_for_path(path: &Path) -> &'static str {
+    match file_name(path).as_str() {
+        "page.tsx" => SAMPLE_PAGE_CURRENT,
+        "posts.ts" => {
+            r#"export type Post = { slug: string; title: string; date: string }
+
+export async function getPosts({ page = 1, perPage = 10 } = {}) {
+  const posts = await readPosts()
+  return { posts: posts.slice((page - 1) * perPage, page * perPage), total: posts.length }
+}
+"#
         }
-        let row = Rect::from_min_max(
-            Pos2::new(rect.left(), top),
-            Pos2::new(rect.right(), top + line_height),
-        );
-        if index == 13 {
-            ui.painter()
-                .rect_filled(row, CornerRadius::ZERO, c.line_highlight);
+        "Pager.tsx" => {
+            r#"export function Pager({ page, total }: { page: number; total: number }) {
+  if (total <= 1) return null
+  return <nav aria-label="Pages">Page {page} of {total}</nav>
+}
+"#
         }
-        ui.painter().text(
-            Pos2::new(
-                row.left() + theme.sizes.line_number_col - theme.space.s14,
-                row.center().y,
-            ),
-            Align2::RIGHT_CENTER,
-            (index + 1).to_string(),
-            mono.clone(),
-            c.line_number,
-        );
-        let mark = if matches!(index, 3 | 6 | 7) {
-            Some(c.ok)
-        } else if index == 13 {
-            Some(c.warn)
-        } else {
-            None
-        };
-        if let Some(mark) = mark {
-            ui.painter().rect_filled(
-                Rect::from_min_size(
-                    Pos2::new(row.left() + theme.sizes.line_number_col, row.top()),
-                    vec2(theme.sizes.gutter, row.height()),
-                ),
-                CornerRadius::ZERO,
-                mark,
-            );
+        "layout.tsx" => {
+            r#"export default function BlogLayout({ children }: { children: React.ReactNode }) {
+  return <section className="blog-shell">{children}</section>
+}
+"#
         }
-        let mut x = row.left() + theme.sizes.line_number_col + theme.sizes.gutter + theme.space.s12;
-        for (color, text) in parts {
-            let galley = ui
-                .painter()
-                .layout_no_wrap((*text).to_owned(), mono.clone(), *color);
-            ui.painter().galley(
-                Pos2::new(x, row.center().y - galley.size().y / 2.0),
-                galley,
-                *color,
-            );
-            x += ui
-                .painter()
-                .layout_no_wrap((*text).to_owned(), mono.clone(), *color)
-                .size()
-                .x;
+        "Header.tsx" => {
+            r#"export function Header() {
+  return <header className="site-header">nedware</header>
+}
+"#
         }
+        _ => "// Sample fixture for Forge screenshots\n",
     }
 }
 
-fn show_editor_slot(
-    ui: &mut Ui,
-    theme: &Theme,
-    rect: Rect,
-    project_root: Option<&Path>,
-    open_files: &[PathBuf],
-    active_file: Option<&Path>,
-    sample_mode: bool,
-) {
-    let c = theme.colors;
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, c.bg);
-    let tabs = Rect::from_min_max(
-        rect.min,
-        Pos2::new(rect.right(), rect.top() + theme.sizes.tab_bar),
-    );
-    editor_tabs(ui, theme, tabs, open_files, active_file, sample_mode);
-    let crumbs = Rect::from_min_max(
-        Pos2::new(rect.left(), tabs.bottom()),
-        Pos2::new(rect.right(), tabs.bottom() + theme.sizes.breadcrumb),
-    );
-    ui.painter().hline(
-        crumbs.x_range(),
-        crumbs.bottom() - 0.5,
-        Stroke::new(1.0, c.hover),
-    );
-    if let Some(path) = active_file {
-        ui.painter().text(
-            Pos2::new(crumbs.left() + theme.space.s16, crumbs.center().y),
-            Align2::LEFT_CENTER,
-            breadcrumb(project_root, path),
-            font_regular(theme.text.meta),
-            c.text_muted,
-        );
-        let body = Rect::from_min_max(Pos2::new(rect.left(), crumbs.bottom()), rect.max);
-        if sample_mode && file_name(path) == "page.tsx" {
-            sample_editor(ui, theme, body);
-        } else {
-            ui.painter().text(
-                body.center(),
-                Align2::CENTER_CENTER,
-                format!("Editor slot\n{}", path.display()),
-                font_regular(theme.text.dense),
-                c.text_muted,
-            );
-        }
-    } else {
-        let body = Rect::from_min_max(Pos2::new(rect.left(), crumbs.bottom()), rect.max);
-        ui.painter().text(
-            body.center() - vec2(0.0, theme.text.base),
-            Align2::CENTER_CENTER,
-            "Open a file from the Explorer",
-            font_regular(theme.text.dense),
-            c.text_muted,
-        );
-        ui.painter().text(
-            body.center() + vec2(0.0, theme.text.base),
-            Align2::CENTER_CENTER,
-            "Ctrl+N new file",
-            font_regular(theme.text.small),
-            c.text_disabled,
-        );
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConflictChoice {
+    Pending,
+    Reload,
+    Overwrite,
+    CompareLater,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseChoice {
+    Pending,
+    SaveClose,
+    Discard,
+    Cancel,
+}
+
+fn editor_bar(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(theme.colors.surface_2)
+        .stroke(Stroke::new(1.0, theme.colors.border_strong))
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme.space.s8;
+                add(ui);
+            });
+        });
 }
