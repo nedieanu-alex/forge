@@ -1,7 +1,7 @@
 //! One lazy Chrome host per project. The host owns the contained process and the single CDP
 //! link; service policy lives above this module.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -73,7 +73,7 @@ impl Drop for Host {
 }
 
 async fn wait_for_devtools(
-    profile: &PathBuf,
+    profile: &Path,
     child: &mut ContainedChild,
 ) -> Result<(u16, String), BrowserError> {
     let path = profile.join("DevToolsActivePort");
