@@ -5,6 +5,7 @@ pub mod chrome;
 pub mod composer;
 pub mod copy;
 pub mod editor;
+pub mod heads;
 pub mod heads_panel;
 pub mod icons;
 pub mod ide;

@@ -1,6 +1,8 @@
 //! The composer: status slot, text area, attachment chips, engine/model/effort pickers,
 //! mode switch, context ring and the Send ↔ Stop button.
 
+pub mod pair;
+
 use std::path::PathBuf;
 
 use egui::{
@@ -12,8 +14,9 @@ use forge_core::engine::EngineKind;
 use forge_core::ipc::EngineInfo;
 
 use crate::agent::state::{
-    SessionUi, StatusSlot, context_window_tokens, effort_levels, status_slot,
+    SessionUi, StatusSlot, context_window_tokens, effort_levels, hydra_status_text, status_slot,
 };
+use crate::heads::model::HeadsModel;
 use crate::sessions::{SessionMenuOutput, session_menu_contents};
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
@@ -24,6 +27,8 @@ pub struct ComposerOutput {
     pub send: bool,
     /// Stop the running turn.
     pub stop: bool,
+    /// Interrupt the lead turn and every running head.
+    pub stop_all: bool,
     /// The mode/engine/model/effort selection changed: persist the settings.
     pub settings_changed: bool,
     /// The user picked new settings (valid with `settings_changed`).
@@ -177,7 +182,7 @@ fn mode_segment(
         });
 }
 
-fn status_slot_row(ui: &mut Ui, theme: &Theme, slot: &StatusSlot) {
+fn status_slot_row(ui: &mut Ui, theme: &Theme, slot: &StatusSlot, output: &mut ComposerOutput) {
     let c = theme.colors;
     let (dot, text, colour) = match slot {
         StatusSlot::PlanWaiting => (
@@ -193,6 +198,7 @@ fn status_slot_row(ui: &mut Ui, theme: &Theme, slot: &StatusSlot) {
             format!("Working · {seconds} s · {tool_calls} tool calls"),
             c.text_2,
         ),
+        StatusSlot::Hydra { text } => (c.ok, text.clone(), c.text_2),
         StatusSlot::Error(message) => (c.error, message.clone(), c.error),
     };
     let width = ui.available_width();
@@ -217,6 +223,32 @@ fn status_slot_row(ui: &mut Ui, theme: &Theme, slot: &StatusSlot) {
         font_regular(theme.text.small),
         colour,
     );
+    if matches!(slot, StatusSlot::Hydra { .. }) {
+        let button_rect =
+            egui::Rect::from_center_size(rect.right_center() - vec2(48.0, 0.0), vec2(72.0, 22.0));
+        let response = ui.interact(
+            button_rect,
+            ui.scope_id().with("hydra-stop-all"),
+            Sense::click(),
+        );
+        ui.painter().rect(
+            button_rect,
+            CornerRadius::same(theme.radii.r6),
+            c.surface_2,
+            Stroke::new(1.0, c.border_strong),
+            StrokeKind::Inside,
+        );
+        ui.painter().text(
+            button_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "Stop all",
+            font_regular(theme.text.meta),
+            c.text,
+        );
+        if response.clicked() {
+            output.stop_all = true;
+        }
+    }
     ui.allocate_rect(rect, Sense::hover());
     ui.add_space(6.0);
 }
@@ -451,6 +483,7 @@ pub fn show_composer(
     engines: &[EngineInfo],
     any_installed: bool,
     focus: bool,
+    heads: Option<&HeadsModel>,
 ) -> ComposerOutput {
     let c = theme.colors;
     let mut output = ComposerOutput::default();
@@ -463,8 +496,14 @@ pub fn show_composer(
 
     ui.vertical_centered(|ui| {
         ui.set_width(width);
-        if let Some(slot) = status_slot(session_ui, forge_core::now_ms().max(0) as u64) {
-            status_slot_row(ui, theme, &slot);
+        let now = forge_core::now_ms().max(0) as u64;
+        let hydra = heads.and_then(|model| {
+            hydra_status_text(session_ui.running_turn.is_some(), model)
+                .map(|text| StatusSlot::Hydra { text })
+        });
+        let slot = hydra.or_else(|| status_slot(session_ui, now));
+        if let Some(slot) = slot {
+            status_slot_row(ui, theme, &slot, &mut output);
         }
         Frame::new()
             .fill(c.surface)
@@ -496,7 +535,9 @@ pub fn show_composer(
                 // Text area: Enter sends, Shift+Enter newlines.
                 let text_edit = egui::TextEdit::multiline(&mut session_ui.draft)
                     .desired_rows(2)
-                    .hint_text(RichText::new("Describe the change… @ file").color(c.text_disabled))
+                    .hint_text(
+                        RichText::new("Describe the change… @ file · /pair").color(c.text_disabled),
+                    )
                     .frame(egui::Frame::NONE)
                     .font(font_regular(theme.text.base))
                     .desired_width(f32::INFINITY);
@@ -533,14 +574,27 @@ pub fn show_composer(
                     let installed = engines
                         .iter()
                         .any(|info| info.kind == settings.engine && info.installed);
-                    let engine_label = engine_chip_label(&settings);
                     let dot = match settings.engine {
                         EngineKind::Claude => Some(c.engine_claude),
                         _ => Some(c.dot_idle),
                     };
-                    let engine_button = chip(ui, theme, &engine_label, any_installed, dot);
-                    if any_installed {
-                        engine_picker(&engine_button, theme, engines, &mut settings, &mut output);
+                    if let Some(pair_label) = pair::pair_chip_label(&settings) {
+                        let pair_button = chip(ui, theme, &pair_label, any_installed, dot);
+                        pair::pair_picker(&pair_button, theme, &mut settings, &mut output);
+                    } else {
+                        let engine_label = engine_chip_label(&settings);
+                        let engine_button = chip(ui, theme, &engine_label, any_installed, dot);
+                        if any_installed {
+                            engine_picker(
+                                &engine_button,
+                                theme,
+                                engines,
+                                &mut settings,
+                                &mut output,
+                            );
+                        }
+                        let pair_button = chip(ui, theme, "Pair ⌄", any_installed, None);
+                        pair::pair_picker(&pair_button, theme, &mut settings, &mut output);
                     }
                     let _ = installed;
 

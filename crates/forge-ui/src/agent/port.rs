@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use forge_core::agent::{
     SessionPatch, SessionRow, SessionSettings, SessionStatus, StartTurn, TurnId,
 };
+use forge_core::hydra::{HeadCall, HeadReply};
 use forge_core::ipc::EngineInfo;
 use forge_core::ipc_repo::{
     BranchList, ChangeOutcome, FileDiff, RepoError, RepoOutcome, RepoReply, RepoRequest, RepoStatus,
@@ -56,8 +57,9 @@ pub enum PortOperation {
     TermSubscribe,
     /// Read a terminal replay snapshot.
     TermSnapshot,
-    /// One source-control repository request (M5 S6); keep this group additive because
-    /// another worker adds head operations nearby.
+    /// One user-scoped Hydra head operation.
+    Heads,
+    /// One source-control repository request.
     Repo,
 }
 
@@ -141,6 +143,11 @@ pub enum PortOutcome {
         next_seq: u64,
         data: Vec<u8>,
     },
+    /// A Hydra head operation completed.
+    Heads {
+        lead: SessionId,
+        reply: HeadReply,
+    },
     /// A source-control repository reply. `request` is echoed so one operation variant can
     /// correlate status, diff, mutation, branch and blob replies without fragile ordering.
     Repo {
@@ -217,6 +224,10 @@ pub trait AgentPort: Send + 'static {
     /// Read an atomic replay snapshot. The reply is `TerminalSnapshot`.
     fn term_snapshot(&mut self, terminal: TermId) -> PortCommandId;
 
+    /// Run one user-scoped Hydra head operation for `lead`. The reply is `Heads`.
+    /// Create, wait and merge stay lead-only and are rejected by the daemon.
+    fn head_call(&mut self, lead: SessionId, call: HeadCall) -> PortCommandId;
+
     /// Run one source-control repository request. The reply is `Repo`.
     fn repo(&mut self, request: RepoRequest) -> PortCommandId;
 
@@ -254,6 +265,9 @@ pub struct FakePort {
     term_resizes: Vec<(TermId, TermSize)>,
     term_closes: Vec<TermId>,
     term_subscriptions: Vec<TermId>,
+    head_calls: Vec<(SessionId, HeadCall)>,
+    head_views: std::collections::HashMap<SessionId, forge_core::hydra::HeadsView>,
+    head_diffs: std::collections::HashMap<forge_core::hydra::HeadId, forge_core::hydra::HeadDiff>,
     repo_requests: Vec<RepoRequest>,
     repo_replies: VecDeque<Result<RepoOutcome, RepoError>>,
 }
@@ -282,6 +296,9 @@ impl FakePort {
             term_resizes: Vec::new(),
             term_closes: Vec::new(),
             term_subscriptions: Vec::new(),
+            head_calls: Vec::new(),
+            head_views: std::collections::HashMap::new(),
+            head_diffs: std::collections::HashMap::new(),
             repo_requests: Vec::new(),
             repo_replies: VecDeque::new(),
         }
@@ -337,6 +354,23 @@ impl FakePort {
         &self.term_subscriptions
     }
 
+    /// Seed the heads snapshot one lead returns for `List`.
+    pub fn with_heads(mut self, lead: SessionId, view: forge_core::hydra::HeadsView) -> Self {
+        self.head_views.insert(lead, view);
+        self
+    }
+
+    /// Seed one diff reply.
+    pub fn with_head_diff(mut self, diff: forge_core::hydra::HeadDiff) -> Self {
+        self.head_diffs.insert(diff.head, diff);
+        self
+    }
+
+    /// Head calls the UI issued, in order.
+    pub fn head_calls(&self) -> &[(SessionId, HeadCall)] {
+        &self.head_calls
+    }
+
     /// Repo requests in the order the UI sent them.
     pub fn repo_requests(&self) -> &[RepoRequest] {
         &self.repo_requests
@@ -349,12 +383,20 @@ impl FakePort {
     }
 
     fn issue(&mut self, operation: PortOperation, outcome: PortOutcome) -> PortCommandId {
+        self.issue_result(operation, Ok(outcome))
+    }
+
+    fn issue_result(
+        &mut self,
+        operation: PortOperation,
+        result: Result<PortOutcome, String>,
+    ) -> PortCommandId {
         self.next_command += 1;
         let id = PortCommandId(self.next_command);
         self.queued.push_back(PortEvent::Command {
             id,
             operation,
-            result: Ok(outcome),
+            result,
         });
         id
     }
@@ -639,6 +681,57 @@ impl AgentPort for FakePort {
                 next_seq: 0,
                 data: Vec::new(),
             },
+        )
+    }
+
+    fn head_call(&mut self, lead: SessionId, call: HeadCall) -> PortCommandId {
+        self.head_calls.push((lead, call.clone()));
+        let reply = match call {
+            HeadCall::List => {
+                let view = self.head_views.get(&lead).cloned().unwrap_or_else(|| {
+                    let pair = self
+                        .sessions
+                        .iter()
+                        .find(|row| row.session.id == lead)
+                        .and_then(|row| row.settings.pair.as_ref())
+                        .and_then(forge_core::hydra::builtin_recipe)
+                        .map(|pair| pair.view());
+                    forge_core::hydra::HeadsView {
+                        pair,
+                        heads: Vec::new(),
+                    }
+                });
+                Ok(HeadReply::Listed(view))
+            }
+            HeadCall::Diff { head } => self
+                .head_diffs
+                .get(&head)
+                .cloned()
+                .map(HeadReply::Diff)
+                .ok_or_else(|| "no such head diff".to_owned()),
+            HeadCall::Open { .. } => Ok(HeadReply::Opened),
+            HeadCall::Close { .. } => Ok(HeadReply::Closed),
+            HeadCall::Interrupt { head } | HeadCall::Send { head, .. } => {
+                let row = self
+                    .head_views
+                    .get(&lead)
+                    .and_then(|view| view.heads.iter().find(|row| row.id == head))
+                    .cloned();
+                match row {
+                    Some(row) if matches!(call, HeadCall::Interrupt { .. }) => {
+                        Ok(HeadReply::Interrupted(row))
+                    }
+                    Some(row) => Ok(HeadReply::Sent(row)),
+                    None => Err("no such head".to_owned()),
+                }
+            }
+            HeadCall::Create(_) | HeadCall::Wait(_) | HeadCall::Merge { .. } => {
+                Err("user may not use lead-only head operations".to_owned())
+            }
+        };
+        self.issue_result(
+            PortOperation::Heads,
+            reply.map(|reply| PortOutcome::Heads { lead, reply }),
         )
     }
 

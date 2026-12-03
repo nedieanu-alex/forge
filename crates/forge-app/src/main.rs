@@ -342,6 +342,9 @@ fn run() -> anyhow::Result<ExitCode> {
             if screenshot_run && std::env::var_os("FORGE_SHOT_IDE").is_some() {
                 shell.set_layout_mode(forge_ui::ide::LayoutMode::Ide);
             }
+            if screenshot_run && std::env::var_os("FORGE_SHOT_HEADS_DIFF").is_some() {
+                shell.open_sample_heads_diff();
+            }
             if screenshot_run && std::env::var_os("FORGE_SHOT_SCM").is_some() {
                 shell.set_layout_mode(forge_ui::ide::LayoutMode::Ide);
                 shell.show_source_control();

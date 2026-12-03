@@ -10,10 +10,16 @@ use forge_core::agent::{
     AgentEvent, AgentMode, SessionRow, SessionSettings, SessionStatus, TurnId,
 };
 use forge_core::engine::{EngineEvent, EngineKind, ToolSummary, TurnEnd};
+use forge_core::hydra::{
+    EngineSpec, HeadId, HeadPhase, HeadRow, HeadSlug, HeadsView, RecipeId, RoleId,
+};
 use forge_core::ipc::EngineInfo;
 use forge_core::{Event, EventSeq, Project, ProjectId, Session, SessionId, Topic};
 
 use crate::agent::state::AgentState;
+use crate::heads::diff_view::DiffViewState;
+use crate::heads::lines::HeadLineKind;
+use crate::heads::model::HeadsModel;
 use crate::theme::{Theme, font_regular, font_semibold};
 
 fn session(id: i64, title: &str, status: SessionStatus, checkpoint: Option<u32>) -> SessionRow {
@@ -159,6 +165,141 @@ fn sample_events(session: SessionId) -> Vec<Event> {
     ]
 }
 
+fn sample_spec(engine: EngineKind) -> EngineSpec {
+    EngineSpec {
+        engine,
+        model: None,
+        effort: forge_core::agent::EffortLevel::try_from("medium").ok(),
+    }
+}
+
+fn sample_head(
+    id: i64,
+    session: i64,
+    role: &str,
+    phase: HeadPhase,
+    now: &str,
+    added: u32,
+    removed: u32,
+) -> HeadRow {
+    HeadRow {
+        id: HeadId(id),
+        lead: SessionId(1),
+        session: SessionId(session),
+        slug: HeadSlug::try_from(format!("h{id}-{role}"))
+            .unwrap_or_else(|_| unreachable!("static valid slug")),
+        role: RoleId::try_from(role).unwrap_or_else(|_| unreachable!("static valid role")),
+        spec: sample_spec(EngineKind::Codex),
+        branch: Some(format!("forge/head/1-h{id}-{role}")),
+        phase,
+        now: Some(now.to_owned()),
+        added,
+        removed,
+        commits: 1,
+        merged: false,
+    }
+}
+
+/// Live-model heads behind the sample screenshot. These are sample rows, not a daemon.
+pub fn sample_heads_model() -> HeadsModel {
+    let mut model = HeadsModel::default();
+    let pair = RecipeId::try_from("opus-codex")
+        .ok()
+        .and_then(|id| forge_core::hydra::builtin_recipe(&id).map(|pair| pair.view()));
+    model.apply_list(HeadsView {
+        pair,
+        heads: vec![
+            sample_head(
+                1,
+                21,
+                "worker",
+                HeadPhase::Running,
+                "editing src/lib/posts.ts",
+                31,
+                4,
+            ),
+            sample_head(2, 22, "tester", HeadPhase::Running, "running tests", 64, 0),
+            sample_head(
+                3,
+                23,
+                "reviewer",
+                HeadPhase::Paused,
+                "starts after merge",
+                0,
+                0,
+            ),
+        ],
+    });
+    let lines = [
+        (
+            1,
+            [
+                (
+                    HeadLineKind::Thinking,
+                    "thinking: getPosts already sorts by date; add offset + limit",
+                ),
+                (
+                    HeadLineKind::Tool,
+                    "→ index.explore \"getPosts callers\" → 3",
+                ),
+                (HeadLineKind::Tool, "→ edit src/lib/posts.ts  +31 −4"),
+                (
+                    HeadLineKind::Thinking,
+                    "thinking: page param must clamp to 1..lastPage",
+                ),
+                (HeadLineKind::Tool, "→ edit src/app/blog/page.tsx  +7 −2"),
+                (HeadLineKind::Tool, "→ run npm run typecheck"),
+                (HeadLineKind::Success, "✓ typecheck passed"),
+            ],
+        ),
+        (
+            2,
+            [
+                (
+                    HeadLineKind::Thinking,
+                    "thinking: Pager needs prev/next + numbered pages",
+                ),
+                (HeadLineKind::Tool, "→ create src/ui/Pager.tsx  +52"),
+                (HeadLineKind::Tool, "→ create tests/pager.test.tsx  +12"),
+                (HeadLineKind::Tool, "→ run npm test -- pager"),
+                (HeadLineKind::Success, "✓ shows 10 posts on page 1"),
+                (HeadLineKind::Success, "✓ reads ?page=2 from the URL"),
+                (HeadLineKind::Thinking, "… hides Next on the last page"),
+            ],
+        ),
+    ];
+    for (id, lines) in lines {
+        if let Some(head) = model.head_mut(HeadId(id)) {
+            for (kind, text) in lines {
+                head.lines.push(kind, text);
+            }
+        }
+    }
+    model
+}
+
+/// A static read-only diff used only by the hidden screenshot path.
+pub fn sample_diff_view() -> DiffViewState {
+    DiffViewState::new(forge_core::hydra::HeadDiff {
+        head: HeadId(1),
+        files: vec![
+            forge_core::hydra::HeadDiffFile { path: "src/lib/posts.ts".to_owned(), added: 31, removed: 4 },
+            forge_core::hydra::HeadDiffFile { path: "src/app/blog/page.tsx".to_owned(), added: 7, removed: 2 },
+        ],
+        patch: "diff --git a/src/lib/posts.ts b/src/lib/posts.ts\n--- a/src/lib/posts.ts\n+++ b/src/lib/posts.ts\n@@ -8,7 +8,11 @@\n-export function getPosts() {\n-  return posts.sort(byDate)\n+export function getPosts(page = 1) {\n+  const clamped = Math.max(1, page)\n+  const start = (clamped - 1) * 10\n+  return posts.sort(byDate).slice(start, start + 10)\n }\n+export function pageCount() {\n+  return Math.ceil(posts.length / 10)\n+}\ndiff --git a/src/app/blog/page.tsx b/src/app/blog/page.tsx\n--- a/src/app/blog/page.tsx\n+++ b/src/app/blog/page.tsx\n@@ -3,6 +3,8 @@\n export default function BlogPage({ searchParams }) {\n-  const posts = getPosts()\n+  const page = Number(searchParams.page ?? 1)\n+  const posts = getPosts(page)\n   return <PostList posts={posts} />\n}".to_owned(),
+        truncated: false,
+    })
+    .with_head_row(&sample_head(
+        1,
+        21,
+        "worker",
+        HeadPhase::Running,
+        "editing src/lib/posts.ts",
+        31,
+        4,
+    ))
+}
+
 /// The sample agent state for `--screenshot` and headless shell tests.
 #[allow(clippy::field_reassign_with_default)]
 pub fn sample_state() -> AgentState {
@@ -178,6 +319,10 @@ pub fn sample_state() -> AgentState {
         session(5, "Sitemap and robots.txt", SessionStatus::Idle, None),
         session(6, "Footer links", SessionStatus::Idle, None),
     ];
+    if let Some(row) = state.sessions.first_mut() {
+        row.settings.pair = RecipeId::try_from("opus-codex").ok();
+    }
+    state.heads.insert(SessionId(1), sample_heads_model());
     state.selected = Some(SessionId(1));
     state.engines = engines();
     state.ui_for(SessionId(1)).transcript_load = crate::agent::state::TranscriptLoad::Loaded;
