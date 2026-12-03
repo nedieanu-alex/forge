@@ -123,6 +123,39 @@ enum BannerKind {
     Blocked,
 }
 
+fn dom_key(key: egui::Key) -> (String, String) {
+    let debug = format!("{key:?}");
+    if debug.len() == 1 && debug.as_bytes()[0].is_ascii_uppercase() {
+        return (debug.to_lowercase(), format!("Key{debug}"));
+    }
+    if debug.len() == 1 && debug.as_bytes()[0].is_ascii_digit() {
+        return (debug.clone(), format!("Digit{debug}"));
+    }
+    let key_name = match key {
+        egui::Key::Space => " ".to_owned(),
+        egui::Key::Colon => ":".to_owned(),
+        egui::Key::Comma => ",".to_owned(),
+        egui::Key::Backslash => "\\".to_owned(),
+        egui::Key::Slash => "/".to_owned(),
+        egui::Key::Pipe => "|".to_owned(),
+        egui::Key::Questionmark => "?".to_owned(),
+        egui::Key::Exclamationmark => "!".to_owned(),
+        egui::Key::OpenBracket => "[".to_owned(),
+        egui::Key::CloseBracket => "]".to_owned(),
+        egui::Key::OpenCurlyBracket => "{".to_owned(),
+        egui::Key::CloseCurlyBracket => "}".to_owned(),
+        egui::Key::Backtick => "`".to_owned(),
+        egui::Key::Minus => "-".to_owned(),
+        egui::Key::Period => ".".to_owned(),
+        egui::Key::Plus => "+".to_owned(),
+        egui::Key::Equals => "=".to_owned(),
+        egui::Key::Semicolon => ";".to_owned(),
+        egui::Key::Quote => "'".to_owned(),
+        _ => debug.clone(),
+    };
+    (key_name, debug)
+}
+
 fn mouse_button(button: egui::PointerButton) -> Option<MouseButton> {
     match button {
         egui::PointerButton::Primary => Some(MouseButton::Left),
@@ -136,7 +169,7 @@ fn key_mods(mods: egui::Modifiers) -> KeyMods {
     KeyMods {
         alt: mods.alt,
         ctrl: mods.ctrl,
-        meta: mods.mac_cmd || mods.command && !cfg!(target_os = "macos"),
+        meta: mods.mac_cmd,
         shift: mods.shift,
     }
 }
@@ -305,15 +338,15 @@ pub fn show_page(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
                 key,
                 pressed,
                 modifiers,
-                repeat: false,
                 ..
             } if response.has_focus() => {
+                let (dom_key_name, dom_code) = dom_key(key);
                 out.actions.push(BrowserAction::Input {
                     tab: tab.id,
                     input: BrowserInput::Key {
                         down: pressed,
-                        key: format!("{key:?}").to_lowercase(),
-                        code: format!("{key:?}"),
+                        key: dom_key_name,
+                        code: dom_code,
                         mods: key_mods(modifiers),
                         text: None,
                     },

@@ -483,6 +483,7 @@ impl FrameInbox {
 pub struct MoveCoalescer {
     pending: Option<(i32, i32)>,
     last_emit_ms: Option<u64>,
+    last_position: Option<(i32, i32)>,
 }
 
 impl MoveCoalescer {
@@ -493,7 +494,13 @@ impl MoveCoalescer {
         y: i32,
         now_ms: u64,
     ) -> Option<forge_core::browser::BrowserInput> {
-        self.pending = Some((x, y));
+        let position = (x, y);
+        if self.pending == Some(position)
+            || (self.pending.is_none() && self.last_position == Some(position))
+        {
+            return None;
+        }
+        self.pending = Some(position);
         let due = self
             .last_emit_ms
             .is_none_or(|last| now_ms.saturating_sub(last) >= 16);
@@ -507,6 +514,7 @@ impl MoveCoalescer {
     pub fn flush(&mut self, now_ms: u64) -> Option<forge_core::browser::BrowserInput> {
         let (x, y) = self.pending.take()?;
         self.last_emit_ms = Some(now_ms);
+        self.last_position = Some((x, y));
         Some(forge_core::browser::BrowserInput::Move { x, y })
     }
 

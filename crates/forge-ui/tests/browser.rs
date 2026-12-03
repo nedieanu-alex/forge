@@ -222,6 +222,11 @@ fn mouse_move_coalesced_to_latest() {
         coalescer.push(10, 10, 1_016),
         Some(BrowserInput::Move { x: 10, y: 10 })
     );
+    assert_eq!(
+        coalescer.push(10, 10, 1_032),
+        None,
+        "an unchanged hover position is not a new mouse move"
+    );
 }
 
 #[test]
@@ -501,4 +506,20 @@ fn page_input_reaches_the_port_after_takeover() {
         });
         assert!(found, "missing {expected}, got {:?}", *recorded);
     }
+    assert!(
+        recorded.iter().any(|command| matches!(
+            command,
+            RecordedBrowserCommand::Input {
+                tab: recorded_tab,
+                input: BrowserInput::Key {
+                    down: true,
+                    key,
+                    code,
+                    ..
+                },
+            } if *recorded_tab == tab && key == "a" && code == "KeyA"
+        )),
+        "keyboard input uses DOM key and code names, got {:?}",
+        *recorded
+    );
 }
