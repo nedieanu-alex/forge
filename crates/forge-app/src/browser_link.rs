@@ -1,0 +1,941 @@
+//! App-side browser link: connects the egui browser view to the daemon over IPC.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use forge_core::browser::{
+    BrowserInput, BrowserPush, BrowserView, ControlCmd, DevicePreset, HttpUrl, TabId,
+};
+use forge_core::ipc_browser::{BrowserAdmin, BrowserRequest, BrowserServiceReply, ViewportHint};
+use forge_core::{Event, ProjectId, SessionId};
+use forge_daemon::client::Client;
+use forge_paths::DataDir;
+use forge_ui::browser::{BrowserCommandId, BrowserPort, BrowserPortEvent, BrowserPortOperation};
+use tokio::sync::{mpsc, watch};
+
+const COMMAND_CAP: usize = 256;
+const SUB_COMMAND_CAP: usize = 64;
+const EVENT_CAP: usize = 512;
+const DRAIN_MAX: usize = 256;
+const RETRY: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Debug)]
+enum LinkCommand {
+    Stop,
+    RefreshView,
+    View {
+        id: BrowserCommandId,
+        project: ProjectId,
+    },
+    Control {
+        id: BrowserCommandId,
+        tab: TabId,
+        cmd: ControlCmd,
+    },
+    Input {
+        tab: TabId,
+        input: BrowserInput,
+    },
+    Steer {
+        id: BrowserCommandId,
+        session: SessionId,
+        text: String,
+    },
+    OpenUserTab {
+        id: BrowserCommandId,
+        project: ProjectId,
+        url: Option<HttpUrl>,
+    },
+    CloseTab {
+        id: BrowserCommandId,
+        tab: TabId,
+    },
+    Navigate {
+        id: BrowserCommandId,
+        tab: TabId,
+        url: HttpUrl,
+    },
+    SetDevice {
+        id: BrowserCommandId,
+        tab: TabId,
+        preset: DevicePreset,
+    },
+    InstallPlan {
+        id: BrowserCommandId,
+        dest: PathBuf,
+    },
+    Install {
+        id: BrowserCommandId,
+        dest: PathBuf,
+        version: String,
+        c_confirmed: bool,
+    },
+}
+
+impl LinkCommand {
+    fn id(&self) -> BrowserCommandId {
+        match self {
+            Self::View { id, .. }
+            | Self::Control { id, .. }
+            | Self::Steer { id, .. }
+            | Self::OpenUserTab { id, .. }
+            | Self::CloseTab { id, .. }
+            | Self::Navigate { id, .. }
+            | Self::SetDevice { id, .. }
+            | Self::InstallPlan { id, .. }
+            | Self::Install { id, .. } => *id,
+            Self::Input { .. } | Self::RefreshView | Self::Stop => BrowserCommandId(0),
+        }
+    }
+
+    fn operation(&self) -> BrowserPortOperation {
+        match self {
+            Self::View { .. } | Self::RefreshView => BrowserPortOperation::View,
+            Self::Control { .. } => BrowserPortOperation::Control,
+            Self::Steer { .. } => BrowserPortOperation::Steer,
+            Self::OpenUserTab { .. } => BrowserPortOperation::OpenUserTab,
+            Self::CloseTab { .. } => BrowserPortOperation::CloseTab,
+            Self::Navigate { .. } => BrowserPortOperation::Navigate,
+            Self::SetDevice { .. } => BrowserPortOperation::SetDevice,
+            Self::InstallPlan { .. } => BrowserPortOperation::InstallPlan,
+            Self::Install { .. } => BrowserPortOperation::Install,
+            Self::Input { .. } | Self::Stop => BrowserPortOperation::Control,
+        }
+    }
+
+    fn request(&self) -> Option<BrowserRequest> {
+        match self {
+            Self::View { project, .. } => Some(BrowserRequest::View { project: *project }),
+            Self::Control { tab, cmd, .. } => Some(BrowserRequest::Control {
+                tab: *tab,
+                cmd: cmd.clone(),
+            }),
+            Self::Input { tab, input } => Some(BrowserRequest::Input {
+                tab: *tab,
+                input: input.clone(),
+            }),
+            Self::Steer { session, text, .. } => Some(BrowserRequest::Steer {
+                session: *session,
+                text: text.clone(),
+            }),
+            Self::OpenUserTab { project, url, .. } => Some(BrowserRequest::OpenUserTab {
+                project: *project,
+                url: url.clone(),
+            }),
+            Self::CloseTab { tab, .. } => {
+                Some(BrowserRequest::Admin(BrowserAdmin::CloseTab { tab: *tab }))
+            }
+            Self::Navigate { tab, url, .. } => Some(BrowserRequest::Navigate {
+                tab: *tab,
+                url: url.clone(),
+            }),
+            Self::SetDevice { tab, preset, .. } => Some(BrowserRequest::SetDevice {
+                tab: *tab,
+                preset: *preset,
+            }),
+            Self::InstallPlan { dest, .. } => {
+                Some(BrowserRequest::Admin(BrowserAdmin::InstallPlan {
+                    dest: dest.clone(),
+                }))
+            }
+            Self::Install {
+                dest,
+                version,
+                c_confirmed,
+                ..
+            } => Some(BrowserRequest::Admin(BrowserAdmin::Install {
+                dest: dest.clone(),
+                version: version.clone(),
+                c_confirmed: *c_confirmed,
+                session: None,
+            })),
+            Self::RefreshView | Self::Stop => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum SubscriptionCommand {
+    Subscribe { tab: TabId, hint: ViewportHint },
+    Unsubscribe { tab: TabId },
+}
+
+#[derive(Default)]
+struct LinkState {
+    project: Mutex<Option<ProjectId>>,
+    tab_sessions: Mutex<HashMap<TabId, SessionId>>,
+}
+
+impl LinkState {
+    fn project(&self) -> Option<ProjectId> {
+        *self.project.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    fn set_project(&self, project: ProjectId) {
+        *self.project.lock().unwrap_or_else(|err| err.into_inner()) = Some(project);
+    }
+
+    fn session_for(&self, tab: TabId) -> Option<SessionId> {
+        self.tab_sessions
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(&tab)
+            .copied()
+    }
+
+    fn note_view(&self, view: &BrowserView) {
+        let mut sessions = self
+            .tab_sessions
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        sessions.clear();
+        for tab in &view.tabs {
+            if let forge_core::browser::TabOwner::Agent { session } = tab.owner {
+                sessions.insert(tab.id, session);
+            }
+        }
+    }
+}
+
+struct EventQueue {
+    events: Mutex<VecDeque<BrowserPortEvent>>,
+    repaint: Mutex<Option<egui::Context>>,
+}
+
+impl EventQueue {
+    fn new() -> Self {
+        Self {
+            events: Mutex::new(VecDeque::new()),
+            repaint: Mutex::new(None),
+        }
+    }
+
+    fn push(&self, event: BrowserPortEvent) {
+        {
+            let mut events = self.events.lock().unwrap_or_else(|err| err.into_inner());
+            if let BrowserPortEvent::Frame { tab, .. } = &event {
+                if let Some(pos) = events.iter().position(
+                    |old| matches!(old, BrowserPortEvent::Frame { tab: old, .. } if *old == *tab),
+                ) {
+                    events.remove(pos);
+                }
+            }
+            events.push_back(event);
+            while events.len() > EVENT_CAP {
+                let drop_at = events.iter().position(|event| {
+                    matches!(
+                        event,
+                        BrowserPortEvent::Console { .. } | BrowserPortEvent::Network { .. }
+                    )
+                });
+                match drop_at {
+                    Some(index) => {
+                        events.remove(index);
+                    }
+                    None => {
+                        events.pop_front();
+                    }
+                }
+            }
+        }
+        if let Some(ctx) = self
+            .repaint
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+        {
+            ctx.request_repaint();
+        }
+    }
+
+    fn drain(&self, budget: Duration) -> Vec<BrowserPortEvent> {
+        let started = Instant::now();
+        let mut out = Vec::new();
+        let mut events = self.events.lock().unwrap_or_else(|err| err.into_inner());
+        while out.len() < DRAIN_MAX && started.elapsed() < budget {
+            let Some(event) = events.pop_front() else {
+                break;
+            };
+            out.push(event);
+        }
+        out
+    }
+}
+
+#[derive(Default)]
+struct SubscriptionMap {
+    by_tab: HashMap<TabId, u64>,
+    by_sub: HashMap<u64, TabId>,
+}
+
+impl SubscriptionMap {
+    fn insert(&mut self, tab: TabId, sub: u64) {
+        self.by_tab.insert(tab, sub);
+        self.by_sub.insert(sub, tab);
+    }
+
+    fn remove_tab(&mut self, tab: TabId) -> Option<u64> {
+        let sub = self.by_tab.remove(&tab)?;
+        self.by_sub.remove(&sub);
+        Some(sub)
+    }
+
+    fn tab_for_sub(&self, sub: u64) -> Option<TabId> {
+        self.by_sub.get(&sub).copied()
+    }
+
+    fn clear(&mut self) {
+        self.by_tab.clear();
+        self.by_sub.clear();
+    }
+}
+
+/// A real browser port served by one daemon-facing link thread.
+pub struct BrowserLink {
+    commands: mpsc::Sender<LinkCommand>,
+    subscriptions: mpsc::Sender<SubscriptionCommand>,
+    outbox: Arc<EventQueue>,
+    next_command: AtomicU64,
+    shutdown: watch::Sender<bool>,
+    stopped: AtomicBool,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl BrowserLink {
+    /// Start the browser link thread. It reconnects while the UI is open.
+    pub fn connect(data: &DataDir) -> Self {
+        let (commands, command_rx) = mpsc::channel(COMMAND_CAP);
+        let (subscriptions, subscription_rx) = mpsc::channel(SUB_COMMAND_CAP);
+        let outbox = Arc::new(EventQueue::new());
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let thread_data = data.clone();
+        let thread_outbox = Arc::clone(&outbox);
+        let thread_commands = commands.clone();
+        let thread = std::thread::Builder::new()
+            .name("forge-browser-link".into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(err) => {
+                        tracing::error!(%err, "failed to start browser link runtime");
+                        return;
+                    }
+                };
+                runtime.block_on(run_link(
+                    thread_data,
+                    command_rx,
+                    subscription_rx,
+                    thread_commands,
+                    thread_outbox,
+                    shutdown_rx,
+                ));
+            });
+        let thread = match thread {
+            Ok(thread) => Some(thread),
+            Err(err) => {
+                tracing::error!(%err, "failed to spawn browser link thread");
+                None
+            }
+        };
+        Self {
+            commands,
+            subscriptions,
+            outbox,
+            next_command: AtomicU64::new(1),
+            shutdown,
+            stopped: AtomicBool::new(false),
+            thread,
+        }
+    }
+
+    /// Give the link the egui context it may wake when browser data arrives.
+    pub fn set_repaint_context(&self, ctx: egui::Context) {
+        *self
+            .outbox
+            .repaint
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(ctx);
+    }
+
+    fn next_id(&self) -> BrowserCommandId {
+        BrowserCommandId(self.next_command.fetch_add(1, Ordering::Relaxed))
+    }
+
+    fn issue(&self, build: impl FnOnce(BrowserCommandId) -> LinkCommand) -> BrowserCommandId {
+        let id = self.next_id();
+        let command = build(id);
+        let operation = command.operation();
+        if self.commands.try_send(command).is_err() {
+            self.outbox.push(BrowserPortEvent::Command {
+                id,
+                operation,
+                result: Err("browser command queue full or disconnected".into()),
+            });
+        }
+        id
+    }
+}
+
+impl Drop for BrowserLink {
+    fn drop(&mut self) {
+        if !self.stopped.swap(true, Ordering::SeqCst) {
+            let _ = self.shutdown.send(true);
+            let _ = self.commands.try_send(LinkCommand::Stop);
+        }
+        if let Some(thread) = self.thread.take()
+            && let Err(err) = thread.join()
+        {
+            tracing::warn!(?err, "browser link thread panicked");
+        }
+    }
+}
+
+impl BrowserPort for BrowserLink {
+    fn view(&mut self, project: ProjectId) -> BrowserCommandId {
+        self.issue(|id| LinkCommand::View { id, project })
+    }
+
+    fn control(&mut self, tab: TabId, cmd: ControlCmd) -> BrowserCommandId {
+        self.issue(|id| LinkCommand::Control { id, tab, cmd })
+    }
+
+    fn input(&mut self, tab: TabId, input: BrowserInput) {
+        let _ = self.commands.try_send(LinkCommand::Input { tab, input });
+    }
+
+    fn steer(&mut self, session: SessionId, text: String) -> BrowserCommandId {
+        self.issue(|id| LinkCommand::Steer { id, session, text })
+    }
+
+    fn open_user_tab(&mut self, project: ProjectId, url: Option<HttpUrl>) -> BrowserCommandId {
+        self.issue(|id| LinkCommand::OpenUserTab { id, project, url })
+    }
+
+    fn close_tab(&mut self, tab: TabId) -> BrowserCommandId {
+        self.issue(|id| LinkCommand::CloseTab { id, tab })
+    }
+
+    fn navigate(&mut self, tab: TabId, url: HttpUrl) -> BrowserCommandId {
+        self.issue(|id| LinkCommand::Navigate { id, tab, url })
+    }
+
+    fn set_device(&mut self, tab: TabId, preset: DevicePreset) -> BrowserCommandId {
+        self.issue(|id| LinkCommand::SetDevice { id, tab, preset })
+    }
+
+    fn install_plan(&mut self, dest: PathBuf) -> BrowserCommandId {
+        self.issue(|id| LinkCommand::InstallPlan { id, dest })
+    }
+
+    fn install(&mut self, dest: PathBuf, version: String, c_confirmed: bool) -> BrowserCommandId {
+        self.issue(|id| LinkCommand::Install {
+            id,
+            dest,
+            version,
+            c_confirmed,
+        })
+    }
+
+    fn subscribe(&mut self, tab: TabId, hint: ViewportHint) {
+        let _ = self
+            .subscriptions
+            .try_send(SubscriptionCommand::Subscribe { tab, hint });
+    }
+
+    fn unsubscribe(&mut self, tab: TabId) {
+        let _ = self
+            .subscriptions
+            .try_send(SubscriptionCommand::Unsubscribe { tab });
+    }
+
+    fn drain_events(&mut self, budget: Duration) -> Vec<BrowserPortEvent> {
+        self.outbox.drain(budget)
+    }
+}
+
+async fn run_link(
+    data: DataDir,
+    command_rx: mpsc::Receiver<LinkCommand>,
+    subscription_rx: mpsc::Receiver<SubscriptionCommand>,
+    refresh_tx: mpsc::Sender<LinkCommand>,
+    outbox: Arc<EventQueue>,
+    shutdown: watch::Receiver<bool>,
+) {
+    let state = Arc::new(LinkState::default());
+    let command = tokio::spawn(command_worker(
+        data.clone(),
+        command_rx,
+        Arc::clone(&state),
+        Arc::clone(&outbox),
+        shutdown.clone(),
+    ));
+    let subscription = tokio::spawn(subscription_worker(
+        data.clone(),
+        subscription_rx,
+        refresh_tx.clone(),
+        Arc::clone(&state),
+        Arc::clone(&outbox),
+        shutdown.clone(),
+    ));
+    let durable = tokio::spawn(durable_worker(data, refresh_tx, state, shutdown));
+    let _ = command.await;
+    let _ = subscription.await;
+    let _ = durable.await;
+}
+
+async fn connect_retry(
+    data: &DataDir,
+    name: &str,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Option<Client> {
+    loop {
+        if *shutdown.borrow() {
+            return None;
+        }
+        match Client::connect(data, name).await {
+            Ok(client) => return Some(client),
+            Err(err) => tracing::debug!(%err, client = name, "browser link connect failed"),
+        }
+        tokio::select! {
+            () = tokio::time::sleep(RETRY) => {}
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+async fn command_worker(
+    data: DataDir,
+    mut rx: mpsc::Receiver<LinkCommand>,
+    state: Arc<LinkState>,
+    outbox: Arc<EventQueue>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        let Some(client) = connect_retry(&data, "forge-ui-browser", &mut shutdown).await else {
+            return;
+        };
+        let client = Arc::new(client);
+        if let Some(project) = state.project() {
+            spawn_refresh(
+                Arc::clone(&client),
+                project,
+                Arc::clone(&state),
+                Arc::clone(&outbox),
+            );
+        }
+        loop {
+            tokio::select! {
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        return;
+                    }
+                }
+                () = client.closed() => break,
+                command = rx.recv() => {
+                    let Some(command) = command else { return; };
+                    match command {
+                        LinkCommand::Stop => return,
+                        LinkCommand::RefreshView => {
+                            if let Some(project) = state.project() {
+                                spawn_refresh(
+                                    Arc::clone(&client),
+                                    project,
+                                    Arc::clone(&state),
+                                    Arc::clone(&outbox),
+                                );
+                            }
+                        }
+                        LinkCommand::Input { tab, input } => {
+                            if let Err(err) = client
+                                .browser(None, BrowserRequest::Input { tab, input })
+                                .await
+                            {
+                                tracing::debug!(%err, "browser input was not sent");
+                                break;
+                            }
+                        }
+                        command => {
+                            if let LinkCommand::View { project, .. } = command {
+                                state.set_project(project);
+                            }
+                            tokio::spawn(execute_command(
+                                Arc::clone(&client),
+                                command,
+                                Arc::clone(&state),
+                                Arc::clone(&outbox),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn execute_command(
+    client: Arc<Client>,
+    command: LinkCommand,
+    state: Arc<LinkState>,
+    outbox: Arc<EventQueue>,
+) {
+    let id = command.id();
+    let operation = command.operation();
+    let Some(request) = command.request() else {
+        return;
+    };
+    let result = browser_request(&client, request).await;
+    let mut view = None;
+    if operation == BrowserPortOperation::View
+        && let Ok(BrowserServiceReply::View { view: fresh }) = &result
+    {
+        view = Some(fresh.clone());
+    }
+    let succeeded = result.is_ok();
+    outbox.push(BrowserPortEvent::Command {
+        id,
+        operation,
+        result,
+    });
+    if let Some(view) = view {
+        push_view(&outbox, &state, view);
+    } else if succeeded
+        && !matches!(operation, BrowserPortOperation::InstallPlan)
+        && let Some(project) = state.project()
+    {
+        refresh_view(&client, project, &state, &outbox).await;
+    }
+}
+
+async fn browser_request(
+    client: &Client,
+    request: BrowserRequest,
+) -> Result<BrowserServiceReply, String> {
+    client
+        .browser(None, request)
+        .await
+        .map_err(|err| err.to_string())?
+        .result
+        .map_err(|err| err.to_string())
+}
+
+fn push_view(outbox: &EventQueue, state: &LinkState, view: BrowserView) {
+    state.note_view(&view);
+    outbox.push(BrowserPortEvent::View(view));
+}
+
+fn spawn_refresh(
+    client: Arc<Client>,
+    project: ProjectId,
+    state: Arc<LinkState>,
+    outbox: Arc<EventQueue>,
+) {
+    tokio::spawn(async move {
+        refresh_view(&client, project, &state, &outbox).await;
+    });
+}
+
+async fn refresh_view(client: &Client, project: ProjectId, state: &LinkState, outbox: &EventQueue) {
+    match browser_request(client, BrowserRequest::View { project }).await {
+        Ok(BrowserServiceReply::View { view }) => push_view(outbox, state, view),
+        Ok(other) => tracing::debug!(?other, "unexpected browser view reply"),
+        Err(err) => tracing::debug!(%err, "browser view refresh failed"),
+    }
+}
+
+async fn subscription_worker(
+    data: DataDir,
+    mut rx: mpsc::Receiver<SubscriptionCommand>,
+    refresh_tx: mpsc::Sender<LinkCommand>,
+    state: Arc<LinkState>,
+    outbox: Arc<EventQueue>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut desired: HashMap<TabId, ViewportHint> = HashMap::new();
+    let mut subscriptions = SubscriptionMap::default();
+    loop {
+        let Some(mut client) = connect_retry(&data, "forge-ui-browser-events", &mut shutdown).await
+        else {
+            return;
+        };
+        subscriptions.clear();
+        for (tab, hint) in desired.clone() {
+            subscribe_one(&client, &mut subscriptions, tab, hint).await;
+        }
+        loop {
+            tokio::select! {
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        return;
+                    }
+                }
+                command = rx.recv() => {
+                    let Some(command) = command else { return; };
+                    match command {
+                        SubscriptionCommand::Subscribe { tab, hint } => {
+                            desired.insert(tab, hint);
+                            subscribe_one(&client, &mut subscriptions, tab, hint).await;
+                        }
+                        SubscriptionCommand::Unsubscribe { tab } => {
+                            desired.remove(&tab);
+                            unsubscribe_one(&client, &mut subscriptions, tab).await;
+                        }
+                    }
+                }
+                push = client.next_browser_event() => {
+                    let Ok((sub, _wire_tab, push)) = push else { break; };
+                    let Some(tab) = subscriptions.tab_for_sub(sub) else { continue; };
+                    if matches!(push, BrowserPush::Page { .. }) {
+                        let _ = refresh_tx.try_send(LinkCommand::RefreshView);
+                    }
+                    if matches!(push, BrowserPush::Dropped) {
+                        if let Some(hint) = desired.get(&tab).copied() {
+                            subscribe_one(&client, &mut subscriptions, tab, hint).await;
+                        }
+                        continue;
+                    }
+                    for event in map_browser_push(tab, push, &state) {
+                        outbox.push(event);
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn subscribe_one(
+    client: &Client,
+    subscriptions: &mut SubscriptionMap,
+    tab: TabId,
+    hint: ViewportHint,
+) {
+    if let Some(old) = subscriptions.remove_tab(tab) {
+        let _ = client
+            .browser(None, BrowserRequest::Unsubscribe { sub: old })
+            .await;
+    }
+    match client
+        .browser(None, BrowserRequest::Subscribe { tab, hint })
+        .await
+    {
+        Ok(response) => match response.result {
+            Ok(BrowserServiceReply::Subscribed { sub }) => subscriptions.insert(tab, sub),
+            Ok(other) => tracing::debug!(?other, "unexpected browser subscribe reply"),
+            Err(err) => tracing::debug!(%err, "browser subscribe failed"),
+        },
+        Err(err) => tracing::debug!(%err, "browser subscribe request failed"),
+    }
+}
+
+async fn unsubscribe_one(client: &Client, subscriptions: &mut SubscriptionMap, tab: TabId) {
+    if let Some(sub) = subscriptions.remove_tab(tab)
+        && let Err(err) = client
+            .browser(None, BrowserRequest::Unsubscribe { sub })
+            .await
+    {
+        tracing::debug!(%err, "browser unsubscribe failed");
+    }
+}
+
+async fn durable_worker(
+    data: DataDir,
+    refresh_tx: mpsc::Sender<LinkCommand>,
+    state: Arc<LinkState>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        let Some(mut client) =
+            connect_retry(&data, "forge-ui-browser-durable", &mut shutdown).await
+        else {
+            return;
+        };
+        let Ok(status) = client.status().await else {
+            continue;
+        };
+        if let Err(err) = client.subscribe(status.last_seq, None).await {
+            tracing::debug!(%err, "browser durable subscribe failed");
+            continue;
+        }
+        loop {
+            tokio::select! {
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        return;
+                    }
+                }
+                event = client.next_event() => {
+                    let Ok((_sub, event)) = event else { break; };
+                    if durable_browser_project(&event).is_some()
+                        && durable_browser_project(&event) == state.project()
+                    {
+                        let _ = refresh_tx.try_send(LinkCommand::RefreshView);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn durable_browser_project(event: &Event) -> Option<ProjectId> {
+    if !matches!(
+        event.kind.as_str(),
+        "browser.step" | "browser.tab" | "browser.control"
+    ) {
+        return None;
+    }
+    event
+        .topic
+        .as_str()
+        .strip_prefix("project:")
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .map(ProjectId)
+}
+
+fn map_browser_push(tab: TabId, push: BrowserPush, state: &LinkState) -> Vec<BrowserPortEvent> {
+    match push {
+        BrowserPush::Frame { seq, jpeg, .. } => match decode_jpeg(&jpeg) {
+            Ok(image) => vec![BrowserPortEvent::Frame { tab, seq, image }],
+            Err(err) => {
+                tracing::debug!(%err, "dropped undecodable browser frame");
+                Vec::new()
+            }
+        },
+        BrowserPush::Console(line) => vec![BrowserPortEvent::Console { tab, line }],
+        BrowserPush::Net(row) => vec![BrowserPortEvent::Network { tab, row }],
+        BrowserPush::Steer { read_at } => state
+            .session_for(tab)
+            .map(|session| vec![BrowserPortEvent::Steer { session, read_at }])
+            .unwrap_or_default(),
+        BrowserPush::Page { .. } | BrowserPush::Dropped => Vec::new(),
+    }
+}
+
+fn decode_jpeg(jpeg: &forge_core::browser::FrameBytes) -> Result<egui::ColorImage, String> {
+    let image = image::load_from_memory_with_format(jpeg.as_slice(), image::ImageFormat::Jpeg)
+        .map_err(|err| err.to_string())?
+        .into_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    Ok(egui::ColorImage::from_rgba_unmultiplied(size, &image))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forge_core::browser::{BrowserTabView, ConsoleLine, Control, TabOwner};
+    use std::io::Cursor;
+
+    fn jpeg(color: [u8; 3]) -> Vec<u8> {
+        let mut raw = Vec::new();
+        {
+            let mut cursor = Cursor::new(&mut raw);
+            let rgb = image::RgbImage::from_pixel(2, 2, image::Rgb(color));
+            image::DynamicImage::ImageRgb8(rgb)
+                .write_to(&mut cursor, image::ImageFormat::Jpeg)
+                .expect("encode jpeg");
+        }
+        raw
+    }
+
+    fn image(color: [u8; 3]) -> egui::ColorImage {
+        decode_jpeg(&forge_core::browser::FrameBytes::new(jpeg(color))).expect("decode jpeg")
+    }
+
+    #[test]
+    fn frame_decodes_to_color_image() {
+        let image = image([240, 20, 10]);
+        assert_eq!(image.resolution(), [2, 2]);
+    }
+
+    #[test]
+    fn frame_queue_keeps_only_the_newest_frame_per_tab() {
+        let queue = EventQueue::new();
+        queue.push(BrowserPortEvent::Frame {
+            tab: TabId(1),
+            seq: 1,
+            image: image([255, 0, 0]),
+        });
+        queue.push(BrowserPortEvent::Frame {
+            tab: TabId(1),
+            seq: 2,
+            image: image([0, 255, 0]),
+        });
+        queue.push(BrowserPortEvent::Console {
+            tab: TabId(1),
+            line: ConsoleLine {
+                seq: 1,
+                level: "log".into(),
+                text: "hello".into(),
+                at_ms: 1,
+            },
+        });
+        let events = queue.drain(Duration::from_secs(1));
+        assert_eq!(events.len(), 2);
+        assert!(matches!(&events[0], BrowserPortEvent::Frame { seq: 2, .. }));
+        assert!(matches!(events[1], BrowserPortEvent::Console { .. }));
+    }
+
+    #[test]
+    fn subscription_map_routes_sub_ids_to_tabs() {
+        let mut map = SubscriptionMap::default();
+        map.insert(TabId(7), 42);
+        assert_eq!(map.tab_for_sub(42), Some(TabId(7)));
+        assert_eq!(map.remove_tab(TabId(7)), Some(42));
+        assert_eq!(map.tab_for_sub(42), None);
+    }
+
+    #[test]
+    fn durable_browser_event_triggers_only_browser_project_refresh() {
+        let event = Event {
+            seq: forge_core::EventSeq(1),
+            at_ms: 1,
+            topic: forge_core::Topic::project(ProjectId(5)),
+            kind: "browser.step".into(),
+            payload: serde_json::json!({}),
+        };
+        assert_eq!(durable_browser_project(&event), Some(ProjectId(5)));
+        let mut other = event.clone();
+        other.kind = "session.status".into();
+        assert_eq!(durable_browser_project(&other), None);
+    }
+
+    #[test]
+    fn steer_push_uses_the_session_observed_in_the_view() {
+        let state = LinkState::default();
+        let tab = TabId(3);
+        state.note_view(&BrowserView {
+            installed_version: None,
+            phase: forge_core::browser::BrowserPhase::Running { tabs: 1 },
+            tabs: vec![BrowserTabView {
+                id: tab,
+                owner: TabOwner::Agent {
+                    session: SessionId(9),
+                },
+                control: Control::Agent,
+                url: "https://example.com".into(),
+                title: "example".into(),
+                device: DevicePreset::Desktop,
+            }],
+            steps: Vec::new(),
+        });
+        let events = map_browser_push(tab, BrowserPush::Steer { read_at: Some(44) }, &state);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            events[0],
+            BrowserPortEvent::Steer {
+                session: SessionId(9),
+                read_at: Some(44),
+            }
+        ));
+    }
+}

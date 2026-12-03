@@ -535,6 +535,14 @@ impl Shell {
                 self.browser = Some(BrowserPane::sample());
             } else {
                 self.browser = Some(BrowserPane::new());
+                if let (Some(pane), Some(port), Some(project)) = (
+                    self.browser.as_mut(),
+                    self.browser_port.as_mut(),
+                    self.state.project.as_ref().map(|project| project.id),
+                ) && pane.take_view_needed()
+                {
+                    port.view(project);
+                }
             }
         }
         if title.dev_clicked
