@@ -504,7 +504,8 @@ pub fn show_composer(
                 if focus {
                     response.request_focus();
                 }
-                let enter = ui.input(|i| i.key_pressed(Key::Enter) && response.has_focus());
+                let composer_focused = response.has_focus();
+                let enter = composer_focused && ui.input(|i| i.key_pressed(Key::Enter));
                 let shift = ui.input(|i| i.modifiers.shift);
                 if enter
                     && enter_action(shift) == EnterAction::Send

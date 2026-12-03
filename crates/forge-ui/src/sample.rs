@@ -180,6 +180,7 @@ pub fn sample_state() -> AgentState {
     ];
     state.selected = Some(SessionId(1));
     state.engines = engines();
+    state.ui_for(SessionId(1)).transcript_load = crate::agent::state::TranscriptLoad::Loaded;
     let events = sample_events(SessionId(1));
     for event in &events {
         state.apply(&crate::agent::port::PortEvent::Daemon(event.clone()));
