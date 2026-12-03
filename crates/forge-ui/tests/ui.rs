@@ -1,21 +1,180 @@
 //! Headless tests for the theme, the title bar and the shipped copy. No GPU: egui runs
 //! `Context::run_ui` with hand-made input.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use egui::load::{ImagePoll, SizeHint};
-use egui::{Color32, Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+use egui::{
+    Color32, Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2,
+};
+use forge_ui::agent::{AgentPort, DRAIN_MAX_EVENTS, FakePort, PortEvent};
+use forge_ui::chrome::{self, ChromeLayout, ChromeRegion, WindowButton};
 use forge_ui::theme::{font_regular, font_semibold};
 use forge_ui::{AppKind, Shell, ShellOutput, Theme, copy, icons, project_menu};
 
 const DESIGN_MD: &str = include_str!("../../../docs/DESIGN.md");
+const TOKENS_CSS: &str = include_str!("../../../design/tokens.css");
 
 fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
 // ---------------------------------------------------------------- theme
+
+fn css_hex(color: Color32) -> String {
+    assert_eq!(color.a(), 255, "token colours are opaque");
+    format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())
+}
+
+fn css_number(value: f32) -> String {
+    let mut s = format!("{value:.3}");
+    while s.contains('.') && s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.pop();
+    }
+    s
+}
+
+fn css_tokens() -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for line in TOKENS_CSS.lines() {
+        let line = line.split("/*").next().unwrap_or_default().trim();
+        if !line.starts_with("--") {
+            continue;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim_start_matches("--").to_owned();
+        if ["color-", "syntax-", "radius-", "space-", "size-", "text-"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        {
+            out.insert(name, value.trim().trim_end_matches(';').trim().to_owned());
+        }
+    }
+    out
+}
+
+#[test]
+fn tokens_css_matches_theme() {
+    let theme = Theme::forge_dark();
+    let c = theme.colors;
+    let s = theme.syntax;
+    let mut expected = BTreeMap::new();
+    macro_rules! color {
+        ($name:literal, $value:expr) => {
+            expected.insert($name.to_owned(), css_hex($value));
+        };
+    }
+    macro_rules! number {
+        ($name:literal, $value:expr, $unit:literal) => {
+            expected.insert(
+                $name.to_owned(),
+                format!("{}{}", css_number($value as f32), $unit),
+            );
+        };
+    }
+
+    color!("color-bg", c.bg);
+    color!("color-panel", c.panel);
+    color!("color-surface", c.surface);
+    color!("color-surface-2", c.surface_2);
+    color!("color-hover", c.hover);
+    color!("color-selected", c.selected);
+    color!("color-border", c.border);
+    color!("color-border-strong", c.border_strong);
+    color!("color-border-focus", c.border_focus);
+    color!("color-text", c.text);
+    color!("color-text-2", c.text_2);
+    color!("color-text-muted", c.text_muted);
+    color!("color-ok", c.ok);
+    color!("color-warn", c.warn);
+    color!("color-error", c.error);
+    color!("color-review", c.review);
+    color!("color-primary-bg", c.primary_bg);
+    color!("color-primary-text", c.primary_text);
+    color!("color-ember", c.ember);
+    color!("color-ember-light", c.ember_light);
+    color!("color-bone", c.bone);
+    color!("color-seg-bg", c.seg_bg);
+    color!("color-text-strong", c.text_strong);
+    color!("color-hover-strong", c.hover_strong);
+    color!("color-text-disabled", c.text_disabled);
+    expected.insert("color-shadow".to_owned(), "rgba(0, 0, 0, 0.5)".to_owned());
+    color!("color-dot-idle", c.dot_idle);
+    color!("color-engine-claude", c.engine_claude);
+    color!("color-thinking", c.thinking);
+
+    color!("syntax-keyword", s.keyword);
+    color!("syntax-string", s.string);
+    color!("syntax-function", s.function);
+    color!("syntax-text", s.text);
+    color!("syntax-comment", s.comment);
+    color!("syntax-number", s.number);
+
+    number!("radius-6", theme.radii.r6, "px");
+    number!("radius-7", theme.radii.r7, "px");
+    number!("radius-8", theme.radii.r8, "px");
+    number!("radius-9", theme.radii.r9, "px");
+    number!("radius-10", theme.radii.r10, "px");
+    number!("radius-12", theme.radii.r12, "px");
+    number!("space-2", theme.space.s2, "px");
+    number!("space-4", theme.space.s4, "px");
+    number!("space-6", theme.space.s6, "px");
+    number!("space-8", theme.space.s8, "px");
+    number!("space-10", theme.space.s10, "px");
+    number!("space-12", theme.space.s12, "px");
+    number!("space-14", theme.space.s14, "px");
+    number!("space-16", theme.space.s16, "px");
+    number!("space-18", theme.space.s18, "px");
+    number!("space-22", theme.space.s22, "px");
+
+    number!("size-title-bar", theme.sizes.title_bar, "px");
+    number!("size-activity-bar", theme.sizes.activity_bar, "px");
+    number!("size-status-bar", theme.sizes.status_bar, "px");
+    number!("size-button", theme.sizes.button, "px");
+    number!("size-icon-button", theme.sizes.icon_button, "px");
+    number!("size-sidebar", theme.sizes.sidebar, "px");
+    number!("size-right-panel", theme.sizes.right_panel, "px");
+    number!(
+        "size-composer-max-width",
+        theme.sizes.composer_max_width,
+        "px"
+    );
+    number!("size-title-button-width", theme.sizes.title_btn_w, "px");
+    number!("size-context-ring", theme.sizes.ring, "px");
+    number!("size-send-button", theme.sizes.send_btn, "px");
+    number!("size-small-button", theme.sizes.small_btn, "px");
+    number!("size-chip-dot-small", theme.sizes.chip_dot_small, "px");
+    number!("size-chip-dot", theme.sizes.chip_dot, "px");
+    number!("size-chip-dot-large", theme.sizes.chip_dot_large, "px");
+
+    number!("text-base", theme.text.base, "px");
+    number!("text-dense", theme.text.dense, "px");
+    number!("text-small", theme.text.small, "px");
+    number!("text-meta", theme.text.meta, "px");
+    number!("text-session-title", theme.text.session_title, "px");
+    number!("text-page-title", theme.text.page_title, "px");
+    number!("text-mono", theme.text.mono, "px");
+    number!("text-micro", theme.text.micro, "px");
+    number!("text-line", theme.text.line, "");
+    number!("text-chip", theme.text.chip, "px");
+    number!("text-chip-small", theme.text.chip_small, "px");
+
+    let css = css_tokens();
+    assert_eq!(
+        css.len(),
+        77,
+        "token count changed; update the Rust comparison"
+    );
+    assert_eq!(css, expected);
+}
 
 /// Hex values (`#RRGGBB`) found in one table cell, in order.
 fn hexes(cell: &str) -> Vec<u32> {
@@ -150,8 +309,16 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::with_shell(Shell::new)
+    }
+
+    fn sample() -> Self {
+        Self::with_shell(Shell::new_sample)
+    }
+
+    fn with_shell(make: fn(&Context) -> Shell) -> Self {
         let ctx = Context::default();
-        let shell = Shell::new(&ctx);
+        let shell = make(&ctx);
         Self {
             ctx,
             shell,
@@ -195,33 +362,124 @@ impl Harness {
 }
 
 #[test]
-fn title_bar_is_40px_with_three_apps() {
-    let mut h = Harness::new();
+fn title_bar_is_40px_with_all_canvas_controls() {
+    let mut h = Harness::sample();
     h.frame(vec![]);
     let out = h.frame(vec![]);
-    assert_eq!(out.title_bar.rect.height(), 40.0, "title bar height");
-    assert_eq!(out.title_bar.rect.width(), 1440.0);
+    let bar = out.title_bar;
+    assert_eq!(bar.rect.height(), 40.0, "title bar height");
+    assert_eq!(bar.rect.width(), 1440.0);
     assert_eq!(out.app, AppKind::Code);
-    for (rect, kind) in out.title_bar.app_rects.iter().zip(AppKind::ALL) {
+
+    let mut controls = vec![
+        bar.project_button,
+        bar.branch_chip,
+        bar.search,
+        bar.agents_chip,
+        bar.browser,
+        bar.settings,
+    ];
+    controls.extend(bar.app_rects);
+    controls.extend(bar.mode_rects);
+    controls.extend(bar.layout_rects);
+    controls.extend(bar.window_buttons);
+    for rect in controls {
         assert!(
-            rect.is_finite() && rect.width() > 40.0,
-            "{kind:?} rect {rect:?}"
+            rect.is_finite() && rect.width() > 0.0 && rect.height() > 0.0,
+            "bad control {rect:?}"
         );
         assert!(
-            out.title_bar.rect.contains_rect(*rect),
-            "{kind:?} outside the bar"
+            bar.rect.contains_rect(rect),
+            "control outside the bar: {rect:?}"
         );
     }
-    // Left to right: Code, SEO, Automations, no overlaps.
-    let r = out.title_bar.app_rects;
-    assert!(r[0].right() <= r[1].left() + 0.01 && r[1].right() <= r[2].left() + 0.01);
 
-    let seo = h.click(r[1].center());
-    assert_eq!(seo.app, AppKind::Seo, "clicking SEO switches the app");
-    let auto = h.click(r[2].center());
-    assert_eq!(auto.app, AppKind::Automations);
-    let code = h.click(r[0].center());
-    assert_eq!(code.app, AppKind::Code);
+    let apps = bar.app_rects;
+    assert!(apps[0].right() <= apps[1].left() + 0.01 && apps[1].right() <= apps[2].left() + 0.01);
+    assert!(bar.mode_rects[0].right() <= bar.mode_rects[1].left() + 0.01);
+    assert_eq!(bar.window_buttons.map(|r| r.width()), [46.0, 46.0, 46.0]);
+    assert!(bar.window_buttons[0].right() <= bar.window_buttons[1].left() + 0.01);
+    assert!(bar.window_buttons[1].right() <= bar.window_buttons[2].left() + 0.01);
+    assert_eq!(bar.window_buttons[2].right(), bar.rect.right());
+
+    // Later-milestone app destinations render, but do not switch yet.
+    assert_eq!(h.click(apps[1].center()).app, AppKind::Code);
+    assert_eq!(h.click(apps[2].center()).app, AppKind::Code);
+}
+
+#[test]
+fn region_at_resize_drag_and_buttons() {
+    use egui::ResizeDirection as R;
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
+    let title_bar = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 40.0));
+    let buttons = [
+        Rect::from_min_size(pos2(1302.0, 0.0), vec2(46.0, 40.0)),
+        Rect::from_min_size(pos2(1348.0, 0.0), vec2(46.0, 40.0)),
+        Rect::from_min_size(pos2(1394.0, 0.0), vec2(46.0, 40.0)),
+    ];
+    let control = Rect::from_min_size(pos2(200.0, 7.0), vec2(80.0, 26.0));
+    let layout = ChromeLayout {
+        window,
+        title_bar,
+        window_buttons: buttons,
+        controls: &[control],
+    };
+    let region = |x, y| chrome::region_at(pos2(x, y), &layout, false);
+    assert_eq!(region(700.0, 20.0), ChromeRegion::Drag);
+    assert_eq!(region(210.0, 20.0), ChromeRegion::Content);
+    assert_eq!(region(700.0, 100.0), ChromeRegion::Content);
+    assert_eq!(
+        region(1320.0, 20.0),
+        ChromeRegion::WindowButton(WindowButton::Minimize)
+    );
+    assert_eq!(
+        region(1370.0, 20.0),
+        ChromeRegion::WindowButton(WindowButton::Maximize)
+    );
+    assert_eq!(
+        region(1410.0, 20.0),
+        ChromeRegion::WindowButton(WindowButton::Close)
+    );
+    assert_eq!(region(2.0, 2.0), ChromeRegion::Resize(R::NorthWest));
+    assert_eq!(
+        chrome::resize_direction_at(pos2(1438.0, 2.0), window, false),
+        Some(R::NorthEast)
+    );
+    assert_eq!(region(2.0, 8.0), ChromeRegion::Resize(R::NorthWest));
+    assert_eq!(region(2.0, 898.0), ChromeRegion::Resize(R::SouthWest));
+    assert_eq!(region(1438.0, 898.0), ChromeRegion::Resize(R::SouthEast));
+    assert_eq!(region(700.0, 2.0), ChromeRegion::Resize(R::North));
+    assert_eq!(region(700.0, 898.0), ChromeRegion::Resize(R::South));
+    assert_eq!(region(2.0, 400.0), ChromeRegion::Resize(R::West));
+    assert_eq!(region(1438.0, 400.0), ChromeRegion::Resize(R::East));
+}
+
+#[test]
+fn maximized_hides_resize_border() {
+    let window = Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0));
+    for pos in [
+        pos2(2.0, 2.0),
+        pos2(700.0, 2.0),
+        pos2(2.0, 400.0),
+        pos2(1438.0, 400.0),
+        pos2(1438.0, 898.0),
+    ] {
+        assert_eq!(chrome::resize_direction_at(pos, window, true), None);
+        assert!(chrome::resize_direction_at(pos, window, false).is_some());
+    }
+}
+
+#[test]
+fn fake_port_drains_in_budget() {
+    let mut port = FakePort::new();
+    for _ in 0..(DRAIN_MAX_EVENTS + 44) {
+        port.push_event(PortEvent::Connection(
+            forge_ui::agent::PortConnection::Connecting,
+        ));
+    }
+    let drained = port.drain_events(Duration::from_millis(50));
+    assert_eq!(drained.len(), DRAIN_MAX_EVENTS);
+    assert_eq!(port.pending_events(), 44);
 }
 
 #[test]

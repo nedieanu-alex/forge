@@ -44,6 +44,35 @@ pub struct Colors {
     pub text_disabled: Color32,
     /// Drop shadow colour of popups.
     pub shadow: Color32,
+    /// Dot of an idle session in the Earlier list.
+    pub dot_idle: Color32,
+    /// Claude's engine dot in the composer engine chip.
+    pub engine_claude: Color32,
+    /// Collapsed thinking lines in a transcript.
+    pub thinking: Color32,
+}
+
+impl Colors {
+    /// User-message bubble fill. The canvas uses the strong hover token for it.
+    pub fn user_bubble(&self) -> Color32 {
+        self.hover_strong
+    }
+
+    /// Transcript card fill. The canvas uses the segmented-control token for it.
+    pub fn card_bg(&self) -> Color32 {
+        self.seg_bg
+    }
+}
+
+/// Syntax highlighting colours (code blocks and, later, the editor).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyntaxColors {
+    pub keyword: Color32,
+    pub string: Color32,
+    pub function: Color32,
+    pub text: Color32,
+    pub comment: Color32,
+    pub number: Color32,
 }
 
 /// Corner radii in points.
@@ -80,6 +109,19 @@ pub struct Sizes {
     pub status_bar: f32,
     pub button: f32,
     pub icon_button: f32,
+    pub sidebar: f32,
+    pub right_panel: f32,
+    pub composer_max_width: f32,
+    pub title_btn_w: f32,
+    pub ring: f32,
+    pub send_btn: f32,
+    pub small_btn: f32,
+    /// Agents-running chip dot.
+    pub chip_dot_small: f32,
+    /// Session status dot.
+    pub chip_dot: f32,
+    /// Engine dot in composer chips.
+    pub chip_dot_large: f32,
 }
 
 /// Type sizes in points.
@@ -96,24 +138,36 @@ pub struct TextSizes {
     pub micro: f32,
     /// Line height as a multiple of the font size (canvas: 1.45).
     pub line: f32,
+    /// Chip text (same size as metadata, named for the component).
+    pub chip: f32,
+    /// Small chip text, for role chips in the Heads panel.
+    pub chip_small: f32,
 }
 
 /// All tokens of one theme.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     pub colors: Colors,
+    pub syntax: SyntaxColors,
     pub radii: Radii,
     pub space: Spacing,
     pub sizes: Sizes,
     pub text: TextSizes,
 }
 
+/// Font family name for Inter Medium (500).
+pub const FONT_MEDIUM: &str = "Inter-Medium";
 /// Font family name for Inter SemiBold (600).
 pub const FONT_SEMIBOLD: &str = "Inter-SemiBold";
 
 /// Inter Regular (400) at `size` points.
 pub fn font_regular(size: f32) -> FontId {
     FontId::proportional(size)
+}
+
+/// Inter Medium (500) at `size` points.
+pub fn font_medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(FONT_MEDIUM.into()))
 }
 
 /// Inter SemiBold (600) at `size` points.
@@ -152,6 +206,17 @@ impl Theme {
                 hover_strong: hex(0x1C1C1E),
                 text_disabled: hex(0x6B6B72),
                 shadow: Color32::from_black_alpha(128),
+                dot_idle: hex(0x3F3F46),
+                engine_claude: hex(0xE8875B),
+                thinking: hex(0x8E8E95),
+            },
+            syntax: SyntaxColors {
+                keyword: hex(0xC4A7E7),
+                string: hex(0x9CCFD8),
+                function: hex(0xEBBCBA),
+                text: hex(0xE0DEF4),
+                comment: hex(0x6E6A86),
+                number: hex(0xF6C177),
             },
             radii: Radii {
                 r6: 6,
@@ -179,6 +244,16 @@ impl Theme {
                 status_bar: 24.0,
                 button: 28.0,
                 icon_button: 30.0,
+                sidebar: 250.0,
+                right_panel: 430.0,
+                composer_max_width: 700.0,
+                title_btn_w: 46.0,
+                ring: 20.0,
+                send_btn: 28.0,
+                small_btn: 26.0,
+                chip_dot_small: 6.0,
+                chip_dot: 7.0,
+                chip_dot_large: 8.0,
             },
             text: TextSizes {
                 base: 13.0,
@@ -190,6 +265,8 @@ impl Theme {
                 mono: 13.0,
                 micro: 11.0,
                 line: 1.45,
+                chip: 11.5,
+                chip_small: 10.5,
             },
         }
     }
@@ -197,8 +274,12 @@ impl Theme {
     /// Install the embedded fonts (no egui default fonts are compiled in).
     pub fn install_fonts(ctx: &egui::Context) {
         let mut fonts = FontDefinitions::empty();
-        let faces: [(&str, &'static [u8]); 3] = [
+        let faces: [(&str, &'static [u8]); 4] = [
             ("Inter", include_bytes!("../assets/fonts/Inter-Regular.ttf")),
+            (
+                FONT_MEDIUM,
+                include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+            ),
             (
                 FONT_SEMIBOLD,
                 include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
@@ -222,8 +303,12 @@ impl Theme {
             vec!["JetBrainsMono".to_owned(), "Inter".to_owned()],
         );
         fonts.families.insert(
+            FontFamily::Name(FONT_MEDIUM.into()),
+            vec![FONT_MEDIUM.to_owned(), "Inter".to_owned()],
+        );
+        fonts.families.insert(
             FontFamily::Name(FONT_SEMIBOLD.into()),
-            vec![FONT_SEMIBOLD.to_owned()],
+            vec![FONT_SEMIBOLD.to_owned(), "Inter".to_owned()],
         );
         ctx.set_fonts(fonts);
     }

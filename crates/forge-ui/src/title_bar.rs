@@ -1,22 +1,35 @@
-//! The 40 px title bar: logo, app switch, project menu (`design/canvases/Main.dc.html`).
+//! The merged 40 px frameless title bar (`design/canvases/Main.dc.html`).
 
 use std::sync::Arc;
 
 use egui::{
-    CornerRadius, CursorIcon, Frame, Galley, Margin, Panel, Rect, Role, Sense, Stroke, StrokeKind,
-    Ui, WidgetInfo, pos2, vec2,
+    Color32, CornerRadius, CursorIcon, Frame, Galley, Margin, Panel, Rect, Sense, Stroke,
+    StrokeKind, Ui, ViewportCommand, pos2, vec2,
 };
 
 use crate::copy;
 use crate::icons::{self, Icon};
 use crate::project_menu;
 use crate::shell::AppKind;
-use crate::theme::{Theme, font_regular, font_semibold};
+use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
-/// Icon size in the app switch and the project chevron.
 const ICON: f32 = 13.0;
-/// Logo size.
+const LARGE_ICON: f32 = 16.0;
 const LOGO: f32 = 20.0;
+const SEARCH_HEIGHT: f32 = 26.0;
+const CHIP_HEIGHT: f32 = 24.0;
+const AGENTIC_MODE_WIDTH: f32 = 61.0;
+const IDE_MODE_WIDTH: f32 = 39.0;
+
+/// Inputs the title bar reads or changes.
+pub struct TitleBarInput<'a> {
+    pub app: &'a mut AppKind,
+    pub project_name: Option<&'a str>,
+    pub branch: Option<&'a str>,
+    pub agents_running: usize,
+    pub left_visible: &'a mut bool,
+    pub right_visible: &'a mut bool,
+}
 
 /// Where the title bar's interactive parts ended up this frame.
 #[derive(Clone, Copy, Debug)]
@@ -25,8 +38,26 @@ pub struct TitleBarOutput {
     pub rect: Rect,
     /// One rect per app switch item, in `AppKind::ALL` order.
     pub app_rects: [Rect; 3],
-    /// The "No project" button.
+    /// The project chip/button.
     pub project_button: Rect,
+    /// The branch chip.
+    pub branch_chip: Rect,
+    /// Agentic and IDE mode switch items.
+    pub mode_rects: [Rect; 2],
+    /// The search palette placeholder.
+    pub search: Rect,
+    /// The agents-running chip.
+    pub agents_chip: Rect,
+    /// Browser, left, bottom and right layout buttons.
+    pub browser: Rect,
+    /// Left, bottom and right layout buttons.
+    pub layout_rects: [Rect; 3],
+    /// Settings button.
+    pub settings: Rect,
+    /// Minimise, maximise and close in that order.
+    pub window_buttons: [Rect; 3],
+    /// Rects of enabled controls. Hit-test code treats every other part of the bar as drag space.
+    pub control_rects: [Rect; 13],
 }
 
 fn app_icon(kind: AppKind) -> Icon {
@@ -37,62 +68,207 @@ fn app_icon(kind: AppKind) -> Icon {
     }
 }
 
-fn text(ui: &Ui, s: &str, font: egui::FontId, color: egui::Color32) -> Arc<Galley> {
+fn text(ui: &Ui, s: &str, font: egui::FontId, color: Color32) -> Arc<Galley> {
     ui.painter().layout_no_wrap(s.to_owned(), font, color)
 }
 
-/// Show the title bar and let the user switch the active app.
-pub fn title_bar(ui: &mut Ui, theme: &Theme, app: &mut AppKind) -> TitleBarOutput {
-    let c = theme.colors;
-    let frame = Frame::new()
-        .fill(c.panel)
-        .inner_margin(Margin::symmetric(theme.space.s10 as i8, 0));
-    let mut app_rects = [Rect::NOTHING; 3];
-    let mut project_button = Rect::NOTHING;
-    let response = Panel::top("forge_title_bar")
-        .exact_size(theme.sizes.title_bar)
-        .show_separator_line(false)
-        .frame(frame)
-        .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = theme.space.s8;
-                let (logo, _) = ui.allocate_exact_size(vec2(LOGO, LOGO), Sense::hover());
-                icons::LOGO.paint(ui, logo, c.text_strong);
-                app_rects = app_switch(ui, theme, app);
-                project_button = project_button_ui(ui, theme);
-            });
-        });
-    let rect = response.response.rect;
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        Stroke::new(1.0, c.border),
+fn galley_at(ui: &Ui, rect: Rect, x: f32, g: Arc<Galley>, color: Color32) {
+    let y = rect.center().y - g.size().y / 2.0;
+    ui.painter().galley(pos2(x, y), g, color);
+}
+
+fn line(ui: &Ui, a: egui::Pos2, b: egui::Pos2, color: Color32) {
+    ui.painter().line_segment([a, b], Stroke::new(1.4, color));
+}
+
+fn draw_branch_icon(ui: &Ui, rect: Rect, color: Color32) {
+    let c = vec2(rect.width(), rect.height());
+    let p = rect.min;
+    for center in [
+        pos2(p.x + c.x * 0.25, p.y + c.y * 0.25),
+        pos2(p.x + c.x * 0.25, p.y + c.y * 0.78),
+        pos2(p.x + c.x * 0.75, p.y + c.y * 0.28),
+    ] {
+        ui.painter()
+            .circle_stroke(center, c.x * 0.14, Stroke::new(1.2, color));
+    }
+    line(
+        ui,
+        pos2(p.x + c.x * 0.25, p.y + c.y * 0.38),
+        pos2(p.x + c.x * 0.25, p.y + c.y * 0.64),
+        color,
     );
-    TitleBarOutput {
-        rect,
-        app_rects,
-        project_button,
+    line(
+        ui,
+        pos2(p.x + c.x * 0.33, p.y + c.y * 0.54),
+        pos2(p.x + c.x * 0.66, p.y + c.y * 0.35),
+        color,
+    );
+}
+
+fn draw_search_icon(ui: &Ui, rect: Rect, color: Color32) {
+    ui.painter().circle_stroke(
+        rect.center() - vec2(1.5, 1.5),
+        rect.width() * 0.27,
+        Stroke::new(1.4, color),
+    );
+    line(
+        ui,
+        rect.center() + vec2(1.2, 1.2),
+        rect.right_bottom() - vec2(2.0, 2.0),
+        color,
+    );
+}
+
+fn draw_browser_icon(ui: &Ui, rect: Rect, color: Color32) {
+    ui.painter()
+        .circle_stroke(rect.center(), rect.width() * 0.39, Stroke::new(1.3, color));
+    ui.painter().line_segment(
+        [
+            pos2(rect.left() + 2.0, rect.center().y),
+            pos2(rect.right() - 2.0, rect.center().y),
+        ],
+        Stroke::new(1.1, color),
+    );
+    ui.painter().line_segment(
+        [
+            pos2(rect.center().x, rect.top() + 2.0),
+            pos2(rect.center().x, rect.bottom() - 2.0),
+        ],
+        Stroke::new(1.1, color),
+    );
+}
+
+fn draw_layout_icon(ui: &Ui, rect: Rect, color: Color32, kind: usize) {
+    let inset = 2.0;
+    let r = rect.shrink(inset);
+    ui.painter().rect_stroke(
+        r,
+        CornerRadius::same(2),
+        Stroke::new(1.2, color),
+        StrokeKind::Inside,
+    );
+    match kind {
+        0 => ui.painter().vline(
+            r.left() + r.width() / 3.0,
+            r.y_range(),
+            Stroke::new(1.1, color),
+        ),
+        1 => ui.painter().hline(
+            r.x_range(),
+            r.bottom() - r.height() / 3.0,
+            Stroke::new(1.1, color),
+        ),
+        _ => ui.painter().vline(
+            r.right() - r.width() / 3.0,
+            r.y_range(),
+            Stroke::new(1.1, color),
+        ),
+    };
+}
+
+fn draw_settings_icon(ui: &Ui, rect: Rect, color: Color32) {
+    let center = rect.center();
+    ui.painter()
+        .circle_stroke(center, 3.0, Stroke::new(1.3, color));
+    for i in 0..8 {
+        let angle = i as f32 * std::f32::consts::TAU / 8.0;
+        let d = vec2(angle.cos(), angle.sin());
+        line(ui, center + d * 5.0, center + d * 6.6, color);
     }
 }
 
-/// The `Code | SEO | Automations` segmented control.
-fn app_switch(ui: &mut Ui, theme: &Theme, app: &mut AppKind) -> [Rect; 3] {
+fn draw_window_icon(ui: &Ui, rect: Rect, color: Color32, kind: usize, maximized: bool) {
+    let c = rect.center();
+    match kind {
+        0 => line(ui, c - vec2(4.0, 0.0), c + vec2(4.0, 0.0), color),
+        1 if maximized => {
+            let a = Rect::from_center_size(c - vec2(1.5, -1.5), vec2(7.0, 7.0));
+            let b = Rect::from_center_size(c + vec2(1.5, -1.5), vec2(7.0, 7.0));
+            ui.painter().rect_stroke(
+                b,
+                CornerRadius::ZERO,
+                Stroke::new(1.2, color),
+                StrokeKind::Inside,
+            );
+            ui.painter().rect_stroke(
+                a,
+                CornerRadius::ZERO,
+                Stroke::new(1.2, color),
+                StrokeKind::Inside,
+            );
+        }
+        1 => {
+            let r = Rect::from_center_size(c, vec2(8.0, 8.0));
+            ui.painter().rect_stroke(
+                r,
+                CornerRadius::ZERO,
+                Stroke::new(1.2, color),
+                StrokeKind::Inside,
+            );
+        }
+        _ => {
+            line(ui, c - vec2(4.0, 4.0), c + vec2(4.0, 4.0), color);
+            line(ui, c + vec2(-4.0, 4.0), c + vec2(4.0, -4.0), color);
+        }
+    }
+}
+
+fn enabled_icon_button(
+    ui: &mut Ui,
+    rect: Rect,
+    theme: &Theme,
+    enabled: bool,
+    label: &str,
+    paint: impl FnOnce(&Ui, Rect, Color32),
+) -> egui::Response {
+    let response = ui.interact(rect, ui.scope_id().with(label), Sense::click());
+    let color = if !enabled {
+        theme.colors.text_disabled
+    } else if response.hovered() {
+        theme.colors.text_strong
+    } else {
+        theme.colors.text_muted
+    };
+    if response.hovered() && enabled {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(theme.radii.r6),
+            theme.colors.hover_strong,
+        );
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    paint(ui, rect.shrink((rect.width() - LARGE_ICON) / 2.0), color);
+    response
+}
+
+fn segmented_apps(
+    ui: &mut Ui,
+    x: f32,
+    center_y: f32,
+    theme: &Theme,
+    app: &mut AppKind,
+) -> ([Rect; 3], f32) {
     let c = theme.colors;
-    let t = theme.text;
     let pad_x = theme.space.s10;
     let gap = 5.0;
-    let frame = 1.0 + theme.space.s2; // border + padding
-    let item_h = (t.small * t.line + 2.0 * 3.0).round();
-
-    let widths = AppKind::ALL.map(|kind| {
-        let g = text(ui, kind.label(), font_regular(t.small), c.text_muted);
-        2.0 * pad_x + ICON + gap + g.size().x
-    });
-    let total = vec2(
-        widths.iter().sum::<f32>() + 2.0 * frame,
-        item_h + 2.0 * frame,
+    let frame = 1.0 + theme.space.s2;
+    let item_h = (theme.text.small * theme.text.line + 6.0).round();
+    let mut widths = [0.0; 3];
+    for (i, kind) in AppKind::ALL.into_iter().enumerate() {
+        let g = text(
+            ui,
+            kind.label(),
+            font_regular(theme.text.small),
+            c.text_muted,
+        );
+        widths[i] = 2.0 * pad_x + ICON + gap + g.size().x;
+    }
+    let outer_w = widths.iter().sum::<f32>() + 2.0 * frame;
+    let outer = Rect::from_min_size(
+        pos2(x, center_y - (item_h + 2.0 * frame) / 2.0),
+        vec2(outer_w, item_h + 2.0 * frame),
     );
-    let (outer, _) = ui.allocate_exact_size(total, Sense::hover());
     ui.painter().rect(
         outer,
         CornerRadius::same(theme.radii.r8),
@@ -100,24 +276,26 @@ fn app_switch(ui: &mut Ui, theme: &Theme, app: &mut AppKind) -> [Rect; 3] {
         Stroke::new(1.0, c.border_strong),
         StrokeKind::Inside,
     );
-
     let mut rects = [Rect::NOTHING; 3];
     let mut x = outer.left() + frame;
     for (i, kind) in AppKind::ALL.into_iter().enumerate() {
         let rect = Rect::from_min_size(pos2(x, outer.top() + frame), vec2(widths[i], item_h));
         x += widths[i];
         rects[i] = rect;
-        let resp = ui
-            .interact(rect, ui.scope_id().with(("app_switch", i)), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, *app == kind, kind.label()));
-        if resp.clicked() {
+        let enabled = kind == AppKind::Code;
+        let response = ui.interact(rect, ui.scope_id().with(("app_switch", i)), Sense::click());
+        if enabled && response.clicked() {
             *app = kind;
         }
+        if enabled && response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
         let active = *app == kind;
-        let fg = if active {
+        let fg = if !enabled {
+            c.text_disabled
+        } else if active {
             c.text_strong
-        } else if resp.hovered() {
+        } else if response.hovered() {
             c.text
         } else {
             c.text_muted
@@ -131,40 +309,360 @@ fn app_switch(ui: &mut Ui, theme: &Theme, app: &mut AppKind) -> [Rect; 3] {
             vec2(ICON, ICON),
         );
         app_icon(kind).paint(ui, icon_rect, fg);
-        let g = text(ui, kind.label(), font_regular(t.small), fg);
-        let pos = pos2(icon_rect.right() + gap, rect.center().y - g.size().y / 2.0);
-        ui.painter().galley(pos, g, fg);
+        let g = text(ui, kind.label(), font_regular(theme.text.small), fg);
+        galley_at(ui, rect, icon_rect.right() + gap, g, fg);
     }
-    rects
+    (rects, outer_w)
 }
 
-/// The borderless "No project" button with its chevron, and the popup under it.
-fn project_button_ui(ui: &mut Ui, theme: &Theme) -> Rect {
+fn project_button_ui(
+    ui: &mut Ui,
+    x: f32,
+    center_y: f32,
+    theme: &Theme,
+    project: Option<&str>,
+) -> (Rect, f32) {
     let c = theme.colors;
     let pad_x = 11.0;
     let gap = theme.space.s6;
-    let g = text(
-        ui,
-        copy::PROJECT_NONE,
-        font_semibold(theme.text.dense),
-        c.text,
-    );
+    let label = project.unwrap_or(copy::PROJECT_NONE);
+    let g = text(ui, label, font_semibold(theme.text.dense), c.text);
     let width = pad_x + g.size().x + gap + ICON + pad_x;
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, theme.sizes.button), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, copy::PROJECT_NONE));
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    if resp.hovered() || project_menu::is_open(&resp) {
+    let rect = Rect::from_min_size(
+        pos2(x, center_y - theme.sizes.button / 2.0),
+        vec2(width, theme.sizes.button),
+    );
+    let response = ui.interact(rect, ui.scope_id().with("project_button"), Sense::click());
+    if response.hovered() || project_menu::is_open(&response) {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(theme.radii.r7), c.hover_strong);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let pos = pos2(rect.left() + pad_x, rect.center().y - g.size().y / 2.0);
-    let right = pos.x + g.size().x;
-    ui.painter().galley(pos, g, c.text);
+    let text_right = rect.left() + pad_x + g.size().x;
+    galley_at(ui, rect, rect.left() + pad_x, g, c.text);
     let chevron = Rect::from_min_size(
-        pos2(right + gap, rect.center().y - ICON / 2.0),
+        pos2(text_right + gap, rect.center().y - ICON / 2.0),
         vec2(ICON, ICON),
     );
     icons::CHEVRON_DOWN.paint(ui, chevron, c.text);
-    project_menu::show(&resp, theme);
-    rect
+    project_menu::show(&response, theme);
+    (rect, width)
+}
+
+fn branch_chip(ui: &mut Ui, x: f32, center_y: f32, theme: &Theme, label: &str) -> (Rect, f32) {
+    let c = theme.colors;
+    let pad = 9.0;
+    let g = text(ui, label, font_medium(theme.text.chip), c.text_muted);
+    let width = pad * 2.0 + ICON + 5.0 + g.size().x;
+    let rect = Rect::from_min_size(
+        pos2(x, center_y - CHIP_HEIGHT / 2.0),
+        vec2(width, CHIP_HEIGHT),
+    );
+    let response = ui.interact(rect, ui.scope_id().with("branch_chip"), Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme.radii.r6), c.hover_strong);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let icon_rect = Rect::from_min_size(
+        pos2(rect.left() + pad, rect.center().y - ICON / 2.0),
+        vec2(ICON, ICON),
+    );
+    draw_branch_icon(ui, icon_rect, c.text_muted);
+    galley_at(ui, rect, icon_rect.right() + 5.0, g, c.text_muted);
+    (rect, width)
+}
+
+fn mode_switch(ui: &mut Ui, x: f32, center_y: f32, theme: &Theme) -> ([Rect; 2], f32) {
+    let c = theme.colors;
+    let frame = 1.0 + theme.space.s2;
+    let item_h = (theme.text.small * theme.text.line + 6.0).round();
+    let widths = [AGENTIC_MODE_WIDTH, IDE_MODE_WIDTH];
+    let outer_w = widths.iter().sum::<f32>() + 2.0 * frame;
+    let outer = Rect::from_min_size(
+        pos2(x, center_y - (item_h + 2.0 * frame) / 2.0),
+        vec2(outer_w, item_h + 2.0 * frame),
+    );
+    ui.painter().rect(
+        outer,
+        CornerRadius::same(theme.radii.r8),
+        c.seg_bg,
+        Stroke::new(1.0, c.border_strong),
+        StrokeKind::Inside,
+    );
+    let labels = ["Agentic", "IDE"];
+    let mut rects = [Rect::NOTHING; 2];
+    let mut x = outer.left() + frame;
+    for i in 0..2 {
+        let rect = Rect::from_min_size(pos2(x, outer.top() + frame), vec2(widths[i], item_h));
+        x += widths[i];
+        rects[i] = rect;
+        let active = i == 0;
+        let fg = if active {
+            c.text_strong
+        } else {
+            c.text_disabled
+        };
+        if active {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(theme.radii.r6), c.border_strong);
+        }
+        let g = text(ui, labels[i], font_regular(theme.text.small), fg);
+        galley_at(ui, rect, rect.center().x - g.size().x / 2.0, g, fg);
+    }
+    (rects, outer_w)
+}
+
+/// Show the title bar and handle frameless-window drag, maximise and window controls.
+pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> TitleBarOutput {
+    let c = theme.colors;
+    let frame = Frame::new().fill(c.panel).inner_margin(Margin::ZERO);
+    let mut out = TitleBarOutput {
+        rect: Rect::NOTHING,
+        app_rects: [Rect::NOTHING; 3],
+        project_button: Rect::NOTHING,
+        branch_chip: Rect::NOTHING,
+        mode_rects: [Rect::NOTHING; 2],
+        search: Rect::NOTHING,
+        agents_chip: Rect::NOTHING,
+        browser: Rect::NOTHING,
+        layout_rects: [Rect::NOTHING; 3],
+        settings: Rect::NOTHING,
+        window_buttons: [Rect::NOTHING; 3],
+        control_rects: [Rect::NOTHING; 13],
+    };
+    let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+    Panel::top("forge_title_bar")
+        .exact_size(theme.sizes.title_bar)
+        .show_separator_line(false)
+        .frame(frame)
+        .show(ui, |ui| {
+            let bar = ui.max_rect();
+            out.rect = bar;
+            // Registered before the controls so a control on top wins the click. Empty bar space
+            // starts an OS drag; double-click toggles maximise.
+            let drag = ui.interact(
+                bar,
+                ui.scope_id().with("title_bar_drag"),
+                Sense::click_and_drag(),
+            );
+            if drag.drag_started() {
+                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+            if drag.double_clicked() {
+                ui.ctx()
+                    .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+            }
+
+            #[cfg(target_os = "macos")]
+            let mut x = bar.left() + 78.0;
+            #[cfg(not(target_os = "macos"))]
+            let mut x = bar.left() + theme.space.s10;
+            let center_y = bar.center().y;
+            let logo_rect = Rect::from_min_size(pos2(x, center_y - LOGO / 2.0), vec2(LOGO, LOGO));
+            icons::LOGO.paint(ui, logo_rect, c.text_strong);
+            x += LOGO + theme.space.s8;
+            let (apps, used) = segmented_apps(ui, x, center_y, theme, input.app);
+            out.app_rects = apps;
+            x += used + theme.space.s8;
+            let (project, used) = project_button_ui(ui, x, center_y, theme, input.project_name);
+            out.project_button = project;
+            x += used + theme.space.s8;
+            if let Some(branch) = input.branch {
+                let label = format!(" {branch}");
+                let (rect, used) = branch_chip(ui, x, center_y, theme, &label);
+                out.branch_chip = rect;
+                x += used + theme.space.s8;
+            }
+            let (modes, used) = mode_switch(ui, x, center_y, theme);
+            out.mode_rects = modes;
+            x += used + theme.space.s8;
+
+            // Right side: OS controls occupy three fixed 46 px boxes, then the canvas icon row.
+            let mut right = bar.right();
+            for kind in (0..3).rev() {
+                right -= theme.sizes.title_btn_w;
+                let rect = Rect::from_min_size(
+                    pos2(right, bar.top()),
+                    vec2(theme.sizes.title_btn_w, bar.height()),
+                );
+                out.window_buttons[kind] = rect;
+                let response = ui.interact(
+                    rect,
+                    ui.scope_id().with(("window_button", kind)),
+                    Sense::click(),
+                );
+                if response.hovered() {
+                    let fill = if kind == 2 { c.error } else { c.hover_strong };
+                    let tint = if kind == 2 {
+                        c.primary_text
+                    } else {
+                        c.text_strong
+                    };
+                    ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+                    draw_window_icon(ui, rect, tint, kind, maximized);
+                } else {
+                    draw_window_icon(ui, rect, c.text_muted, kind, maximized);
+                }
+                if response.clicked() {
+                    match kind {
+                        0 => ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true)),
+                        1 => ui
+                            .ctx()
+                            .send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
+                        _ => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+                    }
+                }
+            }
+
+            right -= theme.space.s8;
+            let button = vec2(theme.sizes.small_btn, theme.sizes.small_btn);
+            right -= button.x;
+            out.settings = Rect::from_min_size(pos2(right, center_y - button.y / 2.0), button);
+            enabled_icon_button(
+                ui,
+                out.settings,
+                theme,
+                false,
+                "Settings",
+                draw_settings_icon,
+            );
+            for i in (0..3).rev() {
+                right -= button.x + theme.space.s4;
+                out.layout_rects[i] =
+                    Rect::from_min_size(pos2(right, center_y - button.y / 2.0), button);
+                let enabled = i != 1;
+                let rect = out.layout_rects[i];
+                let response = enabled_icon_button(
+                    ui,
+                    rect,
+                    theme,
+                    enabled,
+                    match i {
+                        0 => "left sidebar",
+                        1 => "bottom panel",
+                        _ => "right panel",
+                    },
+                    |ui, r, color| draw_layout_icon(ui, r, color, i),
+                );
+                if response.clicked() && enabled {
+                    if i == 0 {
+                        *input.left_visible = !*input.left_visible;
+                    }
+                    if i == 2 {
+                        *input.right_visible = !*input.right_visible;
+                    }
+                }
+            }
+            right -= button.x + theme.space.s4;
+            out.browser = Rect::from_min_size(pos2(right, center_y - button.y / 2.0), button);
+            enabled_icon_button(
+                ui,
+                out.browser,
+                theme,
+                false,
+                "Agent browser",
+                draw_browser_icon,
+            );
+            right -= theme.space.s8;
+
+            if input.agents_running > 0 {
+                let label = format!("{} agents running", input.agents_running);
+                let g = text(ui, &label, font_medium(theme.text.chip), c.text_muted);
+                let width = 16.0 + theme.sizes.chip_dot_small + 5.0 + g.size().x;
+                right -= width;
+                let rect = Rect::from_min_size(
+                    pos2(right, center_y - CHIP_HEIGHT / 2.0),
+                    vec2(width, CHIP_HEIGHT),
+                );
+                out.agents_chip = rect;
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(theme.radii.r6),
+                    c.surface,
+                    Stroke::new(1.0, c.border),
+                    StrokeKind::Inside,
+                );
+                ui.painter().circle_filled(
+                    pos2(rect.left() + 8.0, rect.center().y),
+                    theme.sizes.chip_dot_small / 2.0,
+                    c.ok,
+                );
+                galley_at(
+                    ui,
+                    rect,
+                    rect.left() + 13.0 + theme.sizes.chip_dot_small / 2.0,
+                    g,
+                    c.text_muted,
+                );
+                right -= theme.space.s8;
+            }
+
+            // Centered search box in whatever room remains; at normal widths it is the canvas width.
+            let left_edge = x;
+            let right_edge = right;
+            let width = 420.0_f32.min((right_edge - left_edge - 20.0).max(180.0));
+            let center = (left_edge + right_edge) / 2.0;
+            out.search = Rect::from_center_size(pos2(center, center_y), vec2(width, SEARCH_HEIGHT));
+            ui.painter().rect(
+                out.search,
+                CornerRadius::same(theme.radii.r7),
+                c.surface,
+                Stroke::new(1.0, c.border_strong),
+                StrokeKind::Inside,
+            );
+            let search_icon = Rect::from_min_size(
+                pos2(out.search.left() + 9.0, center_y - ICON / 2.0),
+                vec2(ICON, ICON),
+            );
+            draw_search_icon(ui, search_icon, c.text_disabled);
+            let sg = text(
+                ui,
+                "Search files, run commands…",
+                font_regular(theme.text.small),
+                c.text_disabled,
+            );
+            galley_at(
+                ui,
+                out.search,
+                search_icon.right() + 7.0,
+                sg,
+                c.text_disabled,
+            );
+            let key = text(
+                ui,
+                "Ctrl+K",
+                font_regular(theme.text.micro),
+                c.text_disabled,
+            );
+            galley_at(
+                ui,
+                out.search,
+                out.search.right() - key.size().x - 10.0,
+                key,
+                c.text_disabled,
+            );
+
+            out.control_rects = [
+                out.app_rects[0],
+                out.app_rects[1],
+                out.app_rects[2],
+                out.project_button,
+                out.branch_chip,
+                out.mode_rects[0],
+                out.mode_rects[1],
+                out.search,
+                out.browser,
+                out.layout_rects[0],
+                out.layout_rects[1],
+                out.layout_rects[2],
+                out.settings,
+            ];
+        });
+    ui.painter().hline(
+        out.rect.x_range(),
+        out.rect.bottom() - 0.5,
+        Stroke::new(1.0, c.border),
+    );
+    out
 }

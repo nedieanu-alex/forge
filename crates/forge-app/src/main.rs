@@ -7,6 +7,7 @@
 //! console first, so they print there; the window and the daemon never do.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod agent_link;
 mod cli;
 mod daemon_link;
 mod data_folder;
@@ -51,10 +52,11 @@ struct ForgeApp {
 }
 
 impl eframe::App for ForgeApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        frame.set_traffic_lights_position(ui.ctx(), egui::Rangef::new(0.0, 40.0), 9.0);
         if self.frames == 0 {
-            // Dark native title bar (winit window theme), set on the first frame. The window is
-            // already visible at this point, so the OS bar may show light for one frame.
+            // Dark native window theme (winit), set on the first frame. On macOS this keeps the
+            // hidden title bar's traffic lights dark as well.
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
             tracing::info!(
@@ -212,11 +214,25 @@ fn run() -> anyhow::Result<ExitCode> {
         },
         _ => None,
     };
+    let mut agent_link = match (&data, screenshot_run) {
+        (Some(data), false) => Some(agent_link::AgentLink::connect(data)),
+        _ => None,
+    };
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Forge")
+        // Windows is fully frameless. macOS keeps a hidden native title bar so its traffic
+        // lights still exist; our bar leaves the left padding for them.
+        .with_decorations(!cfg!(target_os = "macos"))
+        .with_visible(!screenshot_run)
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([960.0, 600.0]);
+    #[cfg(target_os = "macos")]
+    {
+        viewport = viewport
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false);
+    }
     match window_icon() {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(err) => tracing::warn!("starting without a window icon: {err:#}"),
@@ -248,7 +264,15 @@ fn run() -> anyhow::Result<ExitCode> {
                 "window and GPU ready"
             );
             log_adapter(cc);
-            let shell = Shell::new(&cc.egui_ctx);
+            let mut shell = if screenshot_run {
+                Shell::new_sample(&cc.egui_ctx)
+            } else {
+                Shell::new(&cc.egui_ctx)
+            };
+            if let Some(link) = agent_link.take() {
+                link.set_repaint_context(cc.egui_ctx.clone());
+                shell.set_port(Box::new(link));
+            }
             tracing::info!(ms = started.elapsed().as_millis() as u64, "shell created");
             if let Some(driver) = &screenshot {
                 driver.attach(&cc.egui_ctx);

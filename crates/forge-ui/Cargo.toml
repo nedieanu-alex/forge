@@ -10,5 +10,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+forge-core.workspace = true
 egui.workspace = true
 egui_extras.workspace = true

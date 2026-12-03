@@ -32,6 +32,7 @@ rfd.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+forge-engines = { path = "../forge-engines" }
 
 [[bin]]
 name = "forge"

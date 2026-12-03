@@ -87,20 +87,19 @@ impl Harness {
 }
 
 #[test]
-fn app_switch_keeps_its_state_across_frames() {
+fn disabled_app_destinations_render_but_do_not_switch() {
     let mut h = Harness::new(1.0);
     h.frame(vec![]);
     let rects = h.frame(vec![]).title_bar.app_rects;
-    assert_eq!(h.click(rects[1].center()).app, AppKind::Seo);
-    for _ in 0..20 {
-        assert_eq!(h.frame(vec![]).app, AppKind::Seo, "idle frames keep SEO");
+    for rect in [rects[1], rects[2]] {
+        assert_eq!(h.click(rect.center()).app, AppKind::Code);
     }
-    // Moving the pointer without clicking does not switch.
+    for _ in 0..20 {
+        assert_eq!(h.frame(vec![]).app, AppKind::Code, "idle frames keep Code");
+    }
+    // Moving the pointer without clicking does not switch either.
     h.frame(vec![Event::PointerMoved(rects[2].center())]);
-    assert_eq!(h.frame(vec![]).app, AppKind::Seo);
-    // Clicking the active item again is a no-op.
-    assert_eq!(h.click(rects[1].center()).app, AppKind::Seo);
-    assert_eq!(h.click(rects[2].center()).app, AppKind::Automations);
+    assert_eq!(h.frame(vec![]).app, AppKind::Code);
 }
 
 #[test]
@@ -148,11 +147,7 @@ fn escape_with_menu_closed_does_nothing() {
     h.escape();
     assert!(!egui::Popup::is_any_open(&h.ctx));
     let out = h.frame(vec![]);
-    assert_eq!(
-        out.app,
-        AppKind::Automations,
-        "Escape must not reset the app"
-    );
+    assert_eq!(out.app, AppKind::Code, "Escape must not reset the app");
     assert_eq!(out.title_bar.rect.height(), 40.0);
 }
 
@@ -191,30 +186,29 @@ fn title_bar_is_40_points_at_every_scale_factor() {
 }
 
 #[test]
-fn body_shows_the_empty_state_for_each_app() {
-    let expected = [
-        (AppKind::Code, copy::EMPTY_CODE, "Open a project to start"),
-        (AppKind::Seo, copy::EMPTY_SEO, "Add a site to start"),
-        (
-            AppKind::Automations,
-            copy::EMPTY_AUTOMATIONS,
-            "No workflows yet",
-        ),
-    ];
+fn body_shows_the_code_empty_state_and_layout_toggles_hide_panes() {
+    assert_eq!(AppKind::Code.empty_state(), copy::EMPTY_CODE);
+    assert_eq!(copy::EMPTY_CODE, "Open a project to start");
+    assert_eq!(AppKind::Seo.empty_state(), copy::EMPTY_SEO);
+    assert_eq!(AppKind::Automations.empty_state(), copy::EMPTY_AUTOMATIONS);
+
     let mut h = Harness::new(1.0);
     h.frame(vec![]);
-    let rects = h.frame(vec![]).title_bar.app_rects;
-    for (i, (kind, constant, literal)) in expected.into_iter().enumerate() {
-        assert_eq!(kind.empty_state(), constant);
-        assert_eq!(constant, literal);
-        let out = h.click(rects[i].center());
-        assert_eq!(out.app, kind);
-        h.frame(vec![]);
-        assert!(h.has_text(literal), "{kind:?}: {:?}", h.texts);
-        for (_, _, other) in expected.into_iter().filter(|(k, _, _)| *k != kind) {
-            assert!(!h.has_text(other), "{kind:?} must not show {other:?}");
-        }
-    }
+    let out = h.frame(vec![]);
+    assert!(h.has_text(copy::EMPTY_CODE), "{:?}", h.texts);
+    assert!(out.left.is_some());
+    assert!(out.right.is_some());
+    assert_eq!(out.status_bar.height(), 24.0);
+
+    let out = h.click(out.title_bar.layout_rects[0].center());
+    assert!(out.left.is_none(), "left toggle hides the sessions pane");
+    assert!(out.right.is_some());
+    let out = h.click(out.title_bar.layout_rects[2].center());
+    assert!(out.right.is_none(), "right toggle hides the Heads pane");
+    // The bottom panel is a later milestone: its button renders but does nothing yet.
+    let out = h.click(out.title_bar.layout_rects[1].center());
+    assert!(out.left.is_none());
+    assert!(out.right.is_none());
 }
 
 #[test]
