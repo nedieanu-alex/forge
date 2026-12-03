@@ -18,6 +18,7 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
 tracing-appender = "0.2.5"
+time = "0.3.44"
 clap = { version = "4.6.10", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 thiserror = "2.0.21"
 anyhow = "1"
@@ -27,7 +28,7 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 getrandom = "0.4.3"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Pipes","Win32_Storage_FileSystem", "Win32_System_Console","Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Pipes","Win32_Storage_FileSystem", "Win32_System_Console","Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com"] }
 rfd = { version = "0.18.0", default-features = false }
 insta = { version = "1.49.0", features = ["json"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream"] }

@@ -55,6 +55,38 @@ fn fence_sets_every_var_inside_project() {
 }
 
 #[test]
+fn project_turn_temp_is_in_project_forge_tmp() {
+    let dir = scratch("project-temp");
+    let project = ProjectDirs::open(&dir).expect("open");
+    let fence = ProcessFence::for_project_with(&project, &no_parent).expect("fence");
+    for name in ["TEMP", "TMP"] {
+        assert_eq!(value_of(&fence, name), Some(project.tmp()));
+    }
+    #[cfg(unix)]
+    assert_eq!(value_of(&fence, "TMPDIR"), Some(project.tmp()));
+}
+
+#[test]
+fn non_project_process_temp_is_the_small_data_tmp() {
+    let dir = scratch("data-temp");
+    let data = DataDir::from_flag(&dir).expect("data");
+    let fence = ProcessFence::for_data_with(&data, &no_parent).expect("fence");
+    let tmp = data.tmp_dir().expect("tmp");
+    for name in ["TEMP", "TMP"] {
+        assert_eq!(value_of(&fence, name), Some(tmp.clone()));
+    }
+    #[cfg(unix)]
+    assert_eq!(value_of(&fence, "TMPDIR"), Some(tmp.clone()));
+    for (name, path) in fence.vars() {
+        assert!(
+            path.starts_with(&tmp),
+            "{name} = {} escapes the bounded non-project tmp",
+            path.display()
+        );
+    }
+}
+
+#[test]
 fn fence_replaces_a_c_pointing_temp_and_leaves_path_alone() {
     let dir = scratch("ctemp");
     let project = ProjectDirs::open(&dir).expect("open");

@@ -551,6 +551,102 @@ pub fn available_space(path: &Path) -> io::Result<u64> {
     }
 }
 
+/// The operating system's per-user application-data folder, without Forge's own folder name.
+/// Windows asks the shell for `FOLDERID_LocalAppData`. macOS uses the system account database
+/// for the user's home and its standard `Library/Application Support` location.
+pub fn local_app_data_dir() -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+
+        use windows_sys::Win32::System::Com::CoTaskMemFree;
+        use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
+
+        let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();
+        // SAFETY: `raw` is valid writable memory for the output pointer. The GUID and the
+        // empty token handle are plain input values. On success the returned buffer is owned
+        // by us, is NUL-terminated, and is released with CoTaskMemFree below.
+        let result = unsafe {
+            SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, std::ptr::null_mut(), &mut raw)
+        };
+        if result != 0 {
+            return Err(io::Error::other(format!(
+                "SHGetKnownFolderPath failed: HRESULT {result:#x}"
+            )));
+        }
+        if raw.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the shell returned no LocalAppData path",
+            ));
+        }
+        // SAFETY: `raw` is the NUL-terminated buffer documented above; the loop stops at its
+        // terminator, so the slice stays inside the allocation.
+        let len = unsafe {
+            let mut len = 0usize;
+            while *raw.add(len) != 0 {
+                len += 1;
+            }
+            len
+        };
+        if len == 0 {
+            // SAFETY: `raw` is a valid COM allocation returned above.
+            unsafe { CoTaskMemFree(raw as *const std::ffi::c_void) };
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the shell returned an empty LocalAppData path",
+            ));
+        }
+        // SAFETY: `len` is the exact number of UTF-16 units before the terminator.
+        let wide = unsafe { std::slice::from_raw_parts(raw, len) };
+        let path = PathBuf::from(OsString::from_wide(wide));
+        // SAFETY: `raw` is a valid COM allocation returned above and is released once.
+        unsafe { CoTaskMemFree(raw as *const std::ffi::c_void) };
+        Ok(path)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        // SAFETY: getpwuid returns a pointer to static password-database storage owned by the
+        // C library. We only copy its pw_dir bytes during this call and keep no pointer.
+        let passwd = unsafe { libc::getpwuid(libc::getuid()) };
+        if passwd.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the system has no passwd entry for the current user",
+            ));
+        }
+        // SAFETY: `passwd` is valid as documented above.
+        let home = unsafe { (*passwd).pw_dir };
+        if home.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the current user has no home folder",
+            ));
+        }
+        // SAFETY: pw_dir is documented as a NUL-terminated string owned by the C library.
+        let bytes = unsafe { std::ffi::CStr::from_ptr(home) }.to_bytes();
+        if bytes.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the current user's home folder is empty",
+            ));
+        }
+        let mut path = PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
+        path.push("Library");
+        path.push("Application Support");
+        Ok(path)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "per-user application-data lookup is implemented only on Windows and macOS",
+        ))
+    }
+}
+
 /// Whether a process with this id is still running (an inaccessible process counts as running).
 pub fn process_alive(pid: u32) -> bool {
     #[cfg(windows)]
