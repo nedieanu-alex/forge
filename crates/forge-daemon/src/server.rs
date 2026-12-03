@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use forge_core::ipc::{
@@ -16,7 +16,7 @@ use forge_git::Checkpointer;
 use forge_paths::fence::ProcessFence;
 use forge_store::{Store, StoreError};
 use tokio::io::{BufReader, split};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
 use crate::frame::{FrameRead, read_frame, write_frame};
@@ -51,6 +51,28 @@ struct Shared {
     hello_timeout: Duration,
     max_frame: usize,
     shutdown: watch::Sender<bool>,
+}
+
+struct ConnectionSubs {
+    closed: bool,
+    handles: HashMap<SubId, AbortHandle>,
+}
+
+struct ConnectionState {
+    subs: Mutex<ConnectionSubs>,
+    next_sub: AtomicU64,
+}
+
+impl Default for ConnectionState {
+    fn default() -> Self {
+        ConnectionState {
+            subs: Mutex::new(ConnectionSubs {
+                closed: false,
+                handles: HashMap::new(),
+            }),
+            next_sub: AtomicU64::new(1),
+        }
+    }
 }
 
 /// Decrements a counter on drop.
@@ -280,8 +302,7 @@ async fn handle_connection(io: BoxIo, shared: Arc<Shared>) {
             }
         }
     });
-    let mut subs: HashMap<SubId, AbortHandle> = HashMap::new();
-    let mut next_sub: SubId = 1;
+    let connection = Arc::new(ConnectionState::default());
 
     loop {
         let read = tokio::select! {
@@ -310,41 +331,74 @@ async fn handle_connection(io: BoxIo, shared: Arc<Shared>) {
                 break;
             }
         };
-        let stop_after = matches!(req, Request::Shutdown);
-        let result = handle_request(&shared, req, &mut subs, &mut next_sub).await;
-        // The response goes out before any replayed event of a new subscription.
-        let (result, pending_sub) = match result {
-            Ok((reply, sub)) => (Ok(reply), sub),
-            Err(err) => (Err(err), None),
-        };
-        if out.send(ServerMsg::Response { id, result }).await.is_err() {
-            break;
-        }
-        if let Some((sub, subscription)) = pending_sub {
-            let forward_out = out.clone();
-            let task = tokio::spawn(forward_events(sub, subscription, forward_out));
-            subs.insert(sub, task.abort_handle());
-        }
-        if stop_after {
-            shared.shutdown.send_replace(true);
-            break;
-        }
+        tokio::spawn(handle_one_request(
+            Arc::clone(&shared),
+            Arc::clone(&connection),
+            id,
+            req,
+            out.clone(),
+        ));
     }
 
-    for handle in subs.values() {
+    let mut subs = connection.subs.lock().await;
+    subs.closed = true;
+    for handle in subs.handles.values() {
         handle.abort();
     }
+    drop(subs);
     drop(out);
     let _ = tokio::time::timeout(Duration::from_secs(1), writer_task).await;
+}
+
+async fn handle_one_request(
+    shared: Arc<Shared>,
+    connection: Arc<ConnectionState>,
+    id: u64,
+    req: Request,
+    out: mpsc::Sender<ServerMsg>,
+) {
+    let stop_after = matches!(req, Request::Shutdown);
+    let result = handle_request(&shared, &connection, req).await;
+    let (result, pending_sub) = match result {
+        Ok((reply, sub)) => (Ok(reply), sub),
+        Err(err) => (Err(err), None),
+    };
+    let release = if let Some((sub, subscription)) = pending_sub {
+        let (release, wait) = oneshot::channel();
+        let forward_out = out.clone();
+        let task = tokio::spawn(async move {
+            if wait.await.is_ok() {
+                forward_events(sub, subscription, forward_out).await;
+            }
+        });
+        let mut subs = connection.subs.lock().await;
+        if subs.closed {
+            None
+        } else {
+            subs.handles.insert(sub, task.abort_handle());
+            Some(release)
+        }
+    } else {
+        None
+    };
+    if out.send(ServerMsg::Response { id, result }).await.is_err() {
+        return;
+    }
+    // The response is queued before any replayed event of a new subscription.
+    if let Some(release) = release {
+        let _ = release.send(());
+    }
+    if stop_after {
+        shared.shutdown.send_replace(true);
+    }
 }
 
 type Pending = Option<(SubId, crate::hub::Subscription)>;
 
 async fn handle_request(
     shared: &Shared,
+    connection: &ConnectionState,
     req: Request,
-    subs: &mut HashMap<SubId, AbortHandle>,
-    next_sub: &mut SubId,
 ) -> Result<(Reply, Pending), IpcError> {
     match req {
         Request::Ping => Ok((Reply::Pong, None)),
@@ -381,17 +435,19 @@ async fn handle_request(
                 .subscribe(after, topic)
                 .await
                 .map_err(|e| store_error(&e))?;
-            let sub = *next_sub;
-            *next_sub += 1;
+            let sub = connection.next_sub.fetch_add(1, Ordering::SeqCst);
             Ok((Reply::Subscribed { sub }, Some((sub, subscription))))
         }
-        Request::Unsubscribe { sub } => match subs.remove(&sub) {
-            Some(handle) => {
-                handle.abort();
-                Ok((Reply::Unsubscribed, None))
+        Request::Unsubscribe { sub } => {
+            let removed = connection.subs.lock().await.handles.remove(&sub);
+            match removed {
+                Some(handle) => {
+                    handle.abort();
+                    Ok((Reply::Unsubscribed, None))
+                }
+                None => Err(ipc_error(IpcErrorCode::BadRequest, "unknown subscription")),
             }
-            None => Err(ipc_error(IpcErrorCode::BadRequest, "unknown subscription")),
-        },
+        }
         Request::OpenProject { root } => shared
             .turns
             .open_project(root)

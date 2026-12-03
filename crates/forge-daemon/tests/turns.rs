@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{config, data_dir, scratch_base, start};
-use forge_core::agent::{AgentMode, SessionRow, StartTurn};
+use forge_core::agent::{AgentMode, SessionRow, StartTurn, TurnId};
 use forge_core::engine::{
     Capabilities, EngineEvent, EngineKind, EngineSessionId, ResumeToken, TokenUsage, TurnEnd,
 };
@@ -37,6 +37,7 @@ const CAPS: Capabilities = Capabilities {
 enum Behavior {
     Complete,
     Hang,
+    SlowStart,
 }
 
 #[derive(Debug)]
@@ -150,7 +151,10 @@ impl TurnDriver for FakeDriver {
                 count: Arc::clone(&self.interrupt_count),
             });
             match self.behavior {
-                Behavior::Complete => {
+                Behavior::Complete | Behavior::SlowStart => {
+                    if self.behavior == Behavior::SlowStart {
+                        tokio::time::sleep(Duration::from_millis(700)).await;
+                    }
                     let n = self.next_token.fetch_add(1, Ordering::SeqCst) + 1;
                     for event in complete_events(engine, format!("resume-{n}")) {
                         tx.send(event).await.map_err(|_| {
@@ -383,6 +387,33 @@ async fn second_start_on_busy_session_is_refused() {
     assert_eq!(start_err(second), IpcErrorCode::SessionBusy);
     h.client.interrupt_turn(first).await.unwrap();
     wait_turn_end(&mut h.client).await;
+    h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn interrupt_is_not_blocked_by_slow_start_on_same_connection() {
+    let driver = Arc::new(FakeDriver::new(Behavior::SlowStart));
+    let h = harness("parallel-requests", driver).await;
+    let start_request = h.client.start_turn(start_turn(
+        h.session.session.id,
+        AgentMode::Build,
+        EngineKind::Claude,
+    ));
+    let interrupt_request = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::timeout(
+            Duration::from_millis(250),
+            h.client.interrupt_turn(TurnId(1)),
+        )
+        .await
+    };
+
+    let (started, interrupted) = tokio::join!(start_request, interrupt_request);
+
+    interrupted
+        .expect("interrupt waited behind the slow start")
+        .unwrap();
+    started.unwrap();
     h.daemon.stop().await.unwrap();
 }
 
