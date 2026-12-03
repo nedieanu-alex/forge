@@ -8,6 +8,26 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{SessionId, UnixMs};
 
+fn serialize_base64<T, S>(bytes: &T, serializer: S) -> Result<S::Ok, S::Error>
+where
+    T: AsRef<[u8]> + ?Sized,
+    S: Serializer,
+{
+    use base64::Engine;
+    serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes.as_ref()))
+}
+
+fn deserialize_base64<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    use base64::Engine;
+    let text = String::deserialize(deserializer)?;
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .map_err(serde::de::Error::custom)
+}
+
 /// Id of one browser tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -332,6 +352,13 @@ impl HttpUrl {
     }
 }
 
+/// Remove query and fragment components from URL text. URLs encode both characters when they
+/// belong to a path, so the first raw `?` or `#` starts the removable suffix.
+pub fn strip_url_query_and_fragment(text: &str) -> String {
+    let end = text.find(['?', '#']).unwrap_or(text.len());
+    text[..end].to_owned()
+}
+
 impl<'de> Deserialize<'de> for HttpUrl {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -518,7 +545,11 @@ pub enum BrowserReply {
     Shot {
         /// PNG file path.
         png_path: PathBuf,
-        /// PNG bytes for clients that can display them.
+        /// PNG bytes for clients that can display them. Base64 at the IPC boundary.
+        #[serde(
+            serialize_with = "serialize_base64",
+            deserialize_with = "deserialize_base64"
+        )]
         png: Vec<u8>,
     },
     /// Assertion result.
@@ -669,8 +700,7 @@ impl Serialize for FrameBytes {
     where
         S: Serializer,
     {
-        use base64::Engine;
-        serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(&self.0))
+        serialize_base64(&self.0, serializer)
     }
 }
 
@@ -679,12 +709,7 @@ impl<'de> Deserialize<'de> for FrameBytes {
     where
         D: Deserializer<'de>,
     {
-        use base64::Engine;
-        let text = String::deserialize(deserializer)?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(text)
-            .map_err(serde::de::Error::custom)?;
-        Ok(FrameBytes(bytes))
+        deserialize_base64(deserializer).map(FrameBytes)
     }
 }
 
@@ -714,6 +739,8 @@ pub struct NetworkRow {
     pub url: String,
     /// HTTP status when known.
     pub status: Option<u16>,
+    /// Network failure when the request never received an HTTP status.
+    pub error: Option<String>,
     /// Resource type.
     pub kind: String,
     /// Duration in milliseconds when known.
@@ -741,6 +768,8 @@ pub enum BrowserPush {
         control: Control,
         /// Device preset.
         device: DevicePreset,
+        /// When the tab session's newest steer text was read, if it was read.
+        steer_read_at: Option<UnixMs>,
     },
     /// Newest JPEG screencast frame.
     Frame {
@@ -857,9 +886,10 @@ pub enum BrowserInput {
 /// this rather than hand-writing step text at each call site.
 pub fn describe(call: &BrowserCall) -> (&'static str, String) {
     match call {
-        BrowserCall::Navigate { url } => {
-            ("browser_navigate", format!("Navigate to {}", url.as_str()))
-        }
+        BrowserCall::Navigate { url } => (
+            "browser_navigate",
+            format!("Navigate to {}", strip_url_query_and_fragment(url.as_str())),
+        ),
         BrowserCall::Back => ("browser_back", "Go back".into()),
         BrowserCall::Snapshot => ("browser_snapshot", "Read page snapshot".into()),
         BrowserCall::Click { target } => ("browser_click", format!("Click [{}]", target.as_str())),
@@ -936,6 +966,22 @@ mod tests {
         let json = serde_json::to_string(&input).expect("serialize text input");
         let back: BrowserInput = serde_json::from_str(&json).expect("deserialize text input");
         assert_eq!(back, input);
+    }
+
+    #[test]
+    fn shot_png_serializes_as_base64() {
+        let reply = BrowserReply::Shot {
+            png_path: std::path::PathBuf::from("shot.png"),
+            png: b"png-bytes".to_vec(),
+        };
+        let value = serde_json::to_value(&reply).expect("serialize shot");
+        assert_eq!(
+            value["png"],
+            serde_json::Value::String("cG5nLWJ5dGVz".into()),
+            "PNG bytes must not serialize as a JSON number array"
+        );
+        let back: BrowserReply = serde_json::from_value(value).expect("deserialize shot");
+        assert_eq!(back, reply);
     }
 
     #[test]

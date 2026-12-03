@@ -19,6 +19,7 @@ use crate::snapshot::SnapshotTarget;
 
 const CONSOLE_CAP: usize = 500;
 const NETWORK_CAP: usize = 1_000;
+const PENDING_NETWORK_CAP: usize = 2_000;
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
@@ -59,6 +60,7 @@ pub(crate) struct TabState {
     pub(crate) viewport: ViewportHint,
     pub(crate) screencast_active: bool,
     pub(crate) steer: VecDeque<String>,
+    pub(crate) steer_read_at: Option<forge_core::UnixMs>,
     pub(crate) user_drove: bool,
     pub(crate) recording: Option<Recorder>,
 }
@@ -87,6 +89,7 @@ impl TabState {
             },
             screencast_active: false,
             steer: VecDeque::new(),
+            steer_read_at: None,
             user_drove: false,
             recording: None,
         }
@@ -110,6 +113,22 @@ impl TabState {
         while self.network.len() > NETWORK_CAP {
             self.network.pop_front();
         }
+    }
+
+    pub(crate) fn insert_pending_network(&mut self, id: String, pending: PendingNetwork) {
+        if self.pending_network.len() >= PENDING_NETWORK_CAP
+            && !self.pending_network.contains_key(&id)
+        {
+            let oldest = self
+                .pending_network
+                .iter()
+                .min_by_key(|(_, pending)| pending.started_ms)
+                .map(|(oldest, _)| oldest.clone());
+            if let Some(oldest) = oldest {
+                self.pending_network.remove(&oldest);
+            }
+        }
+        self.pending_network.insert(id, pending);
     }
 
     pub(crate) fn next_network_seq(&mut self) -> u64 {
@@ -141,6 +160,7 @@ impl TabState {
             can_back: self.can_back,
             control: self.control,
             device: self.device,
+            steer_read_at: self.steer_read_at,
         }
     }
 }
@@ -198,5 +218,29 @@ pub(crate) fn frame_push(seq: u64, w: u32, h: u32, jpeg: Vec<u8>) -> BrowserPush
         w,
         h,
         jpeg: FrameBytes::new(jpeg),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn pending_network_is_bounded() {
+        let mut state = TabState::new(TabOwner::User);
+        for n in 0..=2_000_i64 {
+            state.insert_pending_network(
+                format!("request-{n}"),
+                PendingNetwork {
+                    started_ms: n,
+                    ..PendingNetwork::default()
+                },
+            );
+        }
+        assert_eq!(state.pending_network.len(), 2_000);
+        assert!(!state.pending_network.contains_key("request-0"));
+        assert!(state.pending_network.contains_key("request-2000"));
     }
 }

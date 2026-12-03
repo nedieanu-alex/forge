@@ -353,7 +353,10 @@ impl BrowserService {
         self.inner.record_user_step(
             tab_id,
             "browser_navigate",
-            format!("Navigate to {}", url.as_str()),
+            format!(
+                "Navigate to {}",
+                forge_core::browser::strip_url_query_and_fragment(url.as_str())
+            ),
         );
         Ok(())
     }
@@ -431,8 +434,12 @@ impl BrowserService {
             .values()
             .find(|tab| matches!(tab.owner, TabOwner::Agent { session: owner } if owner == session))
             .cloned();
-        if let Some(tab) = tab {
-            lock(&tab.state).steer.push_back(text.clone());
+        let steer_tab = if let Some(tab) = tab {
+            {
+                let mut tab_state = lock(&tab.state);
+                tab_state.steer.push_back(text.clone());
+                tab_state.steer_read_at = None;
+            }
             state.steps.record(
                 session,
                 tab.id,
@@ -440,6 +447,7 @@ impl BrowserService {
                 "Steer the agent",
                 StepOutcome::User,
             );
+            Some(tab)
         } else {
             state.pending_steer.entry(session).or_default().push(text);
             state.steps.record(
@@ -449,6 +457,11 @@ impl BrowserService {
                 "Steer the agent",
                 StepOutcome::User,
             );
+            None
+        };
+        drop(state);
+        if let Some(tab) = steer_tab {
+            ServiceInner::broadcast(&tab, BrowserPush::Steer { read_at: None });
         }
     }
 
@@ -543,7 +556,7 @@ impl BrowserService {
             )
         };
         if should_start {
-            crate::actions::send(
+            let started = crate::actions::send(
                 cdp.as_ref(),
                 &tab.cdp_session,
                 "Page.startScreencast",
@@ -555,7 +568,11 @@ impl BrowserService {
                     "everyNthFrame":1,
                 }),
             )
-            .await?;
+            .await;
+            if let Err(err) = started {
+                lock(&tab.state).subscribers.remove(&id);
+                return Err(err);
+            }
             lock(&tab.state).screencast_active = true;
         }
         Ok(BrowserSub {
@@ -1097,7 +1114,7 @@ impl ServiceInner {
                 } else {
                     rows.into_iter()
                         .map(|row| {
-                            format!(
+                            let mut line = format!(
                                 "{} {} {} status={} type={} ms={} size={}",
                                 row.seq,
                                 row.method,
@@ -1106,7 +1123,11 @@ impl ServiceInner {
                                 row.kind,
                                 row.ms.map(|s| s.to_string()).unwrap_or("?".into()),
                                 row.size.map(|s| s.to_string()).unwrap_or("?".into()),
-                            )
+                            );
+                            if let Some(error) = row.error {
+                                line.push_str(&format!(" error={error}"));
+                            }
+                            line
                         })
                         .collect::<Vec<_>>()
                         .join("\n")
@@ -1153,28 +1174,50 @@ impl ServiceInner {
     }
 
     fn finish_reply(&self, tab: &Arc<TabHandle>, reply: BrowserReply) -> BrowserReply {
-        let steer = lock(&tab.state).steer.pop_front();
-        let restart = lock(&self.state).restart_notice.take();
-        let user_drove = {
-            let mut state = lock(&tab.state);
-            if state.user_drove {
-                state.user_drove = false;
-                Some("User drove the page; element references were invalidated".to_owned())
-            } else {
-                None
-            }
-        };
-        let mut notes = Vec::new();
-        if let Some(note) = restart {
-            notes.push(note);
-        }
-        if let Some(note) = user_drove {
-            notes.push(note);
-        }
         match reply {
             BrowserReply::Text { mut text, note } => {
+                let (steer, steer_read_at) = {
+                    let mut state = lock(&tab.state);
+                    let steer = state.steer.pop_front();
+                    let read_at = if steer.is_some() && state.steer.is_empty() {
+                        let read_at = now_ms();
+                        state.steer_read_at = Some(read_at);
+                        Some(read_at)
+                    } else {
+                        None
+                    };
+                    (steer, read_at)
+                };
+                if let Some(read_at) = steer_read_at {
+                    ServiceInner::broadcast(
+                        tab,
+                        BrowserPush::Steer {
+                            read_at: Some(read_at),
+                        },
+                    );
+                }
+                let restart = lock(&self.state).restart_notice.take();
+                let user_drove = {
+                    let mut state = lock(&tab.state);
+                    if state.user_drove {
+                        state.user_drove = false;
+                        Some("User drove the page; element references were invalidated".to_owned())
+                    } else {
+                        None
+                    }
+                };
+                let mut notes = Vec::new();
+                if let Some(note) = restart {
+                    notes.push(note);
+                }
+                if let Some(note) = user_drove {
+                    notes.push(note);
+                }
                 if let Some(steer) = steer {
-                    text = format!("[User steer] {steer}\n{text}");
+                    text = format!(
+                        "[User steer] {steer}
+{text}"
+                    );
                 }
                 if let Some(note) = note {
                     notes.push(note);
@@ -1412,9 +1455,7 @@ impl ServiceInner {
                     started_ms: now_ms(),
                     status: None,
                 };
-                lock(&tab.state)
-                    .pending_network
-                    .insert(request_id.to_owned(), pending);
+                lock(&tab.state).insert_pending_network(request_id.to_owned(), pending);
             }
             "Network.responseReceived" => {
                 let Some(request_id) = params.get("requestId").and_then(serde_json::Value::as_str)
@@ -1441,14 +1482,30 @@ impl ServiceInner {
                     }
                 }
             }
-            "Network.loadingFinished" => {
+            "Network.loadingFinished" | "Network.loadingFailed" => {
                 let Some(request_id) = params.get("requestId").and_then(serde_json::Value::as_str)
                 else {
                     return;
                 };
-                let size = params
-                    .get("encodedDataLength")
-                    .and_then(serde_json::Value::as_u64);
+                let failed = method == "Network.loadingFailed";
+                let size = if failed {
+                    None
+                } else {
+                    params
+                        .get("encodedDataLength")
+                        .and_then(serde_json::Value::as_u64)
+                };
+                let error = if failed {
+                    Some(
+                        params
+                            .get("errorText")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("loading failed")
+                            .to_owned(),
+                    )
+                } else {
+                    None
+                };
                 let row = {
                     let mut state = lock(&tab.state);
                     state.pending_network.remove(request_id).map(|pending| {
@@ -1459,6 +1516,7 @@ impl ServiceInner {
                             method: pending.method,
                             url: pending.url,
                             status: pending.status,
+                            error,
                             kind: pending.kind,
                             ms: u32::try_from((now_ms() - pending.started_ms).max(0)).ok(),
                             size,
@@ -1474,7 +1532,13 @@ impl ServiceInner {
         }
     }
 
-    fn handle_page_event(&self, tab: &Arc<TabHandle>, method: &str, params: &serde_json::Value) {
+    async fn handle_page_event(
+        &self,
+        cdp: &dyn CdpLink,
+        tab: &Arc<TabHandle>,
+        method: &str,
+        params: &serde_json::Value,
+    ) {
         let mut changed = false;
         match method {
             "Page.frameStartedLoading" => {
@@ -1497,11 +1561,29 @@ impl ServiceInner {
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("")
                         .to_owned();
-                    let mut state = lock(&tab.state);
-                    state.url = url;
-                    state.loading = false;
-                    state.refs.invalidate();
-                    state.snapshot_targets.clear();
+                    {
+                        let mut state = lock(&tab.state);
+                        state.url = url;
+                        state.loading = false;
+                        state.refs.invalidate();
+                        state.snapshot_targets.clear();
+                    }
+                    let can_back = crate::actions::send(
+                        cdp,
+                        &tab.cdp_session,
+                        "Page.getNavigationHistory",
+                        json!({}),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|history| {
+                        history
+                            .get("currentIndex")
+                            .and_then(serde_json::Value::as_i64)
+                    })
+                    .unwrap_or(0)
+                        > 0;
+                    lock(&tab.state).can_back = can_back;
                     changed = true;
                 }
             }
@@ -1597,11 +1679,13 @@ impl ServiceInner {
             "Runtime.consoleAPICalled" => self.handle_console(&tab, &event.params),
             "Network.requestWillBeSent"
             | "Network.responseReceived"
-            | "Network.loadingFinished" => {
+            | "Network.loadingFinished"
+            | "Network.loadingFailed" => {
                 self.handle_network(&tab, event.method.as_str(), &event.params);
             }
             "Page.frameStartedLoading" | "Page.loadEventFired" | "Page.frameNavigated" => {
-                self.handle_page_event(&tab, event.method.as_str(), &event.params);
+                self.handle_page_event(cdp, &tab, event.method.as_str(), &event.params)
+                    .await;
             }
             "Page.javascriptDialogOpening" => {
                 let message = event
