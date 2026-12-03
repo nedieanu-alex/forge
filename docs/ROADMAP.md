@@ -200,3 +200,5 @@ Dogfooding: from M4 on, use Forge to build Forge where it helps.
 
 - [ ] M3 — Agentic mode UI {#r1} (spec: specs/001-m3-agentic-mode-ui) (docs: docs/plans/M3-agentic.md)
   Engine side (S1 contracts/store/modes, S2 daemon turns + checkpoints) on main; screen slices S3–S6 pending the user's approval of the plan's §6 states.
+- [ ] M7 — Agent browser {#r2} (docs: docs/plans/M7-browser.md)
+  S1 (domain, forge-install, launch, CDP seam) and Chrome for Testing 158 pins with live proof are on main; S2 BrowserService and the data-folder default are in flight; S3–S5 per the plan.
