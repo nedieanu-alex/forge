@@ -123,6 +123,44 @@ async fn rewind_restores_files_and_removes_added_ones() {
 }
 
 #[tokio::test]
+async fn rewind_keeps_tracked_ignored_files() {
+    let repo = repo("rewind-tracked-ignored");
+    std::fs::write(repo.join(".gitignore"), "dist/\n").unwrap();
+    git(&repo, &["add", ".gitignore"]);
+    git(&repo, &["commit", "-m", "ignore dist"]);
+    std::fs::create_dir_all(repo.join("dist")).unwrap();
+    std::fs::write(repo.join("dist/app.js"), "committed").unwrap();
+    git(&repo, &["add", "-f", "dist/app.js"]);
+    git(&repo, &["commit", "-m", "force add dist"]);
+    std::fs::write(repo.join("dist/app.js"), "snapshot").unwrap();
+
+    let checkpoints = checkpointer(&repo);
+    let checkpoint = checkpoints
+        .snapshot(&repo, SessionId(8), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let restored = checkpoints.restore(&repo, &checkpoint).await.unwrap();
+
+    assert!(
+        restored
+            .pre_rewind_ref
+            .starts_with("refs/forge/checkpoints/8/")
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("dist/app.js")).unwrap(),
+        "snapshot"
+    );
+    assert_eq!(
+        git(
+            &repo,
+            &["show", &format!("{}:dist/app.js", checkpoint.name())]
+        ),
+        "snapshot"
+    );
+}
+
+#[tokio::test]
 async fn rewind_takes_pre_rewind_ref() {
     let repo = repo("pre-rewind");
     commit_file(&repo, "tracked.txt", "one");

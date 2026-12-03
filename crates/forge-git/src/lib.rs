@@ -297,6 +297,34 @@ impl Checkpointer {
         Ok((!text.is_empty()).then_some(text))
     }
 
+    async fn user_index_path(&self, repo: &Path) -> Result<Option<PathBuf>, GitError> {
+        let out = self
+            .raw_git(
+                repo,
+                &[
+                    OsString::from("rev-parse"),
+                    OsString::from("--git-path"),
+                    OsString::from("index"),
+                ],
+                None,
+            )
+            .await?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let text = String::from_utf8(out.stdout).map_err(|_| GitError::NonUtf8Path)?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let path = PathBuf::from(text);
+        Ok(Some(if path.is_absolute() {
+            path
+        } else {
+            repo.join(path)
+        }))
+    }
+
     async fn write_snapshot(
         &self,
         repo: &Path,
@@ -308,6 +336,13 @@ impl Checkpointer {
     ) -> Result<(), GitError> {
         let index = self.index_path(session, salt, "snapshot");
         let _ = std::fs::remove_file(&index);
+        if let Some(user_index) = self.user_index_path(repo).await? {
+            match std::fs::copy(&user_index, &index) {
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(GitError::Io(err)),
+            }
+        }
         self.git_ok(
             repo,
             &[OsString::from("add"), OsString::from("-A")],
