@@ -1,5 +1,5 @@
-//! Git checkpoints in hidden refs, written through private index files so the user's
-//! index, branch and HEAD are never touched.
+//! Git checkpoints in hidden refs, head worktrees, patch merges and escape audits. User-owned
+//! indexes, branches and HEADs are never rewritten by checkpoint or merge operations.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -8,7 +8,16 @@ use std::path::{Component, Path, PathBuf};
 use forge_core::{SessionId, now_ms};
 use forge_paths::fence::ProcessFence;
 
-/// Errors from checkpointing or rewinding a work tree.
+mod audit;
+mod merge;
+mod runner;
+mod worktree;
+
+pub use audit::{EscapeAudit, EscapeReport};
+pub use merge::{Applied, ApplyOutcome, MergeResult, Patch, merge_head};
+pub use worktree::{AddOutcome, FinalizeOutcome, Numstat, RemoveOutcome, Worktree, Worktrees};
+
+/// Errors from Forge's git operations.
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
     /// The git process could not be started or waited on.
@@ -31,6 +40,15 @@ pub enum GitError {
     /// Git emitted a path outside the repository shape.
     #[error("git emitted an unsafe path: {0}")]
     UnsafePath(String),
+    /// A branch name is not in Forge's head branch namespace or is not ref-safe.
+    #[error("not a valid Forge head branch: {0}")]
+    InvalidBranch(String),
+    /// A worktree path already contains unrelated content or another branch.
+    #[error("worktree path is occupied: {0}")]
+    WorktreeOccupied(String),
+    /// A head tip and the current HEAD share no merge base.
+    #[error("head tip has no merge base with the current HEAD")]
+    NoMergeBase,
     /// The requested hidden ref does not exist.
     #[error("checkpoint ref does not exist: {0}")]
     MissingRef(String),
@@ -74,15 +92,15 @@ fn child_ref(session: SessionId, leaf: &str) -> String {
 /// folder or project; a private git index file is created there per operation.
 #[derive(Clone)]
 pub struct Checkpointer {
-    fence: ProcessFence,
+    runner: runner::GitRunner,
     scratch: PathBuf,
 }
 
 impl Checkpointer {
     /// A checkpointer using `fence` to launch git and `scratch` for private index files.
     pub fn new(fence: ProcessFence, scratch: PathBuf) -> Result<Self, GitError> {
-        std::fs::create_dir_all(&scratch)?;
-        Ok(Checkpointer { fence, scratch })
+        let runner = runner::GitRunner::new(fence, scratch.clone())?;
+        Ok(Checkpointer { runner, scratch })
     }
 
     /// Snapshot the work tree into `refs/forge/checkpoints/<session>/<n>`. Returns `None`
@@ -439,27 +457,7 @@ impl Checkpointer {
         args: &[OsString],
         index: Option<&Path>,
     ) -> Result<std::process::Output, GitError> {
-        let fence = self.fence.clone();
-        let repo = repo.to_path_buf();
-        let args: Vec<OsString> = args.to_vec();
-        let index = index.map(Path::to_path_buf);
-        tokio::task::spawn_blocking(move || {
-            let mut cmd = fence.command("git");
-            cmd.arg("-C")
-                .arg(repo)
-                .arg("-c")
-                .arg("user.name=Forge")
-                .arg("-c")
-                .arg("user.email=forge@localhost")
-                .args(args);
-            if let Some(index) = index {
-                cmd.env("GIT_INDEX_FILE", index);
-            }
-            cmd.output()
-        })
-        .await
-        .map_err(|_| GitError::Join)?
-        .map_err(GitError::Io)
+        self.runner.raw(repo, args, index).await
     }
 }
 
@@ -487,6 +485,18 @@ fn remove_empty_parents(repo: &Path, file: &Path) {
         }
         dir = path.parent();
     }
+}
+
+pub(crate) fn parse_numstat(text: &str) -> Numstat {
+    let mut stat = Numstat::default();
+    for line in text.lines() {
+        let mut columns = line.split('\t');
+        let added = columns.next().and_then(|value| value.parse::<u32>().ok());
+        let removed = columns.next().and_then(|value| value.parse::<u32>().ok());
+        stat.added = stat.added.saturating_add(added.unwrap_or(0));
+        stat.removed = stat.removed.saturating_add(removed.unwrap_or(0));
+    }
+    stat
 }
 
 fn len_u32(set: &BTreeSet<String>) -> u32 {
