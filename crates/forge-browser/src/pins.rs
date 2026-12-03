@@ -1,6 +1,6 @@
-//! Chrome for Testing pins. Google publishes no checksums for these archives, and the user
-//! has not yet approved the one-time download needed to compute ours. The URLs and version are
-//! pinned, but installation is refused until the sha256 values are filled by that reviewed step.
+//! Chrome for Testing pins. Google publishes no checksums for these archives, so these
+//! sha256 values were computed from the one-time reviewed download recorded in
+//! `docs/evidence/M7/pins.txt`.
 
 use std::path::PathBuf;
 
@@ -20,9 +20,9 @@ pub struct ChromePin {
     pub platform: &'static str,
     /// Asset file name.
     pub file: &'static str,
-    /// Exact compressed size. Zero means unknown until the checksum pinning download.
+    /// Exact compressed size.
     pub size: u64,
-    /// Reviewed SHA-256. Always `None` until the approved pinning download.
+    /// Reviewed SHA-256. `None` is only for a test pin and is never installable.
     pub sha256: Option<&'static str>,
     /// Maximum uncompressed payload size.
     pub unpacked_max: u64,
@@ -35,24 +35,24 @@ pub const PINS: &[ChromePin] = &[
     ChromePin {
         platform: "win64",
         file: "chrome-win64.zip",
-        size: 0,
-        sha256: None,
+        size: 215_816_316,
+        sha256: Some("d0a7815ae8a34213d3ebf1a212f012b19465d85d2d1518158e3fe27126214337"),
         unpacked_max: 900 * 1024 * 1024,
         binary_rel: "chrome-win64/chrome.exe",
     },
     ChromePin {
         platform: "mac-arm64",
         file: "chrome-mac-arm64.zip",
-        size: 0,
-        sha256: None,
+        size: 200_359_156,
+        sha256: Some("e4d6b2ed13ff288fc7500bb6e7398a20c173e74457f8514c0fb930811952f300"),
         unpacked_max: 900 * 1024 * 1024,
         binary_rel: "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     },
     ChromePin {
         platform: "mac-x64",
         file: "chrome-mac-x64.zip",
-        size: 0,
-        sha256: None,
+        size: 213_038_890,
+        sha256: Some("49db2fdd120d18f9ca856ddffd1c99e4308ae839e52898c44e1652b0b65a686e"),
         unpacked_max: 900 * 1024 * 1024,
         binary_rel: "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
     },
@@ -102,16 +102,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pins_have_version_urls_and_unfilled_hashes() {
+    fn pins_have_version_urls_and_binary_paths() {
         assert_eq!(PINS.len(), 3);
         for pin in PINS {
             assert!(pin.url().contains(CFT_VERSION));
             assert!(pin.url().starts_with("https://storage.googleapis.com/"));
-            assert_eq!(pin.sha256, None);
             assert!(!pin.binary_rel.is_empty());
         }
-        let current = current_pin().expect("current platform pin");
-        assert_eq!(current.sha256, None);
-        assert!(!current.archive().is_installable());
+    }
+
+    #[test]
+    fn pinned_targets_all_have_sha256_and_size() {
+        for pin in PINS {
+            assert!(pin.size > 0, "{} has no pinned size", pin.platform);
+            let hash = pin
+                .sha256
+                .unwrap_or_else(|| panic!("{} has no pinned sha256", pin.platform));
+            assert_eq!(hash.len(), 64, "{} sha256 length", pin.platform);
+            assert!(
+                hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{} sha256 is not lowercase hex",
+                pin.platform
+            );
+            assert!(pin.archive().is_installable());
+        }
+        assert!(
+            current_pin()
+                .expect("current platform pin")
+                .archive()
+                .is_installable()
+        );
     }
 }

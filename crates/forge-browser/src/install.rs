@@ -45,8 +45,8 @@ pub fn install_plan(dest: impl Into<PathBuf>) -> Result<BrowserAdminReply, Brows
     })
 }
 
-/// Install the pinned browser. This currently always refuses because Chrome for Testing has
-/// no publisher checksums and the user has not approved the one-time pinning download.
+/// Install the pinned browser. The download runs only inside this call, after the pin and
+/// destination are validated.
 pub async fn install_chrome(
     data: &DataDir,
     dest: impl Into<PathBuf>,
@@ -100,17 +100,29 @@ mod tests {
     fn install_refuses_unpinned_hash() {
         let temp = tempfile::tempdir().expect("temp");
         let data = DataDir::from_flag(&temp.path().join("data")).expect("data");
+        let pin = current_pin().expect("current platform pin");
+        let mut archive = pin.archive();
+        archive.sha256 = None;
+        let source = InstallSource::new("http://127.0.0.1:9").expect("loopback source");
         let err = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("runtime")
-            .block_on(install_chrome(
+            .block_on(install_chrome_archive(
                 &data,
-                temp.path().join("chosen"),
-                false,
-                InstalledBy::User,
+                &source,
+                &archive,
+                InstallOptions {
+                    dest: temp.path().join("chosen"),
+                    version: CFT_VERSION.into(),
+                    c_confirmed: false,
+                    installed_by: InstalledBy::User,
+                },
             ))
             .expect_err("unpinned chrome must refuse");
-        assert_eq!(err.to_string(), UNPINNED_CFT_MESSAGE);
+        assert!(
+            err.to_string().contains("checksums are not pinned yet"),
+            "{err}"
+        );
     }
 }

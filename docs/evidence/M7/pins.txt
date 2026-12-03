@@ -1,0 +1,30 @@
+Chrome for Testing pins, one-time reviewed download
+Date: 2026-12-03 UTC
+Version: 158.0.8127.107
+Method: downloaded each exact pinned URL once with curl into G:\Forge\.tools\cft-pins; byte size from stat -c %s; SHA-256 from sha256sum. Google publishes no checksums for these archives.
+
+win64
+URL: https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/win64/chrome-win64.zip
+file: chrome-win64.zip
+size: 215816316 bytes
+sha256: d0a7815ae8a34213d3ebf1a212f012b19465d85d2d1518158e3fe27126214337
+zip payload: 471971656 bytes, 305 entries
+binary path in archive: chrome-win64/chrome.exe
+
+mac-arm64
+URL: https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/mac-arm64/chrome-mac-arm64.zip
+file: chrome-mac-arm64.zip
+size: 200359156 bytes
+sha256: e4d6b2ed13ff288fc7500bb6e7398a20c173e74457f8514c0fb930811952f300
+zip payload: 393869194 bytes, 674 entries
+binary path in archive: chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing
+
+mac-x64
+URL: https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/mac-x64/chrome-mac-x64.zip
+file: chrome-mac-x64.zip
+size: 213038890 bytes
+sha256: 49db2fdd120d18f9ca856ddffd1c99e4308ae839e52898c44e1652b0b65a686e
+zip payload: 406576746 bytes, 674 entries
+binary path in archive: chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing
+
+Layout check: the paths above were read directly from unzip -l on 2026-12-03. The win64 and macOS binary_rel values already present in pins.rs match the real archive layout.
