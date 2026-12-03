@@ -862,10 +862,7 @@ async fn browser_e2e_install_open_drive_takeover_stop() {
 
     let user_tab = browser_request(
         &second.client,
-        BrowserRequest::OpenUserTab {
-            project,
-            url: None,
-        },
+        BrowserRequest::OpenUserTab { project, url: None },
     )
     .await;
     let BrowserServiceReply::Tab { tab: user_tab } = user_tab else {
@@ -878,7 +875,11 @@ async fn browser_e2e_install_open_drive_takeover_stop() {
         .await
         .expect("start acceptance turn");
     wait_stage(&second.driver.control, STAGE_AFTER_CLICK).await;
-    let view = second.client.browser_view(project).await.expect("browser view");
+    let view = second
+        .client
+        .browser_view(project)
+        .await
+        .expect("browser view");
     let agent_row = view
         .tabs
         .iter()
@@ -896,10 +897,7 @@ async fn browser_e2e_install_open_drive_takeover_stop() {
     )
     .await;
     assert_control(control, Control::User);
-    second
-        .driver
-        .control
-        .release(RELEASE_BLOCKED_SNAPSHOT);
+    second.driver.control.release(RELEASE_BLOCKED_SNAPSHOT);
     wait_stage(&second.driver.control, STAGE_BEFORE_BLOCKED_SNAPSHOT).await;
 
     browser_request(
@@ -967,16 +965,13 @@ async fn browser_e2e_install_open_drive_takeover_stop() {
         .collect::<Vec<_>>();
     for tool in ["browser_navigate", "browser_snapshot", "browser_click"] {
         assert!(
-            steps
-                .iter()
-                .any(|payload| payload["step"]["tool"] == tool),
+            steps.iter().any(|payload| payload["step"]["tool"] == tool),
             "durable step {tool} missing: {steps:?}"
         );
     }
     assert!(
         steps.iter().any(|payload| {
-            payload["step"]["tool"] == "browser_snapshot"
-                && payload["step"]["outcome"] == "failed"
+            payload["step"]["tool"] == "browser_snapshot" && payload["step"]["outcome"] == "failed"
         }),
         "stopped agent call was not recorded as a durable failed step: {steps:?}"
     );
