@@ -308,6 +308,32 @@ impl BrowserServices {
         service.input(tab, input).await
     }
 
+    /// Navigate one user-controlled tab and publish the visible row change.
+    pub async fn navigate_user_tab(&self, tab: TabId, url: HttpUrl) -> Result<(), BrowserError> {
+        let project = self.project_for_tab(tab)?;
+        let service = self.service(project).await?;
+        let before = service.view();
+        let result = service.navigate_user_tab(tab, url).await;
+        let after = service.view();
+        self.publish_diff(project, &before, &after).await;
+        result
+    }
+
+    /// Change one tab's device preset and publish the visible row change.
+    pub async fn set_device(
+        &self,
+        tab: TabId,
+        preset: forge_core::browser::DevicePreset,
+    ) -> Result<(), BrowserError> {
+        let project = self.project_for_tab(tab)?;
+        let service = self.service(project).await?;
+        let before = service.view();
+        let result = service.set_device(tab, preset).await;
+        let after = service.view();
+        self.publish_diff(project, &before, &after).await;
+        result
+    }
+
     /// Queue trusted steer text for a session.
     pub async fn steer(&self, session: SessionId, text: String) -> Result<(), BrowserError> {
         let row = blocking(&self.inner.store, move |store| store.session_row(session))

@@ -203,6 +203,66 @@ async fn my_tabs_use_project_profile() {
 }
 
 #[tokio::test]
+async fn user_navigation_requires_user_control_then_reaches_cdp() {
+    let (_temp, fake, service) = fake_service(false);
+    queue_agent_tab(&fake, 1);
+    service
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com"),
+            },
+        )
+        .await
+        .expect("open tab");
+    let tab = service.view().tabs[0].id;
+    let destination = url("https://example.com/next");
+    assert!(
+        service
+            .navigate_user_tab(tab, destination.clone())
+            .await
+            .is_err(),
+        "agent-controlled tabs refuse direct user navigation"
+    );
+    service
+        .control(tab, ControlCmd::TakeOver)
+        .expect("take over");
+    service
+        .navigate_user_tab(tab, destination.clone())
+        .await
+        .expect("user navigation");
+    let navigations = method_calls(&fake, "Page.navigate");
+    assert_eq!(
+        navigations.last().expect("navigation").params["url"],
+        destination.as_str()
+    );
+    assert_eq!(service.view().tabs[0].url, destination.as_str());
+}
+
+#[tokio::test]
+async fn user_device_switch_updates_the_tab_row() {
+    let (_temp, fake, service) = fake_service(false);
+    queue_agent_tab(&fake, 1);
+    service
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com"),
+            },
+        )
+        .await
+        .expect("open tab");
+    let tab = service.view().tabs[0].id;
+    service
+        .set_device(tab, DevicePreset::Tablet)
+        .await
+        .expect("set device");
+    let metrics = method_calls(&fake, "Emulation.setDeviceMetricsOverride");
+    assert_eq!(metrics.last().expect("metrics").params["width"], 820);
+    assert_eq!(service.view().tabs[0].device, DevicePreset::Tablet);
+}
+
+#[tokio::test]
 async fn click_by_snapshot_ref() {
     let (_temp, fake, service) = fake_service(false);
     queue_agent_tab(&fake, 1);
