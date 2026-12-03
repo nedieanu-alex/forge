@@ -1,5 +1,6 @@
 [workspace]
-members = [".tmp/ckpt/proj","crates/*"]
+members = ["crates/*"]
+exclude = [".tmp"]
 resolver = "3"
 
 [workspace.package]

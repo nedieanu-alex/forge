@@ -907,6 +907,44 @@ async fn lead_spawns_two_heads_both_edit_and_merge_lands_both_diffs() {
             .is_err(),
         "lead capability remained valid after the lead turn"
     );
+
+    let alpha = heads
+        .heads
+        .iter()
+        .find(|row| row.slug.as_str().contains("alpha"))
+        .expect("alpha head row")
+        .id;
+    let closed = h
+        .client
+        .heads(
+            None,
+            Some(h.lead),
+            HeadCall::Close {
+                head: alpha,
+                discard: false,
+            },
+        )
+        .await
+        .expect("close merged alpha head");
+    assert_eq!(closed, HeadReply::Closed);
+    let diff = h
+        .client
+        .heads(None, Some(h.lead), HeadCall::Diff { head: alpha })
+        .await
+        .expect("diff closed merged alpha head");
+    let HeadReply::Diff(diff) = diff else {
+        panic!("unexpected closed-head diff reply: {diff:?}");
+    };
+    assert!(
+        diff.files.iter().any(|file| file.path == "alpha.txt"),
+        "closed merged diff files: {:?}",
+        diff.files
+    );
+    assert!(
+        diff.patch.contains("+alpha from head one"),
+        "closed merged diff patch: {}",
+        diff.patch
+    );
     h.finish().await;
 }
 

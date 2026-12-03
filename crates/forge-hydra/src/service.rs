@@ -734,25 +734,36 @@ impl HeadService {
     }
 
     async fn diff(&self, rec: HeadRecord) -> Result<HeadDiff, HeadServiceError> {
-        if rec.branch.is_none() {
+        let Some(branch) = rec.branch.clone() else {
             return Ok(HeadDiff {
                 head: rec.id,
                 patch: String::new(),
                 files: Vec::new(),
                 truncated: false,
             });
-        }
+        };
         let project_root = self.lead_project_root(rec.lead).await?;
         let dirs = ProjectDirs::open(&project_root)?;
-        let tip = self
-            .inner
-            .git
-            .tip(&dirs.head_worktree(rec.slug.as_str()))
-            .await?;
+        let worktree = dirs.head_worktree(rec.slug.as_str());
+        let keep_ref = format!("refs/forge/heads-closed/{}", rec.id.0);
+        let tip = if worktree.join(".git").exists() {
+            self.inner.git.tip(&worktree).await?
+        } else if self.inner.git.ref_exists(&project_root, &keep_ref).await? {
+            keep_ref
+        } else if self.inner.git.ref_exists(&project_root, &branch).await? {
+            branch
+        } else {
+            self.inner.git.tip(&worktree).await?
+        };
+        let merged_tip = if rec.closed_ms.is_some() {
+            None
+        } else {
+            rec.merged_tip.as_deref()
+        };
         let Some(base) = self
             .inner
             .git
-            .merge_base(&project_root, &tip, rec.merged_tip.as_deref())
+            .merge_base(&project_root, &tip, merged_tip)
             .await?
         else {
             return Err(forge_git::GitError::NoMergeBase.into());

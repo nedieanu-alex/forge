@@ -287,7 +287,8 @@ impl Worktrees {
         Ok(parse_numstat(&out))
     }
 
-    async fn ref_exists(&self, repo: &Path, reference: &str) -> Result<bool, GitError> {
+    /// Whether a revision or ref resolves in `repo`.
+    pub async fn ref_exists(&self, repo: &Path, reference: &str) -> Result<bool, GitError> {
         let out = self
             .runner
             .raw(
