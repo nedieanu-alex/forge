@@ -7,6 +7,7 @@ use egui::{
     StrokeKind, Ui, ViewportCommand, pos2, vec2,
 };
 
+use crate::browser::BrowserTabSegment;
 use crate::copy;
 use crate::icons::{self, Icon};
 use crate::ide::LayoutMode;
@@ -43,6 +44,12 @@ pub struct TitleBarInput<'a> {
     pub right_visible: &'a mut bool,
     pub mode: &'a mut LayoutMode,
     pub dev_state: DevButtonState,
+    /// Whether the main-area browser view is open.
+    pub browser_open: bool,
+    /// Agent-tab and user-tab counts.
+    pub browser_counts: (usize, usize),
+    /// Active browser tab segment.
+    pub browser_segment: &'a mut BrowserTabSegment,
 }
 
 /// Where the title bar's interactive parts ended up this frame.
@@ -64,6 +71,10 @@ pub struct TitleBarOutput {
     pub agents_chip: Rect,
     /// Browser, left, bottom and right layout buttons.
     pub browser: Rect,
+    /// Whether the browser globe was clicked this frame.
+    pub browser_clicked: bool,
+    /// Agent/My tabs segmented control items.
+    pub browser_segment_rects: [Rect; 2],
     /// Left, bottom and right layout buttons.
     pub layout_rects: [Rect; 3],
     /// Run/Stop dev server button in IDE mode.
@@ -75,7 +86,7 @@ pub struct TitleBarOutput {
     /// Minimise, maximise and close in that order.
     pub window_buttons: [Rect; 3],
     /// Rects of enabled controls. Hit-test code treats every other part of the bar as drag space.
-    pub control_rects: [Rect; 14],
+    pub control_rects: [Rect; 16],
 }
 
 fn app_icon(kind: AppKind) -> Icon {
@@ -445,6 +456,95 @@ fn mode_switch(
     (rects, outer_w)
 }
 
+fn browser_chip(ui: &mut Ui, right_edge: f32, center_y: f32, theme: &Theme) -> (Rect, f32) {
+    let c = theme.colors;
+    let label = "Agent browser";
+    let g = text(ui, label, font_medium(theme.text.dense), c.text_2);
+    let width = g.size().x + theme.space.s16;
+    let rect = Rect::from_min_size(
+        pos2(right_edge - width, center_y - CHIP_HEIGHT / 2.0),
+        vec2(width, CHIP_HEIGHT),
+    );
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(theme.radii.r6),
+        c.surface,
+        Stroke::new(1.0, c.border_strong),
+        StrokeKind::Inside,
+    );
+    galley_at(ui, rect, rect.left() + theme.space.s8, g, c.text_2);
+    (rect, width)
+}
+
+fn browser_segmented(
+    ui: &mut Ui,
+    right_edge: f32,
+    center_y: f32,
+    theme: &Theme,
+    counts: (usize, usize),
+    segment: &mut BrowserTabSegment,
+) -> ([Rect; 2], f32) {
+    let c = theme.colors;
+    let frame = 1.0 + theme.space.s2;
+    let item_h = (theme.text.small * theme.text.line + 6.0).round();
+    let labels = [
+        format!("Agent tabs · {}", counts.0),
+        format!("My tabs · {}", counts.1),
+    ];
+    let mut widths = [0.0; 2];
+    for (i, label) in labels.iter().enumerate() {
+        let g = text(ui, label, font_regular(theme.text.small), c.text_muted);
+        widths[i] = g.size().x + theme.space.s16;
+    }
+    let outer_w = widths.iter().sum::<f32>() + 2.0 * frame;
+    let outer = Rect::from_min_size(
+        pos2(
+            right_edge - outer_w,
+            center_y - (item_h + 2.0 * frame) / 2.0,
+        ),
+        vec2(outer_w, item_h + 2.0 * frame),
+    );
+    ui.painter().rect(
+        outer,
+        CornerRadius::same(theme.radii.r9),
+        c.surface,
+        Stroke::new(1.0, c.border_strong),
+        StrokeKind::Inside,
+    );
+    let mut rects = [Rect::NOTHING; 2];
+    let mut x = outer.left() + frame;
+    for i in 0..2 {
+        let rect = Rect::from_min_size(pos2(x, outer.top() + frame), vec2(widths[i], item_h));
+        x += widths[i];
+        rects[i] = rect;
+        let item = if i == 0 {
+            BrowserTabSegment::Agent
+        } else {
+            BrowserTabSegment::User
+        };
+        let active = *segment == item;
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with(("browser-segment", i)),
+            Sense::click(),
+        );
+        if response.clicked() {
+            *segment = item;
+        }
+        if active {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(theme.radii.r6), c.border_strong);
+        } else if response.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(theme.radii.r6), c.hover);
+        }
+        let fg = if active { c.text_strong } else { c.text_muted };
+        let g = text(ui, &labels[i], font_regular(theme.text.small), fg);
+        galley_at(ui, rect, rect.left() + theme.space.s8, g, fg);
+    }
+    (rects, outer_w)
+}
+
 /// Show the title bar and handle frameless-window drag, maximise and window controls.
 pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> TitleBarOutput {
     let c = theme.colors;
@@ -458,12 +558,14 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
         search: Rect::NOTHING,
         agents_chip: Rect::NOTHING,
         browser: Rect::NOTHING,
+        browser_clicked: false,
+        browser_segment_rects: [Rect::NOTHING; 2],
         layout_rects: [Rect::NOTHING; 3],
         dev_button: Rect::NOTHING,
         dev_clicked: false,
         settings: Rect::NOTHING,
         window_buttons: [Rect::NOTHING; 3],
-        control_rects: [Rect::NOTHING; 14],
+        control_rects: [Rect::NOTHING; 16],
     };
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
     Panel::top("forge_title_bar")
@@ -645,15 +747,40 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
 
             right -= button.x + theme.space.s4;
             out.browser = Rect::from_min_size(pos2(right, center_y - button.y / 2.0), button);
-            enabled_icon_button(
+            if input.browser_open {
+                ui.painter().rect_filled(
+                    out.browser,
+                    CornerRadius::same(theme.radii.r7),
+                    c.border_strong,
+                );
+            }
+            let browser_response = enabled_icon_button(
                 ui,
                 out.browser,
                 theme,
-                false,
+                true,
                 "Agent browser",
                 draw_browser_icon,
             );
+            if browser_response.clicked() {
+                out.browser_clicked = true;
+            }
             right -= theme.space.s8;
+
+            if input.browser_open {
+                let (segments, used) = browser_segmented(
+                    ui,
+                    right,
+                    center_y,
+                    theme,
+                    input.browser_counts,
+                    input.browser_segment,
+                );
+                out.browser_segment_rects = segments;
+                right -= used + theme.space.s8;
+                let (_, chip_width) = browser_chip(ui, right, center_y, theme);
+                right -= chip_width + theme.space.s8;
+            }
 
             if input.agents_running > 0 {
                 let label = agent_count_label(input.agents_running);
@@ -747,6 +874,8 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                 out.layout_rects[1],
                 out.layout_rects[2],
                 out.settings,
+                out.browser_segment_rects[0],
+                out.browser_segment_rects[1],
             ];
         });
     ui.painter().hline(
