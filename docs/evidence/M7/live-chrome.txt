@@ -1,0 +1,44 @@
+M7 live Chrome evidence
+Date: 2026-12-03 UTC
+Machine: Windows, dev PC
+
+Install through Forge's installer
+
+Command shape: cargo test -p forge-browser --test live live_installs_pinned_win64_archive -- --ignored --nocapture, with FORGE_CFT_ARCHIVE=G:\Forge\.tools\cft-pins\chrome-win64.zip and FORGE_CFT_INSTALL_DEST=G:\Forge\.tools\chrome. The test served the already downloaded archive over loopback HTTP and called forge_browser::install::install_chrome_archive with the real win64 pin.
+Result: PASS, 3.38 s.
+Output: installed_binary=G:\Forge\.tools\chrome\chrome-for-testing-158.0.8127.107\chrome-win64/chrome.exe
+The installer hashed the streamed archive. A wrong size or SHA-256 would have failed before extraction. The destination was empty before the run, so this was not the reuse path.
+Extracted layout observed on disk: G:\Forge\.tools\chrome\chrome-for-testing-158.0.8127.107\chrome-win64\chrome.exe. The folder uses 451 MB after extraction.
+Archive layouts read from the zips before deletion:
+- win64 binary: chrome-win64/chrome.exe
+- mac-arm64 binary: chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing
+- mac-x64 binary: chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing
+These match the binary_rel values in pins.rs. The plan's from-memory paths were correct.
+
+Real headless Chrome check
+
+Command shape: cargo test -p forge-browser --test live live_chrome_headless_profile_cdp_frame_and_no_window -- --ignored --nocapture, with FORGE_CFT_BINARY=G:\Forge\.tools\chrome\chrome-for-testing-158.0.8127.107\chrome-win64\chrome.exe.
+Result: PASS.
+Measured output from the final run:
+- console=absent
+- visible_main_windows=0
+- chrome_processes=12 while running
+- profile=G:\Forge\.tmp\.tmpMJ233e\project\.forge\browser\profile
+- cdp=navigate-load-screencast-frame-evaluate-ok
+The console probe is a hidden PowerShell child launched through ProcessFence. It detaches itself, calls AttachConsole against the Chrome process id, and reports whether that console window is visible. The window probe counts visible main windows on every chrome.exe process whose executable path is the pinned Chrome for Testing binary.
+The CDP sequence used the real browser WebSocket from DevToolsActivePort, created and attached a target, started a JPEG screencast, navigated to a loopback HTML fixture, observed Page.loadEventFired, observed and acknowledged one Page.screencastFrame, and evaluated document text. The frame had more than 100 bytes of base64 image data. The test also asserted that DevToolsActivePort is inside <project>\.forge\browser\profile.
+After the run, no process whose executable path is the pinned Chrome for Testing binary remained. Count measured with Get-CimInstance: 0.
+
+C: write finding and flag fix
+
+First run before the flag fix: c-watch diff m7-before -> m7-after showed no crashpad or GPU-cache file rows from Chrome, but %LocalAppData%\Packages changed. Inspection showed C:\Users\andu0\AppData\Local\Packages\cr.sb.net7790E565692927EBC48722DA1E7E743C0E42B36E\AC\Temp with LastWriteTimeUtc exactly matching the Chrome run. Chromium source names cr.sb.net as the network-service AppContainer profile. This is Windows materializing or touching Chrome's network-service sandbox profile on C:.
+Measured flag experiment: NetworkServiceSandbox was added to the existing --disable-features list. The same live Chrome test passed, and the cr.sb.net directory and AC\Temp mtimes did not change. Before and after were both 2026-12-03T12:16:38.8107136Z for cr.sb.net and 2026-12-03T12:16:38.8112131Z for AC\Temp. This is one before/after run, not a statistical sample, but the first unfixed run and the fixed run differed exactly on the flag.
+Security tradeoff: disabling NetworkServiceSandbox removes Chromium's separate network-service AppContainer sandbox. Renderer and utility sandboxing remain enabled because --no-sandbox is not used. This tradeoff is recorded for the final security audit.
+
+Final c-watch run with the flag
+
+c-watch snapshots: m7-clean-before, 22783 rows, and m7-clean-after, 22786 rows.
+Diff result: NEW 0, REMOVED 0, CHANGED 1, EXPLAINED 6. The one unexplained CHANGED row was C:\Users\andu0\AppData\Local\Temp\devin.exe-overflows, the harness's own output folder metadata. No row was attributable to Chrome. The explained rows were the pre-existing noisy GUID temp files and Temp directory churn documented in scripts/c-watch-noise.txt.
+Because the harness noise still exits nonzero, cwatch_diff_exit=1. The Chrome-attributable count in the diff is zero. The raw diff is in G:\Forge\.tmp\c-watch\diff-m7-clean-before-m7-clean-after.txt and is not committed because .tmp is local scratch.
+
+Cleanup after hashing and install: chrome-win64.zip, chrome-mac-arm64.zip and chrome-mac-x64.zip were deleted from G:\Forge\.tools\cft-pins. The extracted win64 Chrome remains at G:\Forge\.tools\chrome\chrome-for-testing-158.0.8127.107\chrome-win64\chrome.exe for later live tests.

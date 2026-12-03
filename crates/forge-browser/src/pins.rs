@@ -120,7 +120,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("{} has no pinned sha256", pin.platform));
             assert_eq!(hash.len(), 64, "{} sha256 length", pin.platform);
             assert!(
-                hash.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                hash.bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
                 "{} sha256 is not lowercase hex",
                 pin.platform
             );

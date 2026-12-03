@@ -36,7 +36,7 @@ pub fn chrome_args(profile: &Path) -> Vec<String> {
         "--disable-component-update".into(),
         "--disable-sync".into(),
         "--disable-breakpad".into(),
-        "--disable-features=Translate,MediaRouter,OptimizationHints".into(),
+        "--disable-features=Translate,MediaRouter,OptimizationHints,NetworkServiceSandbox".into(),
         "--password-store=basic".into(),
         "--use-mock-keychain".into(),
         "--deny-permission-prompts".into(),
@@ -70,6 +70,7 @@ mod tests {
         assert!(joined.contains("--no-default-browser-check"));
         assert!(joined.contains("--disable-background-networking"));
         assert!(joined.contains("--disable-component-update"));
+        assert!(joined.contains("NetworkServiceSandbox"));
         assert!(joined.contains("--use-mock-keychain"));
         assert!(!joined.contains("--no-sandbox"));
         assert!(!joined.contains("--remote-allow-origins"));
