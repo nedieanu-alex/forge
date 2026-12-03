@@ -16,6 +16,7 @@ use forge_core::engine::{
     Capabilities, EngineEvent, EngineKind, EngineSessionId, ResumeToken, TokenUsage, TurnEnd,
 };
 use forge_core::ipc::{EngineInfo, IpcErrorCode};
+use forge_core::ipc_repo::{RepoError, RepoRequest, StageOp};
 use forge_core::{
     Event, EventSeq, NewEvent, Project, ProjectId, Session, SessionId, Topic, UnixMs,
 };
@@ -1175,4 +1176,48 @@ async fn live_ask_cannot_write_codex() {
 #[ignore = "spends opencode quota; run explicitly"]
 async fn live_ask_cannot_write_opencode() {
     live_ask_cannot_write(EngineKind::Opencode).await;
+}
+
+#[tokio::test]
+async fn repo_ops_refused_while_turn_writes() {
+    let driver = Arc::new(FakeDriver::new(Behavior::Hang));
+    let h = harness("repo-busy", driver).await;
+    git(&h.root, &["init", "-b", "main"]);
+    git(&h.root, &["config", "core.autocrlf", "false"]);
+    std::fs::write(h.root.join("tracked.txt"), "one\n").unwrap();
+    git(&h.root, &["add", "tracked.txt"]);
+    git(&h.root, &["commit", "-m", "initial"]);
+    std::fs::write(h.root.join("tracked.txt"), "two\n").unwrap();
+    let project = h.session.session.project;
+    h.client
+        .start_turn(start_turn(
+            h.session.session.id,
+            AgentMode::Build,
+            EngineKind::Claude,
+        ))
+        .await
+        .unwrap();
+
+    let staged = h
+        .client
+        .repo(RepoRequest::Stage {
+            project,
+            mutation: StageOp::StageFile {
+                path: "tracked.txt".into(),
+            },
+        })
+        .await
+        .unwrap();
+    assert!(matches!(staged.result, Err(RepoError::BusyProject)));
+    let branch = h
+        .client
+        .repo(RepoRequest::CreateBranch {
+            project,
+            name: "feature/busy".into(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(branch.result, Err(RepoError::BusyProject)));
+
+    h.daemon.stop().await.unwrap();
 }

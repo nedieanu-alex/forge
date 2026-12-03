@@ -631,6 +631,22 @@ async fn next_lead_prompt_carries_head_notices() {
 }
 
 #[tokio::test]
+async fn running_head_marks_project_busy_for_repo_ops() {
+    let h = harness("repo-busy-head").await;
+    let row = created(&h, "worker", "HANGTURN").await;
+    let project = h.store.session_row(h.lead).unwrap().session.project;
+    assert!(h.turns.project_busy(project).await);
+    call(&h, HeadCall::Interrupt { head: row.id }).await;
+    for _ in 0..100 {
+        if !h.turns.project_busy(project).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("interrupted head still marked the project busy");
+}
+
+#[tokio::test]
 async fn only_lead_capability_can_call_heads() {
     let h = harness("capability").await;
     let turn = h

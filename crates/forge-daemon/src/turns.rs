@@ -960,7 +960,8 @@ impl TurnService {
             })
     }
 
-    async fn project_root(&self, project: ProjectId) -> Result<PathBuf, TurnError> {
+    /// The root folder of a known project.
+    pub async fn project_root(&self, project: ProjectId) -> Result<PathBuf, TurnError> {
         let root = blocking(&self.inner.store, move |s| {
             s.projects().and_then(|projects| {
                 projects
@@ -972,6 +973,12 @@ impl TurnService {
         })
         .await?;
         Ok(root)
+    }
+
+    /// Whether any running turn or rewind currently owns writes in this project's work tree.
+    pub async fn project_busy(&self, project: ProjectId) -> bool {
+        let state = self.inner.state.lock().await;
+        state.project_turns.contains_key(&project) || state.rewinding_projects.contains(&project)
     }
 
     async fn read_rewind_note(&self, session: SessionId) -> Result<Option<u32>, TurnError> {

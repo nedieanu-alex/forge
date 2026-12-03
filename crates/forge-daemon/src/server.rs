@@ -25,6 +25,7 @@ use crate::frame::{FrameRead, read_frame, write_frame};
 use crate::hub::{EventHub, blocking};
 use crate::hydra_wire::{DaemonHeadTurns, HeadCaps, HubHeadEvents};
 use crate::lock::InstanceLock;
+use crate::repo::RepoService;
 use crate::terminals::{TerminalError, Terminals};
 use crate::token::Token;
 use crate::transport::{BoxIo, Listener};
@@ -43,6 +44,7 @@ struct Shared {
     turns: TurnService,
     heads: forge_hydra::HeadService,
     caps: Arc<HeadCaps>,
+    repo: RepoService,
     terminals: Terminals,
     store: Arc<dyn Store>,
     token: Token,
@@ -128,7 +130,9 @@ pub async fn serve_locked(
         .clone()
         .unwrap_or_else(|| Arc::new(CliTurnDriver::new(config.data.clone())));
     let git_fence = ProcessFence::for_data(&config.data)?;
-    let checkpointer = Checkpointer::new(git_fence, config.data.tmp_dir()?.join("git"))?;
+    let git_scratch = config.data.tmp_dir()?.join("git");
+    let checkpointer = Checkpointer::new(git_fence.clone(), git_scratch.clone())?;
+    let repo_git = forge_git::Repo::new(git_fence, git_scratch)?;
     let turns = TurnService::new(
         Arc::clone(&store),
         Arc::clone(&hub),
@@ -152,12 +156,14 @@ pub async fn serve_locked(
         Arc::new(DaemonHeadTurns::new(turns.clone())),
         Arc::new(HubHeadEvents::new(Arc::clone(&hub))),
     );
+    let repo = RepoService::new(repo_git, turns.clone());
     let terminals = Terminals::new(config.busy.clone(), Arc::clone(&hub));
     let shared = Arc::new(Shared {
         hub,
         turns,
         heads,
         caps,
+        repo,
         terminals,
         store,
         token,
@@ -584,6 +590,10 @@ async fn handle_request(
             .await
             .map(|()| (Reply::Rewound, None))
             .map_err(|err| turn_error(&err)),
+        Request::Repo(request) => {
+            let reply = shared.repo.handle(request).await;
+            Ok((Reply::Repo(reply), None))
+        }
         Request::Shutdown => Ok((Reply::ShuttingDown, None)),
         Request::Term { request } => handle_term_request(shared, connection, request).await,
         Request::Heads { cap, lead, call } => {
