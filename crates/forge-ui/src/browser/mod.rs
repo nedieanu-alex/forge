@@ -531,7 +531,7 @@ pub struct BrowserPane {
     pub network: BTreeMap<TabId, Vec<NetworkRow>>,
     pub devtools: DevtoolsTab,
     pub steer_draft: String,
-    pub steer_read_at: Option<UnixMs>,
+    pub steer_reads: HashMap<SessionId, UnixMs>,
     pub install: BrowserInstallDialog,
     pub install_open: bool,
     pub address_draft: String,
@@ -539,7 +539,9 @@ pub struct BrowserPane {
     pub blocked_notice: Option<String>,
     pub coalescer: MoveCoalescer,
     pub viewport_hints: ViewportHintDebouncer,
+    pub subscribed_tab: Option<TabId>,
     view_requested: bool,
+    view_received: bool,
 }
 
 impl BrowserPane {
@@ -560,7 +562,7 @@ impl BrowserPane {
             network: BTreeMap::new(),
             devtools: DevtoolsTab::Console,
             steer_draft: String::new(),
-            steer_read_at: None,
+            steer_reads: HashMap::new(),
             install: BrowserInstallDialog::default(),
             install_open: false,
             address_draft: String::new(),
@@ -568,7 +570,9 @@ impl BrowserPane {
             blocked_notice: None,
             coalescer: MoveCoalescer::default(),
             viewport_hints: ViewportHintDebouncer::default(),
+            subscribed_tab: None,
             view_requested: false,
+            view_received: false,
         }
     }
 
@@ -641,6 +645,7 @@ impl BrowserPane {
             match event {
                 BrowserPortEvent::View(view) => {
                     self.view = view;
+                    self.view_received = true;
                 }
                 BrowserPortEvent::Frame { tab, seq, image } => {
                     self.frames.insert(tab, seq, image);
@@ -661,7 +666,15 @@ impl BrowserPane {
                         rows.drain(..drop);
                     }
                 }
-                BrowserPortEvent::Steer { read_at, .. } => self.steer_read_at = read_at,
+                BrowserPortEvent::Steer {
+                    session, read_at, ..
+                } => {
+                    if let Some(read_at) = read_at {
+                        self.steer_reads.insert(session, read_at);
+                    } else {
+                        self.steer_reads.remove(&session);
+                    }
+                }
                 BrowserPortEvent::Command { result, .. } => {
                     if let Ok(BrowserServiceReply::Admin {
                         reply:
@@ -736,6 +749,9 @@ pub enum BrowserAction {
         tab: TabId,
         hint: ViewportHint,
     },
+    Unsubscribe {
+        tab: TabId,
+    },
     PickInstallFolder,
     InstallPlan {
         dest: PathBuf,
@@ -778,11 +794,25 @@ pub fn show_browser(
     pane: &mut BrowserPane,
 ) -> BrowserOutput {
     let mut out = BrowserOutput::default();
+    if !pane.view_received {
+        ui.centered_and_justified(|ui| {
+            ui.label(
+                egui::RichText::new("Connecting to the browser…")
+                    .font(crate::theme::font_regular(theme.text.page_title))
+                    .color(theme.colors.text_muted),
+            );
+        });
+        return out;
+    }
     if matches!(
         pane.view.phase,
         forge_core::browser::BrowserPhase::NotInstalled
     ) {
         install::show_not_installed(ui, theme, pane, &mut out);
+        return out;
+    }
+    if let forge_core::browser::BrowserPhase::Installing { pct } = pane.view.phase {
+        install::show_installing(ui, theme, pct);
         return out;
     }
 

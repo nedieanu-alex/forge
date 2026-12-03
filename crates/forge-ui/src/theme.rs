@@ -181,6 +181,8 @@ pub struct Sizes {
     pub browser_panel: f32,
     /// Agent-browser bottom developer panel height.
     pub browser_devtools: f32,
+    /// Agent-browser steer/sign-in panel height.
+    pub browser_steer: f32,
     /// Agent-browser address field height.
     pub browser_address: f32,
 }
@@ -431,6 +433,7 @@ impl Theme {
                 line_number_col: 48.0,
                 browser_panel: 330.0,
                 browser_devtools: 120.0,
+                browser_steer: 132.0,
                 browser_address: 32.0,
             },
             text: TextSizes {

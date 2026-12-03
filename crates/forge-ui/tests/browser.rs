@@ -1,6 +1,7 @@
 //! Focused tests for the M7 browser view's pure state tables and latest-wins input paths.
 
 use egui::{Color32, ColorImage, Pos2, Rect, pos2, vec2};
+use forge_core::SessionId;
 use forge_core::browser::{BrowserInput, Control, ControlCmd, DevicePreset, TabId};
 use forge_core::ipc_browser::ViewportHint;
 use forge_ui::browser::install::{BrowserInstallState, phase_to_install_state};
@@ -119,6 +120,32 @@ fn steer_box_states() {
     assert_eq!(steer_status(None), "not read yet");
     let at = (17 * 3_600 + 2 * 60 + 3) * 1_000;
     assert_eq!(steer_status(Some(at)), "read 17:02:03");
+
+    let mut pane = BrowserPane::new();
+    pane.apply_events(vec![
+        BrowserPortEvent::Steer {
+            session: SessionId(1),
+            read_at: Some(at),
+        },
+        BrowserPortEvent::Steer {
+            session: SessionId(2),
+            read_at: Some(at + 1_000),
+        },
+    ]);
+    assert_eq!(pane.steer_reads.get(&SessionId(1)).copied(), Some(at));
+    assert_eq!(
+        pane.steer_reads.get(&SessionId(2)).copied(),
+        Some(at + 1_000)
+    );
+    pane.apply_events(vec![BrowserPortEvent::Steer {
+        session: SessionId(1),
+        read_at: None,
+    }]);
+    assert_eq!(pane.steer_reads.get(&SessionId(1)), None);
+    assert_eq!(
+        pane.steer_reads.get(&SessionId(2)).copied(),
+        Some(at + 1_000)
+    );
 }
 
 #[test]

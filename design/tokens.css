@@ -117,6 +117,7 @@
   --size-line-number-col: 48px;     /* NEW Sizes.line_number_col */
   --size-browser-panel: 330px;      /* NEW Sizes.browser_panel: agent-browser right panel */
   --size-browser-devtools: 120px;   /* NEW Sizes.browser_devtools: browser bottom panel */
+  --size-browser-steer: 132px;      /* NEW Sizes.browser_steer: browser steer/sign-in panel */
   --size-browser-address: 32px;     /* NEW Sizes.browser_address: browser address field */
 
   /* type: Theme.text (TextSizes), px; line is a multiplier */

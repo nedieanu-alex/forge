@@ -274,3 +274,25 @@ pub fn show_install_dialog(
                 });
         });
 }
+
+/// Centred progress state while the pinned browser download runs.
+pub fn show_installing(ui: &mut Ui, theme: &Theme, pct: u8) {
+    let c = theme.colors;
+    ui.centered_and_justified(|ui| {
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("Installing Chrome for Testing")
+                    .font(font_semibold(theme.text.page_title))
+                    .color(c.text),
+            );
+            ui.add_space(theme.space.s12);
+            ui.add(
+                egui::ProgressBar::new(f32::from(pct) / 100.0).text(
+                    RichText::new(format!("{pct}%"))
+                        .font(font_regular(theme.text.dense))
+                        .color(c.text_muted),
+                ),
+            );
+        });
+    });
+}

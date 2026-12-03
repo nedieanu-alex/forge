@@ -20,6 +20,10 @@ pub fn show_side(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
         );
     });
     ui.add_space(theme.space.s6);
+    let selected_session = pane.selected_tab().and_then(|tab| match tab.owner {
+        TabOwner::Agent { session } => Some(session),
+        TabOwner::User => None,
+    });
     let current = pane
         .view
         .steps
@@ -45,7 +49,7 @@ pub fn show_side(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
         ui.cursor().min,
         egui::pos2(
             ui.max_rect().right(),
-            ui.max_rect().bottom() - theme.sizes.bottom_panel,
+            ui.max_rect().bottom() - theme.sizes.browser_steer,
         ),
     );
     let mut steps_ui = ui.new_child(
@@ -92,7 +96,7 @@ pub fn show_side(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
 
     let steer_top = egui::pos2(
         ui.max_rect().left(),
-        ui.max_rect().bottom() - theme.sizes.bottom_panel,
+        ui.max_rect().bottom() - theme.sizes.browser_steer,
     );
     ui.painter().hline(
         ui.max_rect().x_range(),
@@ -139,17 +143,14 @@ pub fn show_side(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
                 if response.lost_focus()
                     && ui.input(|input| input.key_pressed(egui::Key::Enter))
                     && !pane.steer_draft.trim().is_empty()
+                    && let Some(session) = selected_session
                 {
-                    if let Some(tab) = pane.selected_tab()
-                        && let TabOwner::Agent { session } = tab.owner
-                    {
-                        out.actions.push(BrowserAction::Steer {
-                            session,
-                            text: pane.steer_draft.trim().to_owned(),
-                        });
-                        pane.steer_draft.clear();
-                        pane.steer_read_at = None;
-                    }
+                    out.actions.push(BrowserAction::Steer {
+                        session,
+                        text: pane.steer_draft.trim().to_owned(),
+                    });
+                    pane.steer_draft.clear();
+                    pane.steer_reads.remove(&session);
                 }
             });
     });
@@ -157,9 +158,11 @@ pub fn show_side(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
     steer_ui.horizontal(|ui| {
         ui.add_space(theme.space.s16);
         ui.label(
-            RichText::new(steer_status(pane.steer_read_at))
-                .font(font_regular(theme.text.micro))
-                .color(c.text_muted),
+            RichText::new(steer_status(
+                selected_session.and_then(|session| pane.steer_reads.get(&session).copied()),
+            ))
+            .font(font_regular(theme.text.micro))
+            .color(c.text_muted),
         );
     });
     steer_ui.add_space(theme.space.s8);

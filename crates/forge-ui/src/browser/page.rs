@@ -41,18 +41,10 @@ pub fn map_to_page(rect: Rect, viewport: ViewportHint, pos: Pos2) -> Option<(i32
 }
 
 /// Debounced viewport hints for panel resizes.
+#[derive(Default)]
 pub struct ViewportHintDebouncer {
     sent: Option<ViewportHint>,
     pending: Option<(ViewportHint, u64)>,
-}
-
-impl Default for ViewportHintDebouncer {
-    fn default() -> Self {
-        Self {
-            sent: None,
-            pending: None,
-        }
-    }
 }
 
 impl ViewportHintDebouncer {
@@ -129,6 +121,15 @@ enum BannerKind {
     Stopped,
     Crashed,
     Blocked,
+}
+
+fn mouse_button(button: egui::PointerButton) -> Option<MouseButton> {
+    match button {
+        egui::PointerButton::Primary => Some(MouseButton::Left),
+        egui::PointerButton::Secondary => Some(MouseButton::Right),
+        egui::PointerButton::Middle => Some(MouseButton::Middle),
+        egui::PointerButton::Extra1 | egui::PointerButton::Extra2 => None,
+    }
 }
 
 fn key_mods(mods: egui::Modifiers) -> KeyMods {
@@ -221,6 +222,14 @@ pub fn show_page(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
     let ppp = ui.ctx().pixels_per_point();
     let hint = viewport_hint(frame_rect, ppp);
     let now_ms = (ui.input(|input| input.time) * 1_000.0).max(0.0) as u64;
+    if pane.subscribed_tab != Some(tab.id) {
+        if let Some(old_tab) = pane.subscribed_tab {
+            out.actions
+                .push(BrowserAction::Unsubscribe { tab: old_tab });
+        }
+        pane.subscribed_tab = Some(tab.id);
+        pane.viewport_hints = ViewportHintDebouncer::default();
+    }
     if let Some(hint) = pane.viewport_hints.offer(hint, now_ms) {
         out.actions
             .push(BrowserAction::Subscribe { tab: tab.id, hint });
@@ -242,11 +251,10 @@ pub fn show_page(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
         width: spec.width,
         height: spec.height,
     };
-    let latest_move = ui.input(|input| {
-        input.events.iter().rev().find_map(|event| match event {
-            egui::Event::PointerMoved(pos) => Some(*pos),
-            _ => None,
-        })
+    let events = ui.input(|input| input.events.clone());
+    let latest_move = events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerMoved(pos) => Some(*pos),
+        _ => None,
     });
     if let Some(pos) = latest_move
         && let Some((x, y)) = map_to_page(frame_rect, page_viewport, pos)
@@ -260,27 +268,60 @@ pub fn show_page(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
         out.actions
             .push(BrowserAction::Input { tab: tab.id, input });
     }
-    if response.clicked()
-        && let Some(pos) = response.interact_pointer_pos()
-        && let Some((x, y)) = map_to_page(frame_rect, page_viewport, pos)
-    {
-        out.actions.push(BrowserAction::Input {
-            tab: tab.id,
-            input: BrowserInput::Down {
-                x,
-                y,
-                button: MouseButton::Left,
-                clicks: 1,
-            },
-        });
-        out.actions.push(BrowserAction::Input {
-            tab: tab.id,
-            input: BrowserInput::Up {
-                x,
-                y,
-                button: MouseButton::Left,
-            },
-        });
+    for event in events {
+        match event {
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                ..
+            } if frame_rect.contains(pos) => {
+                if pressed {
+                    response.request_focus();
+                }
+                if let Some(button) = mouse_button(button)
+                    && let Some((x, y)) = map_to_page(frame_rect, page_viewport, pos)
+                {
+                    let input = if pressed {
+                        BrowserInput::Down {
+                            x,
+                            y,
+                            button,
+                            clicks: 1,
+                        }
+                    } else {
+                        BrowserInput::Up { x, y, button }
+                    };
+                    out.actions
+                        .push(BrowserAction::Input { tab: tab.id, input });
+                }
+            }
+            egui::Event::Text(text) if response.has_focus() => {
+                out.actions.push(BrowserAction::Input {
+                    tab: tab.id,
+                    input: BrowserInput::Text(text),
+                });
+            }
+            egui::Event::Key {
+                key,
+                pressed,
+                modifiers,
+                repeat: false,
+                ..
+            } if response.has_focus() => {
+                out.actions.push(BrowserAction::Input {
+                    tab: tab.id,
+                    input: BrowserInput::Key {
+                        down: pressed,
+                        key: format!("{key:?}").to_lowercase(),
+                        code: format!("{key:?}"),
+                        mods: key_mods(modifiers),
+                        text: None,
+                    },
+                });
+            }
+            _ => {}
+        }
     }
     if response.hovered() {
         let delta = ui.input(|input| input.smooth_scroll_delta);
@@ -297,38 +338,6 @@ pub fn show_page(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
                     dy: delta.y.round() as i32,
                 },
             });
-        }
-    }
-    if response.has_focus() {
-        let events = ui.input(|input| input.events.clone());
-        for event in events {
-            match event {
-                egui::Event::Text(text) => out.actions.push(BrowserAction::Input {
-                    tab: tab.id,
-                    input: BrowserInput::Text(text),
-                }),
-                egui::Event::Key {
-                    key,
-                    pressed,
-                    modifiers,
-                    repeat,
-                    ..
-                } => {
-                    if !repeat {
-                        out.actions.push(BrowserAction::Input {
-                            tab: tab.id,
-                            input: BrowserInput::Key {
-                                down: pressed,
-                                key: format!("{key:?}").to_lowercase(),
-                                code: format!("{key:?}"),
-                                mods: key_mods(modifiers),
-                                text: None,
-                            },
-                        });
-                    }
-                }
-                _ => {}
-            }
         }
     }
 }

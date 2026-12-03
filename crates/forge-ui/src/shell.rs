@@ -516,14 +516,20 @@ impl Shell {
             browser_segment: &mut browser_segment,
         };
         let title = title_bar(ui, &self.theme, &mut input);
-        if let Some(pane) = &mut self.browser {
-            if pane.segment != browser_segment {
-                pane.segment = browser_segment;
-                pane.selected = None;
-            }
+        if let Some(pane) = &mut self.browser
+            && pane.segment != browser_segment
+        {
+            pane.segment = browser_segment;
+            pane.selected = None;
         }
         if title.browser_clicked {
             if self.browser.is_some() {
+                if let (Some(pane), Some(port)) =
+                    (self.browser.as_ref(), self.browser_port.as_mut())
+                    && let Some(tab) = pane.subscribed_tab
+                {
+                    port.unsubscribe(tab);
+                }
                 self.browser = None;
             } else if self.sample_mode {
                 self.browser = Some(BrowserPane::sample());
@@ -772,6 +778,11 @@ impl Shell {
                 BrowserAction::Subscribe { tab, hint } => {
                     if let Some(port) = &mut self.browser_port {
                         port.subscribe(tab, hint);
+                    }
+                }
+                BrowserAction::Unsubscribe { tab } => {
+                    if let Some(port) = &mut self.browser_port {
+                        port.unsubscribe(tab);
                     }
                 }
                 BrowserAction::PickInstallFolder => self.browser_dest_clicked = true,
