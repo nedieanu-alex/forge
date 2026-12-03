@@ -355,7 +355,7 @@ impl HttpUrl {
 /// Remove query and fragment components from URL text. URLs encode both characters when they
 /// belong to a path, so the first raw `?` or `#` starts the removable suffix.
 pub fn strip_url_query_and_fragment(text: &str) -> String {
-    let end = text.find(|ch| ch == '?' || ch == '#').unwrap_or(text.len());
+    let end = text.find(['?', '#']).unwrap_or(text.len());
     text[..end].to_owned()
 }
 
