@@ -13,6 +13,7 @@ use forge_core::agent::{
     AgentMode, SessionPatch, SessionRow, SessionSettings, StartTurn, TurnCompletion, TurnId,
     TurnRow,
 };
+use forge_core::browser::BrowserAccess;
 use forge_core::engine::{
     Capabilities, EngineEvent, EngineKind, EngineSessionId, ResumeToken, TokenUsage, TurnEnd,
 };
@@ -565,34 +566,45 @@ async fn turn_streams_events_in_order_over_ipc() {
 }
 
 #[tokio::test]
-async fn plan_turn_gets_read_only_index_tool() {
-    let driver = Arc::new(FakeDriver::new(Behavior::Complete));
-    let h = harness("plan-index-mcp", driver.clone()).await;
-    h.client
-        .start_turn(start_turn(
-            h.session.session.id,
-            AgentMode::Plan,
-            EngineKind::Claude,
-        ))
-        .await
-        .unwrap();
+async fn plan_and_ask_turns_get_no_mutating_browser_tools() {
+    for mode in [AgentMode::Plan, AgentMode::Ask] {
+        let driver = Arc::new(FakeDriver::new(Behavior::Complete));
+        let h = harness("readonly-browser-mcp", driver.clone()).await;
+        h.client
+            .start_turn(start_turn(h.session.session.id, mode, EngineKind::Claude))
+            .await
+            .unwrap();
 
-    let requests = driver.requests();
-    let (_, request) = requests.first().expect("turn request");
-    assert_eq!(request.mode, TurnMode::ReadOnly);
-    let mcp = request.mcp.as_ref().expect("plan turn has MCP attach");
-    assert_eq!(mcp.scope, McpScope::IndexOnly);
-    assert_eq!(
-        mcp.allowed_tools(),
-        vec!["mcp__forge__codegraph_explore".to_owned()]
-    );
-    assert!(
-        mcp.allowed_tools()
-            .iter()
-            .all(|tool| !tool.starts_with("mcp__forge__subagent_")),
-        "read-only turn must not receive head tools"
-    );
-    h.daemon.stop().await.unwrap();
+        let requests = driver.requests();
+        let (_, request) = requests.first().expect("turn request");
+        assert_eq!(request.mode, TurnMode::ReadOnly);
+        let mcp = request.mcp.as_ref().expect("read-only turn has MCP attach");
+        assert_eq!(
+            mcp.scope,
+            McpScope::index_only().with_browser(BrowserAccess::ReadOnly)
+        );
+        let tools = mcp.allowed_tools();
+        assert!(tools.contains(&"mcp__forge__browser_navigate".to_owned()));
+        assert!(tools.contains(&"mcp__forge__browser_snapshot".to_owned()));
+        for mutating in [
+            "browser_click",
+            "browser_type",
+            "browser_press_key",
+            "browser_sign_in",
+        ] {
+            assert!(
+                !tools.contains(&format!("mcp__forge__{mutating}")),
+                "{mode:?} received mutating {mutating}: {tools:?}"
+            );
+        }
+        assert!(
+            tools
+                .iter()
+                .all(|tool| !tool.starts_with("mcp__forge__subagent_")),
+            "read-only turn must not receive head tools"
+        );
+        h.daemon.stop().await.unwrap();
+    }
 }
 
 fn select_opus_codex(settings: &mut SessionSettings) {

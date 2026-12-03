@@ -6,12 +6,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use forge_browser::service::{BrowserService, BrowserServiceConfig, Caller};
-use forge_browser::install::{install_chrome, install_plan};
 use forge_browser::NoSignIns;
+use forge_browser::install::{install_chrome, install_plan};
+use forge_browser::service::{BrowserService, BrowserServiceConfig, Caller};
 use forge_core::browser::{
-    BrowserAccess, BrowserCall, BrowserError, BrowserInput, BrowserView,
-    ControlCmd, HttpUrl, TabId,
+    BrowserAccess, BrowserCall, BrowserError, BrowserInput, BrowserView, ControlCmd, HttpUrl, TabId,
 };
 use forge_core::ipc_browser::{
     BrowserAdmin, BrowserAdminReply, BrowserEvent, TabLifecycle, ViewportHint,
@@ -119,7 +118,7 @@ impl BrowserServices {
         let Some(pin) = forge_browser::pins::current_pin() else {
             return (None, record.version.clone());
         };
-        let binary = record.path.join(&pin.binary_rel);
+        let binary = record.path.join(pin.binary_rel);
         if binary.is_file() {
             (Some(binary), record.version.clone())
         } else {
@@ -201,13 +200,8 @@ impl BrowserServices {
                     },
                     None => InstalledBy::User,
                 };
-                let reply = install_chrome(
-                    &self.inner.data,
-                    dest,
-                    c_confirmed,
-                    installed_by,
-                )
-                .await?;
+                let reply =
+                    install_chrome(&self.inner.data, dest, c_confirmed, installed_by).await?;
                 self.reset_after_install().await;
                 Ok(reply)
             }
@@ -227,7 +221,10 @@ impl BrowserServices {
     async fn reset_after_install(&self) {
         let services = {
             let mut guard = self.inner.services.lock().await;
-            guard.drain().map(|(_, service)| service).collect::<Vec<_>>()
+            guard
+                .drain()
+                .map(|(_, service)| service)
+                .collect::<Vec<_>>()
         };
         lock(&self.inner.tabs).clear();
         for service in services {
@@ -289,7 +286,11 @@ impl BrowserServices {
     }
 
     /// Apply a user control command and publish the durable transition.
-    pub async fn control(&self, tab: TabId, cmd: ControlCmd) -> Result<forge_core::browser::Control, BrowserError> {
+    pub async fn control(
+        &self,
+        tab: TabId,
+        cmd: ControlCmd,
+    ) -> Result<forge_core::browser::Control, BrowserError> {
         let project = self.project_for_tab(tab)?;
         let service = self.service(project).await?;
         let before = service.view();
@@ -350,7 +351,10 @@ impl BrowserServices {
     pub async fn shutdown(&self) {
         let services = {
             let mut guard = self.inner.services.lock().await;
-            guard.drain().map(|(_, service)| service).collect::<Vec<_>>()
+            guard
+                .drain()
+                .map(|(_, service)| service)
+                .collect::<Vec<_>>()
         };
         for service in services {
             if let Err(err) = service.shutdown().await {
