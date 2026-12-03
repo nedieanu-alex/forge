@@ -221,7 +221,7 @@ fn store_error(err: &StoreError) -> IpcError {
 
 fn turn_error(err: &TurnError) -> IpcError {
     match err {
-        TurnError::SessionBusy => ipc_error(IpcErrorCode::SessionBusy, err.to_string()),
+        TurnError::SessionBusy(_) => ipc_error(IpcErrorCode::SessionBusy, err.to_string()),
         TurnError::NoSuchSession => ipc_error(IpcErrorCode::NoSuchSession, err.to_string()),
         TurnError::NoEngine | TurnError::Driver(TurnDriverError::NoEngine) => {
             ipc_error(IpcErrorCode::NoEngine, err.to_string())

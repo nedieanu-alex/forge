@@ -1,7 +1,7 @@
 //! Agent turns owned by the daemon: validation at the IPC edge, one running turn per
 //! session, ordered persisted events, resume tokens, interrupts, checkpoints and rewind.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,9 +40,9 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(6);
 /// Errors from the turn service. The IPC shell maps these to wire error codes.
 #[derive(Debug, thiserror::Error)]
 pub enum TurnError {
-    /// The session already has a running turn.
-    #[error("session already has a running turn")]
-    SessionBusy,
+    /// The session or its project work tree is busy.
+    #[error("{0}")]
+    SessionBusy(&'static str),
     /// The session does not exist.
     #[error("session does not exist")]
     NoSuchSession,
@@ -215,11 +215,66 @@ impl TurnDriver for CliTurnDriver {
 }
 
 enum RunningState {
-    Claimed,
+    Claimed {
+        project: ProjectId,
+        counts_project: bool,
+        rewind_claim: bool,
+    },
     Running {
+        project: ProjectId,
         turn: TurnId,
         interrupt: Arc<dyn TurnInterrupt>,
     },
+}
+
+impl RunningState {
+    fn project(&self) -> ProjectId {
+        match self {
+            RunningState::Claimed { project, .. } | RunningState::Running { project, .. } => {
+                *project
+            }
+        }
+    }
+
+    fn counts_project(&self) -> bool {
+        match self {
+            RunningState::Claimed { counts_project, .. } => *counts_project,
+            RunningState::Running { .. } => true,
+        }
+    }
+}
+
+#[derive(Default)]
+struct TurnsState {
+    running: HashMap<SessionId, RunningState>,
+    project_turns: HashMap<ProjectId, usize>,
+    rewinding_projects: HashSet<ProjectId>,
+}
+
+impl TurnsState {
+    fn remove_session(&mut self, session: SessionId) {
+        let Some(state) = self.running.remove(&session) else {
+            return;
+        };
+        if state.counts_project()
+            && let Some(count) = self.project_turns.get_mut(&state.project())
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                self.project_turns.remove(&state.project());
+            }
+        }
+        let rewind_claim = matches!(
+            &state,
+            RunningState::Claimed {
+                rewind_claim: true,
+                ..
+            }
+        );
+        if rewind_claim {
+            self.rewinding_projects.remove(&state.project());
+        }
+    }
 }
 
 struct Inner {
@@ -228,7 +283,7 @@ struct Inner {
     driver: Arc<dyn TurnDriver>,
     checkpointer: Checkpointer,
     busy: BusyCounter,
-    running: Mutex<HashMap<SessionId, RunningState>>,
+    state: Mutex<TurnsState>,
 }
 
 /// Daemon-owned agentic operations. The session map is the single serialized write owner
@@ -254,7 +309,7 @@ impl TurnService {
                 driver,
                 checkpointer,
                 busy,
-                running: Mutex::new(HashMap::new()),
+                state: Mutex::new(TurnsState::default()),
             }),
         }
     }
@@ -366,16 +421,41 @@ impl TurnService {
 
     /// Delete a session, its rows and its checkpoint refs. Refused while a turn runs.
     pub async fn delete_session(&self, session: SessionId) -> Result<(), TurnError> {
-        if self.inner.running.lock().await.contains_key(&session) {
-            return Err(TurnError::SessionBusy);
-        }
         let row = self.session_row(session).await?;
-        let root = self.project_root(row.session.project).await?;
-        self.inner
+        {
+            let mut state = self.inner.state.lock().await;
+            if state.running.contains_key(&session) {
+                return Err(TurnError::SessionBusy("session already has a running turn"));
+            }
+            state.running.insert(
+                session,
+                RunningState::Claimed {
+                    project: row.session.project,
+                    counts_project: false,
+                    rewind_claim: false,
+                },
+            );
+        }
+        let cleanup = ClaimCleanup {
+            service: self.clone(),
+            session,
+        };
+        let root = match self.project_root(row.session.project).await {
+            Ok(root) => root,
+            Err(err) => return Err(self.finish_claim_error(cleanup, err).await),
+        };
+        if let Err(err) = self
+            .inner
             .checkpointer
             .delete_session_refs(&root, session)
-            .await?;
-        blocking(&self.inner.store, move |s| s.delete_session(session)).await?;
+            .await
+        {
+            return Err(self.finish_claim_error(cleanup, err).await);
+        }
+        if let Err(err) = blocking(&self.inner.store, move |s| s.delete_session(session)).await {
+            return Err(self.finish_claim_error(cleanup, err).await);
+        }
+        cleanup.finish().await;
         Ok(())
     }
 
@@ -413,7 +493,8 @@ impl TurnService {
         if !policy.prompt_prefix.is_empty() {
             prompt = format!("{}\n\n{prompt}", policy.prompt_prefix);
         }
-        if let Some(checkpoint) = self.take_rewind_note(start.session).await? {
+        let rewind_note = self.read_rewind_note(start.session).await?;
+        if let Some(checkpoint) = rewind_note {
             prompt =
                 format!("forge note: files were rewound to checkpoint {checkpoint}.\n\n{prompt}");
         }
@@ -432,11 +513,24 @@ impl TurnService {
         .await?;
 
         {
-            let mut running = self.inner.running.lock().await;
-            if running.contains_key(&start.session) {
-                return Err(TurnError::SessionBusy);
+            let mut state = self.inner.state.lock().await;
+            if state.running.contains_key(&start.session) {
+                return Err(TurnError::SessionBusy("session already has a running turn"));
             }
-            running.insert(start.session, RunningState::Claimed);
+            if state.rewinding_projects.contains(&row.session.project) {
+                return Err(TurnError::SessionBusy(
+                    "project files are being rewound; try again when it finishes",
+                ));
+            }
+            *state.project_turns.entry(row.session.project).or_insert(0) += 1;
+            state.running.insert(
+                start.session,
+                RunningState::Claimed {
+                    project: row.session.project,
+                    counts_project: true,
+                    rewind_claim: false,
+                },
+            );
         }
         let cleanup_claim = ClaimCleanup {
             service: self.clone(),
@@ -512,6 +606,24 @@ impl TurnService {
             }
         };
 
+        {
+            let mut state = self.inner.state.lock().await;
+            state.running.insert(
+                start.session,
+                RunningState::Running {
+                    project: row.session.project,
+                    turn: turn_row.id,
+                    interrupt: Arc::clone(&driven.interrupt),
+                },
+            );
+        }
+        if rewind_note.is_some() {
+            let key = rewind_key(start.session);
+            if let Err(err) = blocking(&self.inner.store, move |s| s.kv_set(&key, "")).await {
+                tracing::warn!(%err, "rewind note could not be cleared");
+            }
+        }
+
         if engine_switched
             && let Err(err) = self
                 .publish_notice(
@@ -545,16 +657,6 @@ impl TurnService {
             tracing::warn!(%err, "turn start event could not be published");
         }
 
-        {
-            let mut running = self.inner.running.lock().await;
-            running.insert(
-                start.session,
-                RunningState::Running {
-                    turn: turn_row.id,
-                    interrupt: Arc::clone(&driven.interrupt),
-                },
-            );
-        }
         let turn_id = turn_row.id;
         cleanup_claim.disarm();
         tokio::spawn(self.clone().run_turn(TurnRun {
@@ -578,11 +680,12 @@ impl TurnService {
     /// Interrupt a running turn. Repeating it or interrupting after completion is a no-op.
     pub async fn interrupt_turn(&self, turn: TurnId) {
         let control = {
-            let running = self.inner.running.lock().await;
-            running.values().find_map(|state| match state {
+            let state = self.inner.state.lock().await;
+            state.running.values().find_map(|state| match state {
                 RunningState::Running {
                     turn: id,
                     interrupt,
+                    ..
                 } if *id == turn => Some(Arc::clone(interrupt)),
                 _ => None,
             })
@@ -598,18 +701,17 @@ impl TurnService {
         let started = Instant::now();
         while started.elapsed() < SHUTDOWN_WAIT {
             let controls: Vec<(TurnId, Arc<dyn TurnInterrupt>)> = {
-                let running = self.inner.running.lock().await;
-                if running.is_empty() {
+                let state = self.inner.state.lock().await;
+                if state.running.is_empty() {
                     return;
                 }
-                running
+                state
+                    .running
                     .values()
                     .filter_map(|state| match state {
-                        RunningState::Running { turn, interrupt }
-                            if !interrupted.contains(turn) =>
-                        {
-                            Some((*turn, Arc::clone(interrupt)))
-                        }
+                        RunningState::Running {
+                            turn, interrupt, ..
+                        } if !interrupted.contains(turn) => Some((*turn, Arc::clone(interrupt))),
                         _ => None,
                     })
                     .collect()
@@ -626,26 +728,45 @@ impl TurnService {
     /// Rewind files to a checkpoint. The engine conversation itself is not rewound; the
     /// next prompt gets the one-line file rewind note recorded here.
     pub async fn rewind(&self, session: SessionId, checkpoint: u32) -> Result<(), TurnError> {
+        let row = self.session_row(session).await?;
         {
-            let mut running = self.inner.running.lock().await;
-            if running.contains_key(&session) {
-                return Err(TurnError::SessionBusy);
+            let mut state = self.inner.state.lock().await;
+            if state.running.contains_key(&session) {
+                return Err(TurnError::SessionBusy("session already has a running turn"));
             }
-            running.insert(session, RunningState::Claimed);
+            if state.project_turns.contains_key(&row.session.project) {
+                return Err(TurnError::SessionBusy(
+                    "another session in this project has a running turn",
+                ));
+            }
+            if state.rewinding_projects.contains(&row.session.project) {
+                return Err(TurnError::SessionBusy(
+                    "project files are already being rewound",
+                ));
+            }
+            state.rewinding_projects.insert(row.session.project);
+            state.running.insert(
+                session,
+                RunningState::Claimed {
+                    project: row.session.project,
+                    counts_project: false,
+                    rewind_claim: true,
+                },
+            );
         }
         let cleanup = ClaimCleanup {
             service: self.clone(),
             session,
         };
         let guard = self.inner.busy.guard();
-        let result = self.rewind_claimed(session, checkpoint).await;
+        let result = self.rewind_claimed(&row, checkpoint).await;
         drop(guard);
         cleanup.finish().await;
         result
     }
 
-    async fn rewind_claimed(&self, session: SessionId, checkpoint: u32) -> Result<(), TurnError> {
-        let row = self.session_row(session).await?;
+    async fn rewind_claimed(&self, row: &SessionRow, checkpoint: u32) -> Result<(), TurnError> {
+        let session = row.session.id;
         let root = self.project_root(row.session.project).await?;
         let restored = self
             .inner
@@ -695,7 +816,7 @@ impl TurnService {
         Ok(root)
     }
 
-    async fn take_rewind_note(&self, session: SessionId) -> Result<Option<u32>, TurnError> {
+    async fn read_rewind_note(&self, session: SessionId) -> Result<Option<u32>, TurnError> {
         let key = rewind_key(session);
         let read_key = key.clone();
         let value = blocking(&self.inner.store, move |s| s.kv_get(&read_key)).await?;
@@ -703,7 +824,6 @@ impl TurnService {
         if value.is_empty() {
             return Ok(None);
         }
-        blocking(&self.inner.store, move |s| s.kv_set(&key, "")).await?;
         Ok(value.parse::<u32>().ok())
     }
 
@@ -830,15 +950,15 @@ impl TurnService {
             tracing::warn!(%err, "session update event could not be published");
         }
 
-        let mut running = self.inner.running.lock().await;
+        let mut state = self.inner.state.lock().await;
         let remove = matches!(
-            running.get(&session),
+            state.running.get(&session),
             Some(RunningState::Running { turn: id, .. }) if *id == turn
         );
         if remove {
-            running.remove(&session);
+            state.remove_session(session);
         }
-        drop(running);
+        drop(state);
         drop(run.busy);
     }
 }
@@ -859,9 +979,12 @@ impl ClaimCleanup {
     fn disarm(self) {}
 
     async fn finish(self) {
-        let mut running = self.service.inner.running.lock().await;
-        if matches!(running.get(&self.session), Some(RunningState::Claimed)) {
-            running.remove(&self.session);
+        let mut state = self.service.inner.state.lock().await;
+        if matches!(
+            state.running.get(&self.session),
+            Some(RunningState::Claimed { .. })
+        ) {
+            state.remove_session(self.session);
         }
     }
 }
