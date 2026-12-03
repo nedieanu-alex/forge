@@ -98,6 +98,21 @@ impl TranscriptModel {
         self.blocks.is_empty()
     }
 
+    /// Reparse every dirty markdown block. The render path calls this once per frame,
+    /// so streaming deltas cost at most one parse per frame no matter how many arrived.
+    /// Returns the number of blocks reparsed.
+    pub fn sync_dirty(&mut self) -> usize {
+        let mut parsed = 0;
+        for block in &mut self.blocks {
+            if let Block::Assistant { doc, .. } = block
+                && doc.sync()
+            {
+                parsed += 1;
+            }
+        }
+        parsed
+    }
+
     /// Apply one stored event. Returns `Ok(false)` for events the transcript does not display.
     pub fn apply(&mut self, event: &Event) -> Result<bool, TranscriptEventError> {
         if event.kind == "turn.notice" {
@@ -303,8 +318,7 @@ impl TranscriptModel {
             state.active_tool_group = None;
         }
         if let Some(Block::Assistant { doc, .. }) = self.blocks.get_mut(index) {
-            doc.source.push_str(delta);
-            *doc = MdDoc::parse(&doc.source);
+            doc.append_str(delta);
         }
         true
     }
@@ -330,7 +344,7 @@ impl TranscriptModel {
             index
         };
         if let Some(Block::Assistant { doc, .. }) = self.blocks.get_mut(index) {
-            *doc = MdDoc::parse(text);
+            doc.replace_source(text);
         }
         true
     }

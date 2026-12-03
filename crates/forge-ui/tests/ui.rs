@@ -1,6 +1,8 @@
 //! Headless tests for the theme, the title bar and the shipped copy. No GPU: egui runs
 //! `Context::run_ui` with hand-made input.
 
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -650,6 +652,282 @@ fn rename_enter_commits_trimmed_title_and_escape_cancels() {
     assert_eq!(
         resolve_rename("New name", false, false),
         RenameResolution::Editing
+    );
+}
+
+#[test]
+fn failed_start_keeps_draft_and_errors_on_sending_session() {
+    use forge_core::agent::{SessionRow, SessionSettings, SessionStatus};
+    use forge_core::{ProjectId, Session, SessionId};
+    use forge_ui::agent::port::{PortCommandId, PortEvent, PortOperation};
+    use forge_ui::agent::state::AgentState;
+
+    let now = forge_core::now_ms();
+    let row = |id: i64| SessionRow {
+        session: Session {
+            id: SessionId(id),
+            project: ProjectId(1),
+            title: format!("s{id}"),
+            created_at_ms: now,
+        },
+        status: SessionStatus::Idle,
+        last_active_ms: now,
+        checkpoint: None,
+        settings: SessionSettings::default(),
+    };
+    let mut state = AgentState {
+        sessions: vec![row(1), row(2)],
+        selected: Some(SessionId(2)),
+        ..AgentState::default()
+    };
+    {
+        let ui = state.ui_for(SessionId(1));
+        ui.draft = "fix the bug".to_owned();
+        ui.attachments.push(std::path::PathBuf::from("src/lib.rs"));
+    }
+    state.track_send(PortCommandId(9), SessionId(1));
+    assert!(state.session_ui[&SessionId(1)].sending);
+
+    state.apply(&PortEvent::Command {
+        id: PortCommandId(9),
+        operation: PortOperation::StartTurn,
+        result: Err("daemon busy".to_owned()),
+    });
+
+    let sender = &state.session_ui[&SessionId(1)];
+    assert_eq!(
+        sender.draft, "fix the bug",
+        "a failed start keeps the draft"
+    );
+    assert_eq!(
+        sender.attachments,
+        vec![std::path::PathBuf::from("src/lib.rs")],
+        "a failed start keeps the attachments"
+    );
+    assert!(!sender.sending, "the error reply re-enables Send");
+    assert_eq!(sender.last_error.as_deref(), Some("daemon busy"));
+    let bystander_error = state
+        .session_ui
+        .get(&SessionId(2))
+        .and_then(|ui| ui.last_error.as_deref());
+    assert_eq!(
+        bystander_error, None,
+        "the error belongs to the sending session, not the selected one"
+    );
+}
+
+#[test]
+fn turn_started_clears_draft_after_accepted_send() {
+    use forge_core::agent::AgentMode;
+    use forge_core::agent::{AgentEvent, SessionRow, SessionSettings, SessionStatus, TurnId};
+    use forge_core::engine::EngineKind;
+    use forge_core::{Event, EventSeq, Project, ProjectId, Session, SessionId, Topic};
+    use forge_ui::agent::port::{PortCommandId, PortEvent, PortOperation, PortOutcome};
+    use forge_ui::agent::state::AgentState;
+
+    let now = forge_core::now_ms();
+    let mut state = AgentState {
+        project: Some(Project {
+            id: ProjectId(1),
+            root: std::path::PathBuf::from("p"),
+            name: "p".to_owned(),
+            created_at_ms: now,
+        }),
+        sessions: vec![SessionRow {
+            session: Session {
+                id: SessionId(1),
+                project: ProjectId(1),
+                title: "s1".to_owned(),
+                created_at_ms: now,
+            },
+            status: SessionStatus::Idle,
+            last_active_ms: now,
+            checkpoint: None,
+            settings: SessionSettings::default(),
+        }],
+        selected: Some(SessionId(1)),
+        ..AgentState::default()
+    };
+    state.ui_for(SessionId(1)).draft = "fix the bug".to_owned();
+    state.track_send(PortCommandId(9), SessionId(1));
+    state.apply(&PortEvent::Command {
+        id: PortCommandId(9),
+        operation: PortOperation::StartTurn,
+        result: Ok(PortOutcome::TurnStarted { turn: TurnId(1) }),
+    });
+    let started = AgentEvent::TurnStarted {
+        turn: TurnId(1),
+        n: 1,
+        mode: AgentMode::Build,
+        engine: EngineKind::Claude,
+        model: None,
+        effort: None,
+        prompt: "fix the bug".to_owned(),
+        attachments: vec![],
+        approves_plan: None,
+    };
+    state.apply(&PortEvent::Daemon(Event {
+        seq: EventSeq(1),
+        at_ms: now,
+        topic: Topic::session(SessionId(1)),
+        kind: started.store_kind().to_owned(),
+        payload: serde_json::to_value(&started).expect("json"),
+    }));
+    let ui = &state.session_ui[&SessionId(1)];
+    assert!(ui.draft.is_empty(), "TurnStarted clears the sent draft");
+    assert!(!ui.sending, "TurnStarted ends the sending state");
+}
+
+fn replay_project_and_row(
+    id: i64,
+    project: i64,
+) -> (forge_core::Project, forge_core::agent::SessionRow) {
+    use forge_core::agent::{SessionRow, SessionSettings, SessionStatus};
+    use forge_core::{Project, ProjectId, Session, SessionId};
+    let now = forge_core::now_ms();
+    let row = SessionRow {
+        session: Session {
+            id: SessionId(id),
+            project: ProjectId(project),
+            title: format!("s{id}"),
+            created_at_ms: now,
+        },
+        status: SessionStatus::Idle,
+        last_active_ms: now,
+        checkpoint: None,
+        settings: SessionSettings::default(),
+    };
+    let project = Project {
+        id: ProjectId(project),
+        root: std::path::PathBuf::from("p"),
+        name: "p".to_owned(),
+        created_at_ms: now,
+    };
+    (project, row)
+}
+
+fn session_text_events(session: forge_core::SessionId) -> Vec<forge_core::Event> {
+    use forge_core::agent::{AgentEvent, AgentMode, TurnId};
+    use forge_core::engine::{EngineEvent, EngineKind};
+    use forge_core::{Event, EventSeq, Topic};
+    let now = forge_core::now_ms();
+    let started = AgentEvent::TurnStarted {
+        turn: TurnId(1),
+        n: 1,
+        mode: AgentMode::Build,
+        engine: EngineKind::Claude,
+        model: None,
+        effort: None,
+        prompt: "p".to_owned(),
+        attachments: vec![],
+        approves_plan: None,
+    };
+    let delta = EngineEvent::TextDelta {
+        text: "hello".to_owned(),
+    };
+    vec![
+        Event {
+            seq: EventSeq(1),
+            at_ms: now,
+            topic: Topic::session(session),
+            kind: started.store_kind().to_owned(),
+            payload: serde_json::to_value(&started).expect("json"),
+        },
+        Event {
+            seq: EventSeq(2),
+            at_ms: now,
+            topic: Topic::session(session),
+            kind: delta.store_kind().to_owned(),
+            payload: serde_json::to_value(&delta).expect("json"),
+        },
+    ]
+}
+
+#[test]
+fn reconnect_does_not_duplicate_blocks() {
+    use forge_core::SessionId;
+    use forge_ui::agent::port::PortEvent;
+    use forge_ui::agent::state::AgentState;
+
+    let (project, row) = replay_project_and_row(1, 1);
+    let mut state = AgentState {
+        project: Some(project),
+        sessions: vec![row],
+        selected: Some(SessionId(1)),
+        ..AgentState::default()
+    };
+    let events = session_text_events(SessionId(1));
+    for event in &events {
+        state.apply(&PortEvent::Daemon(event.clone()));
+    }
+    let ui_blocks = |state: &mut AgentState| state.ui_for(SessionId(1)).model.len();
+    let after_first = ui_blocks(&mut state);
+    assert!(after_first > 0);
+    // A reconnect overlap replays the same seqs; they must fold exactly once.
+    for event in &events {
+        state.apply(&PortEvent::Daemon(event.clone()));
+    }
+    assert_eq!(
+        ui_blocks(&mut state),
+        after_first,
+        "replayed seqs must not duplicate transcript blocks"
+    );
+    let text_len = state
+        .session_ui
+        .get(&SessionId(1))
+        .map(|ui| ui.model.blocks().len())
+        .unwrap_or(0);
+    assert_eq!(text_len, after_first);
+}
+
+#[test]
+fn replayed_update_does_not_resurrect_deleted_or_foreign_session() {
+    use forge_core::agent::AgentEvent;
+    use forge_core::{Event, EventSeq, ProjectId, SessionId, Topic};
+    use forge_ui::agent::port::{PortEvent, PortOperation, PortOutcome};
+    use forge_ui::agent::state::AgentState;
+
+    let (project, row) = replay_project_and_row(1, 1);
+    let mut state = AgentState {
+        project: Some(project),
+        sessions: vec![row.clone()],
+        selected: Some(SessionId(1)),
+        ..AgentState::default()
+    };
+    // Delete the session, then replay its last session.updated: it stays deleted.
+    state.apply(&PortEvent::Command {
+        id: forge_ui::agent::port::PortCommandId(1),
+        operation: PortOperation::DeleteSession,
+        result: Ok(PortOutcome::SessionDeleted {
+            session: SessionId(1),
+        }),
+    });
+    assert!(state.sessions.is_empty());
+    let update = AgentEvent::SessionUpdated(row.clone());
+    state.apply(&PortEvent::Daemon(Event {
+        seq: EventSeq(3),
+        at_ms: forge_core::now_ms(),
+        topic: Topic::project(ProjectId(1)),
+        kind: "session.updated".to_owned(),
+        payload: serde_json::to_value(&update).expect("json"),
+    }));
+    assert!(
+        state.sessions.is_empty(),
+        "a replayed update must not resurrect a deleted session"
+    );
+    // A row of another project never enters the sidebar.
+    let (_, foreign) = replay_project_and_row(7, 2);
+    let update = AgentEvent::SessionUpdated(foreign);
+    state.apply(&PortEvent::Daemon(Event {
+        seq: EventSeq(4),
+        at_ms: forge_core::now_ms(),
+        topic: Topic::project(ProjectId(2)),
+        kind: "session.updated".to_owned(),
+        payload: serde_json::to_value(&update).expect("json"),
+    }));
+    assert!(
+        state.sessions.is_empty(),
+        "another project's sessions stay out of the sidebar"
     );
 }
 

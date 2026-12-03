@@ -508,6 +508,7 @@ pub fn show_composer(
                 let shift = ui.input(|i| i.modifiers.shift);
                 if enter
                     && enter_action(shift) == EnterAction::Send
+                    && !session_ui.sending
                     && !session_ui.draft.trim().is_empty()
                 {
                     output.send = true;
@@ -563,8 +564,10 @@ pub fn show_composer(
                         let send_size = theme.sizes.send_btn;
                         let (rect, send) =
                             ui.allocate_exact_size(vec2(send_size, send_size), Sense::click());
-                        let can_send =
-                            running || (any_installed && !session_ui.draft.trim().is_empty());
+                        let can_send = running
+                            || (any_installed
+                                && !session_ui.sending
+                                && !session_ui.draft.trim().is_empty());
                         let fill = if running {
                             c.error
                         } else if can_send {

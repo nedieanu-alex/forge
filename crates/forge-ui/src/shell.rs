@@ -139,6 +139,7 @@ impl Shell {
     /// choice in the store kv).
     pub fn open_project(&mut self, root: PathBuf) {
         if let Some(port) = &mut self.port {
+            port.save_last_project(root.clone());
             port.open_project(root);
         }
     }
@@ -297,6 +298,14 @@ impl Shell {
             return;
         }
         if let Some(port) = &mut self.port {
+            // Startup, once: the link thread reads the kv and the outcome opens the project.
+            if !self.state.last_project_requested {
+                port.load_last_project();
+                self.state.last_project_requested = true;
+            }
+            if let Some(root) = self.state.pending_open_root.take() {
+                port.open_project(root);
+            }
             if self.state.sessions_stale
                 && let Some(project) = &self.state.project
             {
@@ -687,14 +696,15 @@ impl Shell {
             }
         }
         if output.send {
-            let (prompt, attachments) = match self.state.session_ui.get_mut(&session_id) {
+            // The draft and attachments stay in the composer until TurnStarted: a failed
+            // start loses nothing, and the sending flag disables Send for the wait.
+            let (prompt, attachments) = match self.state.session_ui.get(&session_id) {
                 Some(ui_state) => {
                     let prompt = ui_state.draft.trim().to_owned();
                     if prompt.is_empty() {
                         return;
                     }
-                    ui_state.draft.clear();
-                    (prompt, std::mem::take(&mut ui_state.attachments))
+                    (prompt, ui_state.attachments.clone())
                 }
                 None => return,
             };
@@ -713,7 +723,8 @@ impl Shell {
                 None,
             );
             if let Some(port) = &mut self.port {
-                port.start_turn(start);
+                let command = port.start_turn(start);
+                self.state.track_send(command, session_id);
             }
         }
     }

@@ -38,6 +38,9 @@ pub struct SessionUi {
     pub plan_waiting: Option<u32>,
     /// Inline session rename draft while that edit is open.
     pub rename: Option<String>,
+    /// A turn start is with the daemon: Send stays disabled and the draft in place
+    /// until TurnStarted or the error reply.
+    pub sending: bool,
 }
 
 impl Default for SessionUi {
@@ -55,6 +58,7 @@ impl Default for SessionUi {
             last_error: None,
             plan_waiting: None,
             rename: None,
+            sending: false,
         }
     }
 }
@@ -87,6 +91,17 @@ pub struct AgentState {
     pub delete_dialog: Option<SessionId>,
     /// Whether the project has no git, for the "no checkpoints" note.
     pub no_checkpoints: bool,
+    /// Start-turn command ids awaiting their reply, mapped to the session that sent them.
+    pub pending_sends: HashMap<crate::agent::port::PortCommandId, SessionId>,
+    /// Highest applied event seq. Daemon events at or below it are replays and dropped,
+    /// so a resubscribe after a reconnect never folds the same event twice.
+    pub last_seq: u64,
+    /// Sessions deleted through the UI. A replayed `session.updated` must not resurrect them.
+    pub deleted_sessions: std::collections::HashSet<SessionId>,
+    /// The store kv's last-opened root, waiting for the shell to open it through the port.
+    pub pending_open_root: Option<PathBuf>,
+    /// Whether the last-project kv was ever requested (the shell asks once per run).
+    pub last_project_requested: bool,
 }
 
 impl Default for AgentState {
@@ -105,6 +120,11 @@ impl Default for AgentState {
             rewind_dialog: None,
             delete_dialog: None,
             no_checkpoints: false,
+            pending_sends: HashMap::new(),
+            last_seq: 0,
+            deleted_sessions: std::collections::HashSet::new(),
+            pending_open_root: None,
+            last_project_requested: false,
         }
     }
 }
@@ -135,6 +155,14 @@ impl AgentState {
         self.session_ui.entry(session).or_default()
     }
 
+    /// Remember which session a start-turn command belongs to and disable its Send button
+    /// until the reply. The draft deliberately stays in the composer: it clears when the
+    /// turn starts, or stays for editing when the start fails.
+    pub fn track_send(&mut self, command: crate::agent::port::PortCommandId, session: SessionId) {
+        self.pending_sends.insert(command, session);
+        self.ui_for(session).sending = true;
+    }
+
     /// Running turn count across sessions, for the title-bar chip and status bar.
     pub fn running_count(&self) -> usize {
         self.sessions
@@ -158,13 +186,34 @@ impl AgentState {
         match event {
             PortEvent::Connection(connection) => self.connection = connection.clone(),
             PortEvent::Command {
-                operation, result, ..
-            } => self.apply_command(*operation, result),
+                id,
+                operation,
+                result,
+            } => self.apply_command(*id, *operation, result),
             PortEvent::Daemon(event) => self.apply_daemon(event),
         }
     }
 
-    fn apply_command(&mut self, operation: PortOperation, result: &Result<PortOutcome, String>) {
+    fn apply_command(
+        &mut self,
+        command: crate::agent::port::PortCommandId,
+        operation: PortOperation,
+        result: &Result<PortOutcome, String>,
+    ) {
+        // Start-turn outcomes belong to the session that sent them, wherever the user
+        // has since navigated. The draft stays until TurnStarted; an error re-enables Send.
+        if operation == PortOperation::StartTurn
+            && let Some(session) = self.pending_sends.remove(&command)
+        {
+            // On success the session stays in `sending` until TurnStarted clears the draft;
+            // only the error reply ends the wait here.
+            if let Err(message) = result {
+                let ui = self.ui_for(session);
+                ui.sending = false;
+                ui.last_error = Some(message.clone());
+            }
+            return;
+        }
         match (operation, result) {
             (_, Err(message)) => {
                 if let Some(id) = self.selected {
@@ -179,6 +228,7 @@ impl AgentState {
                     self.sessions.clear();
                     self.selected = None;
                     self.session_ui.clear();
+                    self.deleted_sessions.clear();
                     self.sessions_stale = true;
                 }
             }
@@ -198,6 +248,12 @@ impl AgentState {
                     }
                 }
             }
+            (PortOperation::LoadLastProject, Ok(PortOutcome::LastProjectLoaded { root })) => {
+                // A project the user opened while the kv read was in flight wins.
+                if self.project.is_none() {
+                    self.pending_open_root = root.clone();
+                }
+            }
             (PortOperation::CreateSession, Ok(PortOutcome::SessionCreated { session })) => {
                 self.sessions.push(session.clone());
                 self.selected = Some(session.session.id);
@@ -209,6 +265,7 @@ impl AgentState {
             (PortOperation::DeleteSession, Ok(PortOutcome::SessionDeleted { session })) => {
                 self.sessions.retain(|row| row.session.id != *session);
                 self.session_ui.remove(session);
+                self.deleted_sessions.insert(*session);
                 if self.selected == Some(*session) {
                     self.selected = self.sessions.first().map(|row| row.session.id);
                 }
@@ -218,6 +275,16 @@ impl AgentState {
     }
 
     fn replace_row(&mut self, row: SessionRow) {
+        // Replayed or foreign updates must not mutate the sidebar: rows of another project
+        // never appear, and a session deleted here stays deleted.
+        if self.deleted_sessions.contains(&row.session.id) {
+            return;
+        }
+        if let Some(project) = &self.project
+            && row.session.project != project.id
+        {
+            return;
+        }
         if let Some(existing) = self
             .sessions
             .iter_mut()
@@ -230,6 +297,12 @@ impl AgentState {
     }
 
     fn apply_daemon(&mut self, event: &Event) {
+        // Replay dedup: the resubscribe-after-reconnect overlap and any repeated replay
+        // fold every event exactly once.
+        if event.seq.0 <= self.last_seq {
+            return;
+        }
+        self.last_seq = event.seq.0;
         // Sidebar rows: session.updated arrives on the project topic with the full row.
         if event.kind == "session.updated"
             && let Ok(AgentEvent::SessionUpdated(row)) =
@@ -247,6 +320,11 @@ impl AgentState {
         let Some(session) = topic_session(&event.topic) else {
             return;
         };
+        // Once a project is open, events of sessions it does not contain are foreign or
+        // long-deleted: folding them would build transcript state for every session ever.
+        if self.project.is_some() && !self.sessions.iter().any(|row| row.session.id == session) {
+            return;
+        }
         // Track turn lifecycle for the Stop button before the transcript folds the event.
         if event.kind == "turn.started"
             && let Ok(AgentEvent::TurnStarted {
@@ -260,6 +338,12 @@ impl AgentState {
             ui.running_turn = Some(turn);
             ui.running_since_ms = Some(event.at_ms.max(0) as u64);
             ui.tool_calls = 0;
+            if ui.sending {
+                // The prompt is in the transcript now; the composer clears what was sent.
+                ui.sending = false;
+                ui.draft.clear();
+                ui.attachments.clear();
+            }
             if mode == AgentMode::Build && approves_plan.is_some() {
                 ui.plan_waiting = None;
             }
