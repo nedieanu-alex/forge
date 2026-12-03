@@ -543,7 +543,7 @@ impl BrowserService {
             )
         };
         if should_start {
-            crate::actions::send(
+            let started = crate::actions::send(
                 cdp.as_ref(),
                 &tab.cdp_session,
                 "Page.startScreencast",
@@ -555,7 +555,11 @@ impl BrowserService {
                     "everyNthFrame":1,
                 }),
             )
-            .await?;
+            .await;
+            if let Err(err) = started {
+                lock(&tab.state).subscribers.remove(&id);
+                return Err(err);
+            }
             lock(&tab.state).screencast_active = true;
         }
         Ok(BrowserSub {
