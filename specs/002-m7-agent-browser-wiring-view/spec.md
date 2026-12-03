@@ -1,7 +1,15 @@
 # Feature Specification: M7 agent browser wiring and view
 
 **Feature**: `002-m7-agent-browser-wiring-view`
-**Status**: In progress (S3 + S4; S5 acceptance follows)
+**Status**: Built (awaiting user sign-off). S3, S4, S5 and the independent review fixes are on `main`; evidence in `docs/ROADMAP.md` (M7 block) and `docs/evidence/M7/`.
+
+**Deltas from this spec as built**:
+- `PROTOCOL_VERSION` is 9, not one bump: 8 for the browser request/reply/push families and `McpScope` browser access, 9 because S4 added user `BrowserRequest::Navigate` and `SetDevice` (D127).
+- FR-002's tool list: browser tools are listed whenever the feature is on, installed or not (D126); `browser_sign_in` is the only one hidden (while `NoSignIns`).
+- The per-project persisted `browser.tools` setting is **not implemented**; only the runtime `BrowserAdmin::SetEnabled` exists.
+- The Elements and Recording panes are placeholders; recording was cut as planned.
+- `BrowserInput::Text` is now `Text{text}` (it could not serialize as a tagged newtype).
+- SC-002 (screenshot matches the canvas) and the items the canvas does not show remain pending the user's sign-off. Input-to-frame latency and preset-switch time are not measured on real Chrome.
 **Input**: Wire the M7 BrowserService into the daemon, IPC, Forge MCP browser tools and the `forge browser` CLI (S3), and build the Browser view in egui to Browser.dc.html with its own BrowserPort link (S4), per docs/plans/M7-browser.md.
 
 Source of truth for the design: `docs/plans/M7-browser.md` §4–§8 and `design/canvases/Browser.dc.html`. S1 (domain, installer, CDP seam) and S2 (`BrowserService`) are on `main`.

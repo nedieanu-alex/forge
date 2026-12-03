@@ -30,7 +30,8 @@ forge-app (egui window) ──IPC──▶ forged (daemon, tokio)
 | `forge-git` | git via `gix` where possible, `git` CLI (argv only, never a shell) for the rest; checkpoints in hidden refs. |
 | `forge-mcp` | MCP server (`forge mcp-serve`, stdio) and MCP client registry for user servers; install-from-list and manual JSON. |
 | `forge-index` | `Index` trait; `codegraph` backend (external binary, on-demand install, auto-sync via `notify`); later `index3d`. Bench harness hook. |
-| `forge-browser` | Chrome for Testing fetch (on request), CDP via `chromey`, screencast stream, input forwarding, device presets, per-project profiles, Vault sign-ins. |
+| `forge-install` | Generic pinned-archive installer shared by CodeGraph and Chrome for Testing: streamed download with running SHA-256, size check, zip-slip-safe extract, atomic rename, `InstallMap` record. Only runs on request, into a user-chosen folder. |
+| `forge-browser` | `BrowserService` (the daemon's only CDP client): Chrome for Testing pins and install (on request), launch through the fence, our own thin CDP client over `tokio-tungstenite` behind a `CdpLink` trait (D124; `chromey` was not used), per-project headless Chrome and profile, one disposable context per agent tab, screencast stream, input forwarding, device presets, URL/download policy, steps, steer, a `SignIns` seam (Vault sign-ins are not built). |
 | `forge-canvas` | Artifacts format (index JSON + HTML artboards), MCP tools for token-light edits, `wry` host, live reload, export. |
 | `forge-evidence` | Investigations, captures, findings, REA MCP wiring, readiness checks. |
 | `forge-seo` | Sites, crawler, audits, PageSpeed, rank tracking, optional Google connectors (OAuth by the user). |
