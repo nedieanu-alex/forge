@@ -105,6 +105,9 @@ impl TurnDriver for FakeDriver {
         req: TurnRequest,
     ) -> BoxFuture<'a, Result<DrivenTurn, TurnDriverError>> {
         Box::pin(async move {
+            if req.prompt.contains("FAILSTART") {
+                return Err(TurnDriverError::NoEngine);
+            }
             self.requests
                 .lock()
                 .unwrap()
@@ -348,6 +351,159 @@ async fn create_spawns_head_in_own_worktree() {
             .to_string_lossy()
             .starts_with("head-")
     }));
+}
+
+#[tokio::test]
+async fn create_rolls_back_when_worktree_add_fails() {
+    let h = harness("create-rollback").await;
+    let occupied = h.root.join(".forge/worktrees/h1-worker");
+    std::fs::create_dir_all(&occupied).unwrap();
+    std::fs::write(occupied.join("occupied.txt"), "already here").unwrap();
+    let project = h.store.session_row(h.lead).unwrap().session.project;
+    let sessions_before = h.store.sessions(project).unwrap().len();
+
+    let err = h
+        .service
+        .call(Actor::Lead(h.lead), create("worker", "write-file"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, HeadServiceError::Git(_)));
+    assert!(h.store.heads(h.lead).unwrap().is_empty());
+    assert_eq!(h.store.sessions(project).unwrap().len(), sessions_before);
+}
+
+#[tokio::test]
+async fn create_rolls_back_when_turn_start_fails() {
+    let h = harness("create-start-rollback").await;
+    let project = h.store.session_row(h.lead).unwrap().session.project;
+    let sessions_before = h.store.sessions(project).unwrap().len();
+
+    let err = h
+        .service
+        .call(Actor::Lead(h.lead), create("worker", "FAILSTART"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, HeadServiceError::Turn(_)));
+    assert!(h.store.heads(h.lead).unwrap().is_empty());
+    assert_eq!(h.store.sessions(project).unwrap().len(), sessions_before);
+    assert!(!h.root.join(".forge/worktrees/h1-worker").exists());
+}
+
+#[tokio::test]
+async fn two_leads_same_slug_get_distinct_worktrees() {
+    let h = harness("project-wide-slugs").await;
+    let project = h.store.session_row(h.lead).unwrap().session.project;
+    let second_lead = h.store.create_session(project, "lead two").unwrap();
+    let settings = SessionSettings {
+        pair: Some(forge_core::hydra::RecipeId::try_from("opus-codex").unwrap()),
+        ..SessionSettings::default()
+    };
+    h.store
+        .update_session(
+            second_lead.id,
+            &SessionPatch {
+                title: None,
+                settings: Some(settings),
+            },
+        )
+        .unwrap();
+    let named = |name: &str| {
+        HeadCall::Create(CreateHead {
+            role: RoleId::try_from("worker").unwrap(),
+            brief: "write-file".to_owned(),
+            name: Some(name.to_owned()),
+        })
+    };
+
+    let one = match call(&h, named("auth")).await {
+        HeadReply::Created(row) => row,
+        other => panic!("unexpected first create reply: {other:?}"),
+    };
+    let two = match h
+        .service
+        .call(Actor::Lead(second_lead.id), named("auth"))
+        .await
+        .unwrap()
+    {
+        HeadReply::Created(row) => row,
+        other => panic!("unexpected second create reply: {other:?}"),
+    };
+
+    assert_ne!(one.slug, two.slug);
+    let first_path = h.root.join(".forge/worktrees").join(one.slug.as_str());
+    let second_path = h.root.join(".forge/worktrees").join(two.slug.as_str());
+    assert_ne!(first_path, second_path);
+    assert!(first_path.exists());
+    assert!(second_path.exists());
+}
+
+#[tokio::test]
+async fn turn_end_git_error_marks_head_failed_not_running() {
+    let h = harness("turn-end-git-error").await;
+    let row = created(&h, "worker", "HANGTURN").await;
+    let worktree = h.root.join(".forge/worktrees").join(row.slug.as_str());
+    std::fs::remove_dir_all(&worktree).unwrap();
+
+    call(&h, HeadCall::Interrupt { head: row.id }).await;
+    let result = wait_all(&h, Some(vec![row.id])).await;
+
+    assert!(!result.timed_out);
+    let settled = result
+        .settled
+        .iter()
+        .find(|summary| summary.row.id == row.id)
+        .unwrap();
+    assert_eq!(settled.row.phase, HeadPhase::Failed);
+    assert!(
+        result
+            .notices
+            .iter()
+            .any(|notice| notice.kind == forge_core::hydra::NoticeKind::Failed)
+    );
+}
+
+#[tokio::test]
+async fn close_keeps_ref_to_deleted_head_branch() {
+    let h = harness("close-keeps-ref").await;
+    let row = created(&h, "worker", "write-file").await;
+    wait_all(&h, Some(vec![row.id])).await;
+    let branch = h.store.head(row.id).unwrap().branch.unwrap();
+    let tip = Command::new("git")
+        .arg("-C")
+        .arg(&h.root)
+        .args(["rev-parse", &branch])
+        .output()
+        .unwrap();
+    assert!(tip.status.success());
+    let tip = String::from_utf8_lossy(&tip.stdout).trim().to_owned();
+
+    call(
+        &h,
+        HeadCall::Close {
+            head: row.id,
+            discard: true,
+        },
+    )
+    .await;
+
+    let keep = format!("refs/forge/heads-closed/{}", row.id.0);
+    let kept = Command::new("git")
+        .arg("-C")
+        .arg(&h.root)
+        .args(["rev-parse", "--verify", &keep])
+        .output()
+        .unwrap();
+    assert!(kept.status.success(), "keep ref {keep} must exist");
+    assert_eq!(String::from_utf8_lossy(&kept.stdout).trim(), tip);
+    let branch_ref = Command::new("git")
+        .arg("-C")
+        .arg(&h.root)
+        .args(["rev-parse", "--verify", &branch])
+        .output()
+        .unwrap();
+    assert!(!branch_ref.status.success());
 }
 
 #[tokio::test]

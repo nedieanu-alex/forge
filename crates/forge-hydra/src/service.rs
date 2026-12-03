@@ -15,7 +15,7 @@ use forge_core::hydra::{
     builtin_recipe, derive_phase, role,
 };
 use forge_core::{NewEvent, ProjectId, SessionId, Topic, now_ms};
-use forge_git::{EscapeAudit, MergeResult, Worktrees};
+use forge_git::{AddOutcome, EscapeAudit, MergeResult, Worktrees};
 use forge_paths::PathsError;
 use forge_paths::project::ProjectDirs;
 use forge_store::{Store, StoreError};
@@ -272,14 +272,23 @@ impl HeadService {
             HeadServiceError::Refused(format!("pair has roles: {}", pair_roles(pair)))
         })?;
         let spec = pair.engine_for(&create.role).map_err(HeadError::Pair)?;
-        let project_root = self.project_root(lead_row.session.project).await?;
+        let project = lead_row.session.project;
+        let project_root = self.project_root(project).await?;
         if !project_root.join(".git").exists() {
             return Err(HeadServiceError::Refused(
                 "Hydra heads require the project to be a git repository".to_owned(),
             ));
         }
-        let existing = store_call(&self.inner.store, move |s| s.heads(lead)).await?;
-        let live_count = existing
+        let (lead_heads, project_heads) = store_call(&self.inner.store, move |s| {
+            let lead_heads = s.heads(lead)?;
+            let mut project_heads = Vec::new();
+            for session in s.sessions(project)? {
+                project_heads.extend(s.heads(session.id)?);
+            }
+            Ok((lead_heads, project_heads))
+        })
+        .await?;
+        let live_count = lead_heads
             .iter()
             .filter(|head| head.closed_ms.is_none())
             .count();
@@ -289,13 +298,42 @@ impl HeadService {
                 pair.max_heads
             )));
         }
-        let slug = mint_slug(&existing, create.name.as_deref(), head_role.id.as_str());
+        let slug = mint_slug(
+            &project_heads,
+            create.name.as_deref(),
+            head_role.id.as_str(),
+        );
         let title = format!("Head {} ({})", slug.as_str(), head_role.label);
-        let project = lead_row.session.project;
-        let head_session = store_call(&self.inner.store, move |s| {
+
+        let edit = head_role.access == Access::Edit;
+        let mut placement = None;
+        let mut added_worktree = None;
+        if edit {
+            let dirs = ProjectDirs::open(&project_root)?;
+            dirs.ensure()?;
+            let branch = format!("forge/head/{}-{}", lead.0, slug.as_str());
+            let path = dirs.head_worktree(slug.as_str());
+            let base = self.inner.git.tip(&project_root).await?;
+            self.inner.git.ensure_excluded(&project_root).await?;
+            let added = self.inner.git.add(&project_root, &path, &branch).await?;
+            if matches!(added, AddOutcome::Added(_)) {
+                added_worktree = Some((path, branch.clone()));
+            }
+            placement = Some((branch, base));
+        }
+
+        let head_session = match store_call(&self.inner.store, move |s| {
             s.create_session(project, &title)
         })
-        .await?;
+        .await
+        {
+            Ok(session) => session,
+            Err(err) => {
+                self.rollback_create(&project_root, None, added_worktree)
+                    .await;
+                return Err(err.into());
+            }
+        };
         let settings = SessionSettings {
             engine: spec.engine,
             model: spec.model.clone(),
@@ -305,63 +343,91 @@ impl HeadService {
                 .flatten(),
             ..SessionSettings::default()
         };
-        store_call(&self.inner.store, move |s| {
+        let settings_session = head_session.id;
+        if let Err(err) = store_call(&self.inner.store, move |s| {
             s.update_session(
-                head_session.id,
+                settings_session,
                 &SessionPatch {
                     settings: Some(settings),
                     ..SessionPatch::default()
                 },
             )
         })
-        .await?;
+        .await
+        {
+            self.rollback_create(&project_root, Some(head_session.id), added_worktree)
+                .await;
+            return Err(err.into());
+        }
 
         let slug_for_row = slug.clone();
-        let mut rec = store_call(&self.inner.store, move |s| {
+        let branch = placement.as_ref().map(|(branch, _)| branch.clone());
+        let base_oid = placement.as_ref().map(|(_, base)| base.clone());
+        let rec = match store_call(&self.inner.store, move |s| {
             s.create_head(&NewHead {
                 lead,
                 session: head_session.id,
                 slug: slug_for_row.clone(),
                 role: head_role.id.clone(),
                 spec: spec.clone(),
-                branch: None,
-                base_oid: None,
+                branch,
+                base_oid,
                 created_ms: now_ms(),
             })
         })
-        .await?;
+        .await
+        {
+            Ok(rec) => rec,
+            Err(err) => {
+                self.rollback_create(&project_root, Some(head_session.id), added_worktree)
+                    .await;
+                return Err(err.into());
+            }
+        };
 
-        if head_role.access == Access::Edit {
-            let dirs = ProjectDirs::open(&project_root)?;
-            dirs.ensure()?;
-            let branch = format!("forge/head/{}-{}", lead.0, slug.as_str());
-            let path = dirs.head_worktree(slug.as_str());
-            let base = self.inner.git.tip(&project_root).await?;
-            self.inner.git.ensure_excluded(&project_root).await?;
-            self.inner.git.add(&project_root, &path, &branch).await?;
-            rec = store_call(&self.inner.store, move |s| {
-                s.update_head(
-                    rec.id,
-                    &forge_core::hydra::HeadPatch {
-                        branch: Some(branch),
-                        base_oid: Some(base),
-                        ..Default::default()
-                    },
-                )
-            })
-            .await?;
+        let start_result = async {
+            self.inner
+                .live
+                .lock()
+                .await
+                .insert(rec.id, LiveHead::new(rec.slug.clone()));
+            let row = self.head_row(&rec).await?;
+            self.publish(HeadEvent::Created { head: row }, lead).await?;
+            self.start_head_turn(rec.clone(), create.brief, true)
+                .await?;
+            Ok::<(), HeadServiceError>(())
         }
-
-        self.inner
-            .live
-            .lock()
-            .await
-            .insert(rec.id, LiveHead::new(rec.slug.clone()));
-        let row = self.head_row(&rec).await?;
-        self.publish(HeadEvent::Created { head: row }, lead).await?;
-        self.start_head_turn(rec.clone(), create.brief, true)
-            .await?;
+        .await;
+        if let Err(err) = start_result {
+            self.inner.live.lock().await.remove(&rec.id);
+            self.rollback_create(&project_root, Some(head_session.id), added_worktree)
+                .await;
+            return Err(err);
+        }
         self.head_row(&rec).await
+    }
+
+    async fn rollback_create(
+        &self,
+        project_root: &Path,
+        session: Option<SessionId>,
+        worktree: Option<(PathBuf, String)>,
+    ) {
+        if let Some((path, branch)) = worktree
+            && let Err(err) = self
+                .inner
+                .git
+                .remove(project_root, &path, &branch, true, None)
+                .await
+        {
+            tracing::warn!(%err, "head worktree rollback failed");
+        }
+        if let Some(session) = session
+            && let Err(err) =
+                store_call(&self.inner.store, move |s| s.delete_session(session)).await
+        {
+            tracing::warn!(%err, "head session rollback failed");
+        }
     }
 
     async fn list(&self, lead: SessionId) -> Result<HeadsView, HeadServiceError> {
@@ -392,14 +458,14 @@ impl HeadService {
                 "escaped heads cannot be resumed; close the head".to_owned(),
             ));
         }
-        let running = self
+        let busy = self
             .inner
             .live
             .lock()
             .await
             .get(&rec.id)
-            .and_then(|live| live.turn);
-        if running.is_some() {
+            .is_some_and(|live| live.turn.is_some() || live.phase == HeadPhase::Running);
+        if busy {
             let combined = match &rec.pending_message {
                 Some(existing) => format!("{existing}\n\n{message}"),
                 None => message,
@@ -618,9 +684,16 @@ impl HeadService {
             let tip = self.inner.git.tip(&worktree).await.ok();
             let delete_branch =
                 discard || (tip.is_some() && tip.as_deref() == rec.merged_tip.as_deref());
+            let keep_ref = format!("refs/forge/heads-closed/{}", rec.id.0);
             self.inner
                 .git
-                .remove(&project_root, &worktree, branch, delete_branch)
+                .remove(
+                    &project_root,
+                    &worktree,
+                    branch,
+                    delete_branch,
+                    Some(&keep_ref),
+                )
                 .await?;
             let scratch = dirs.head_scratch(rec.slug.as_str());
             if scratch.exists() {
@@ -794,13 +867,19 @@ impl HeadService {
             entry.phase = HeadPhase::Running;
             entry.now = Some("starting".to_owned());
         }
-        self.publish_phase(rec.id, rec.lead, HeadPhase::Running)
-            .await?;
         self.bump_progress();
         let inner = Arc::clone(&self.inner);
+        let head = rec.id;
+        let session = rec.session;
         tokio::spawn(async move {
-            monitor_turn(inner, rec.id, rec.session, turn).await;
+            monitor_turn(inner, head, session, turn).await;
         });
+        if let Err(err) = self
+            .publish_phase(rec.id, rec.lead, HeadPhase::Running)
+            .await
+        {
+            tracing::warn!(%err, "head running phase could not be published");
+        }
         Ok(turn)
     }
 
@@ -840,15 +919,14 @@ impl HeadService {
         let started = Instant::now();
         let mut progress = self.inner.progress.subscribe();
         while started.elapsed() < budget {
-            if self
+            let settled = self
                 .inner
                 .live
                 .lock()
                 .await
                 .get(&head)
-                .and_then(|live| live.turn)
-                .is_none()
-            {
+                .is_none_or(|live| live.turn.is_none() && live.phase != HeadPhase::Running);
+            if settled {
                 return;
             }
             let remaining = budget
@@ -872,7 +950,11 @@ impl HeadService {
         let running = live.as_ref().and_then(|state| state.turn).is_some();
         let escaped =
             live.as_ref().is_some_and(|state| state.escaped) || self.read_escaped(rec.id).await;
-        let phase = derive_phase(rec, last, running, escaped);
+        let derived_phase = derive_phase(rec, last, running, escaped);
+        let phase = live
+            .as_ref()
+            .map(|state| state.phase)
+            .unwrap_or(derived_phase);
         let merged = if rec.branch.is_some() {
             match self.lead_project_root(rec.lead).await {
                 Ok(root) => {
@@ -1168,62 +1250,129 @@ async fn monitor_turn(inner: Arc<Inner>, head: HeadId, session: SessionId, turn:
     }
 }
 
+async fn finish_edit_turn(
+    inner: &Inner,
+    rec: &HeadRecord,
+    turn_n: u32,
+    mut escaped: bool,
+    audit: Option<EscapeAudit>,
+) -> Result<(bool, (u32, u32, u32, Vec<String>)), HeadServiceError> {
+    let lead = rec.lead;
+    let lead_row = store_call(&inner.store, move |s| s.session_row(lead)).await?;
+    let project = lead_row.session.project;
+    let project_root = store_call(&inner.store, move |s| {
+        s.projects().and_then(|projects| {
+            projects
+                .into_iter()
+                .find(|row| row.id == project)
+                .map(|row| row.root)
+                .ok_or(StoreError::NotFound("project"))
+        })
+    })
+    .await?;
+    let dirs = ProjectDirs::open(&project_root)?;
+    let worktree = dirs.head_worktree(rec.slug.as_str());
+    let message = format!("forge: head {} turn {}", rec.slug.as_str(), turn_n);
+    inner.git.finalize_commit(&worktree, &message).await?;
+    if let Some(audit) = audit {
+        let report = audit.compare(&inner.git).await?;
+        escaped = escaped || report.git_metadata_changed || !report.escaped_paths.is_empty();
+    }
+    let stats = refresh_stats(inner, rec, &project_root, &worktree).await?;
+    Ok((escaped, stats))
+}
+
+async fn mark_live_failed(inner: &Inner, head: HeadId) -> Option<HeadPhase> {
+    let old_phase = {
+        let mut live_guard = inner.live.lock().await;
+        live_guard.get_mut(&head).map(|live| {
+            let old_phase = live.phase;
+            live.turn = None;
+            live.audit = None;
+            live.phase = HeadPhase::Failed;
+            live.now = Some("failed".to_owned());
+            old_phase
+        })
+    };
+    inner
+        .progress
+        .send_modify(|value| *value = value.wrapping_add(1));
+    old_phase
+}
+
+async fn fail_turn_bookkeeping(
+    inner: &Inner,
+    rec: &HeadRecord,
+    err: &HeadServiceError,
+) -> Result<(), HeadServiceError> {
+    let old_phase = mark_live_failed(inner, rec.id).await;
+    if old_phase != Some(HeadPhase::Failed) {
+        publish_to(
+            inner,
+            HeadEvent::Phase {
+                head: rec.id,
+                phase: HeadPhase::Failed,
+            },
+            rec.lead,
+        )
+        .await?;
+    }
+    add_notice_to(
+        inner,
+        rec,
+        NoticeKind::Failed,
+        format!(
+            "Head {} ({}) could not finish its git bookkeeping: {err}. Inspect or close the head.",
+            rec.id.0,
+            rec.role.as_str()
+        ),
+    )
+    .await?;
+    Ok(())
+}
+
 async fn process_turn_end(
     inner: Arc<Inner>,
     head: HeadId,
     row: TurnRow,
 ) -> Result<(), HeadServiceError> {
-    let rec = store_call(&inner.store, move |s| s.head(head)).await?;
-    if rec.closed_ms.is_some() {
-        if let Some(live) = inner.live.lock().await.get_mut(&head) {
+    let (audit, mut escaped) = {
+        let mut live_guard = inner.live.lock().await;
+        let Some(live) = live_guard.get_mut(&head) else {
+            return Ok(());
+        };
+        if live.turn == Some(row.id) {
             live.turn = None;
         }
+        (live.audit.clone(), live.escaped)
+    };
+    let rec = match store_call(&inner.store, move |s| s.head(head)).await {
+        Ok(rec) => rec,
+        Err(err) => {
+            mark_live_failed(&inner, head).await;
+            return Err(err.into());
+        }
+    };
+    if rec.closed_ms.is_some() {
         return Ok(());
     }
-    let head_role = role(&rec.role)
-        .ok_or_else(|| HeadServiceError::Refused(format!("unknown role {}", rec.role.as_str())))?;
+    let head_role = match role(&rec.role) {
+        Some(role) => role,
+        None => {
+            let err = HeadServiceError::Refused(format!("unknown role {}", rec.role.as_str()));
+            return fail_turn_bookkeeping(&inner, &rec, &err).await;
+        }
+    };
     let edit = head_role.access == Access::Edit && rec.branch.is_some();
-    let mut escaped = inner
-        .live
-        .lock()
-        .await
-        .get(&head)
-        .is_some_and(|live| live.escaped);
     let mut stats = (0_u32, 0_u32, 0_u32, Vec::<String>::new());
     if edit {
-        let lead = rec.lead;
-        let lead_row = store_call(&inner.store, move |s| s.session_row(lead)).await?;
-        let project = lead_row.session.project;
-        let project_root = store_call(&inner.store, move |s| {
-            s.projects().and_then(|projects| {
-                projects
-                    .into_iter()
-                    .find(|row| row.id == project)
-                    .map(|row| row.root)
-                    .ok_or(StoreError::NotFound("project"))
-            })
-        })
-        .await?;
-        let dirs = ProjectDirs::open(&project_root)?;
-        let worktree = dirs.head_worktree(rec.slug.as_str());
-        let message = format!("forge: head {} turn {}", rec.slug.as_str(), row.n);
-        inner.git.finalize_commit(&worktree, &message).await?;
-        let audit = inner
-            .live
-            .lock()
-            .await
-            .get(&head)
-            .and_then(|live| live.audit.clone());
-        if let Some(audit) = audit {
-            let report = audit.compare(&inner.git).await?;
-            escaped = escaped || report.git_metadata_changed || !report.escaped_paths.is_empty();
+        match finish_edit_turn(&inner, &rec, row.n, escaped, audit).await {
+            Ok((found_escape, found_stats)) => {
+                escaped = found_escape;
+                stats = found_stats;
+            }
+            Err(err) => return fail_turn_bookkeeping(&inner, &rec, &err).await,
         }
-        stats = refresh_stats(&inner, &rec, &project_root, &worktree).await?;
-    }
-
-    if escaped {
-        let key = escaped_key(head);
-        store_call(&inner.store, move |s| s.kv_set(&key, "1")).await?;
     }
 
     let phase = derive_phase(&rec, Some(&row), false, escaped);
@@ -1252,6 +1401,11 @@ async fn process_turn_end(
         live.files = stats.3.clone();
         (old_phase, old_stats)
     };
+    if escaped {
+        let key = escaped_key(head);
+        store_call(&inner.store, move |s| s.kv_set(&key, "1")).await?;
+    }
+
     if old_stats != (stats.0, stats.1, stats.2) {
         publish_to(
             &inner,
