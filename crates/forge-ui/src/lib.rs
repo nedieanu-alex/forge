@@ -1,6 +1,7 @@
 //! egui app: shell, title bar, activity bar, panels, theme and icons.
 
 pub mod agent;
+pub mod browser;
 pub mod chrome;
 pub mod composer;
 pub mod copy;

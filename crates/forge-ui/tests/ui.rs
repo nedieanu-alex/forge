@@ -117,6 +117,9 @@ fn tokens_css_matches_theme() {
         "rgba(255, 255, 255, 0.05)".to_owned(),
     );
     color!("color-line-number", c.line_number);
+    color!("color-live-bg", c.live_bg);
+    color!("color-live-text", c.live_text);
+    color!("color-step-info", c.step_info);
 
     color!("syntax-keyword", s.keyword);
     color!("syntax-string", s.string);
@@ -192,12 +195,15 @@ fn tokens_css_matches_theme() {
     number!("text-editor", theme.text.editor, "px");
     number!("text-editor-line", theme.text.editor_line, "px");
     number!("text-terminal", theme.text.terminal, "px");
+    number!("size-browser-panel", theme.sizes.browser_panel, "px");
+    number!("size-browser-devtools", theme.sizes.browser_devtools, "px");
+    number!("size-browser-address", theme.sizes.browser_address, "px");
     number!("text-terminal-line", theme.text.terminal_line, "px");
 
     let css = css_tokens();
     assert_eq!(
         css.len(),
-        95,
+        101,
         "token count changed; update the Rust comparison"
     );
     assert_eq!(css, expected);
