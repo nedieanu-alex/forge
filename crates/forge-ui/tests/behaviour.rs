@@ -3,6 +3,8 @@
 
 use egui::epaint::Shape;
 use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+use forge_ui::agent::FakePort;
+use forge_ui::ide::LayoutMode;
 use forge_ui::{AppKind, Shell, ShellOutput, copy};
 
 struct Harness {
@@ -84,6 +86,36 @@ impl Harness {
     fn has_text(&self, needle: &str) -> bool {
         self.texts.iter().any(|t| t == needle)
     }
+}
+
+#[test]
+fn ide_switch_persists_per_project() {
+    let ctx = Context::default();
+    let mut shell = Shell::new(&ctx);
+    shell.set_port(Box::new(FakePort::new()));
+    let root_a = std::path::PathBuf::from("project-a");
+    let root_b = std::path::PathBuf::from("project-b");
+    let frame = |shell: &mut Shell| {
+        let mut full = ctx.run_ui(RawInput::default(), |ui| {
+            shell.show(ui);
+        });
+        full.textures_delta.clear();
+    };
+
+    shell.open_project(root_a.clone());
+    frame(&mut shell);
+    frame(&mut shell);
+    shell.set_layout_mode(LayoutMode::Ide);
+
+    shell.open_project(root_b.clone());
+    frame(&mut shell);
+    frame(&mut shell);
+    assert_eq!(shell.layout_mode(), LayoutMode::Agentic);
+
+    shell.open_project(root_a);
+    frame(&mut shell);
+    frame(&mut shell);
+    assert_eq!(shell.layout_mode(), LayoutMode::Ide);
 }
 
 #[test]

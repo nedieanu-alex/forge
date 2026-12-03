@@ -10,11 +10,14 @@ use egui::{CentralPanel, Color32, CornerRadius, Frame, Margin, Panel, RichText, 
 use forge_core::agent::{AgentMode, SessionPatch, SessionStatus};
 use forge_core::{SessionId, now_ms};
 
-use crate::agent::AgentPort;
 use crate::agent::state::AgentState;
+use crate::agent::{AgentPort, PortEvent};
 use crate::composer::{ComposerOutput, show_composer};
 use crate::copy;
 use crate::heads_panel::show_heads_panel;
+use crate::ide::{
+    IdeAction, IdeLayout, IdeProject, LayoutMode, PanelVisibility, ProjectLayoutState,
+};
 use crate::popups::{self, DialogChoice};
 use crate::sample::sample_state;
 use crate::sessions::{SessionsOutput, show_sessions};
@@ -79,8 +82,13 @@ pub struct ShellOutput {
 pub struct Shell {
     theme: Theme,
     app: AppKind,
+    mode: LayoutMode,
     left_visible: bool,
+    bottom_visible: bool,
     right_visible: bool,
+    ide: IdeLayout,
+    layout_project_root: Option<PathBuf>,
+    layout_was_resizing: bool,
     /// Sample mode: screenshots and headless tests only. Never set in the real app.
     sample_mode: bool,
     state: AgentState,
@@ -101,11 +109,17 @@ impl Shell {
         Theme::install_fonts(ctx);
         let theme = Theme::forge_dark();
         theme.apply(ctx);
+        let ide = IdeLayout::new(&theme);
         Self {
             theme,
             app: AppKind::default(),
+            mode: LayoutMode::default(),
             left_visible: true,
+            bottom_visible: true,
             right_visible: true,
+            ide,
+            layout_project_root: None,
+            layout_was_resizing: false,
             sample_mode: false,
             state: AgentState::default(),
             port: None,
@@ -138,6 +152,7 @@ impl Shell {
     /// Open a project folder through the port (and remember nothing here; the app saves the
     /// choice in the store kv).
     pub fn open_project(&mut self, root: PathBuf) {
+        self.save_project_layout();
         if let Some(port) = &mut self.port {
             port.save_last_project(root.clone());
             port.open_project(root);
@@ -154,6 +169,84 @@ impl Shell {
         &mut self.state
     }
 
+    /// The active Code layout, for tests and the screenshot harness.
+    pub fn layout_mode(&self) -> LayoutMode {
+        self.mode
+    }
+
+    /// Switch the Code layout, persisting it for the current project.
+    pub fn set_layout_mode(&mut self, mode: LayoutMode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.save_project_layout();
+        }
+    }
+
+    fn layout_state(&self) -> ProjectLayoutState {
+        let (explorer_width, right_width, bottom_height) = self.ide.sizes();
+        ProjectLayoutState {
+            mode: self.mode,
+            explorer_width,
+            right_width,
+            bottom_height,
+            left_visible: self.left_visible,
+            bottom_visible: self.bottom_visible,
+            right_visible: self.right_visible,
+        }
+    }
+
+    fn apply_project_layout_json(&mut self, json: Option<&str>) {
+        let layout = json
+            .and_then(|json| serde_json::from_str::<ProjectLayoutState>(json).ok())
+            .unwrap_or_default();
+        self.mode = layout.mode;
+        self.left_visible = layout.left_visible;
+        self.bottom_visible = layout.bottom_visible;
+        self.right_visible = layout.right_visible;
+        self.ide.apply_sizes(
+            layout.explorer_width,
+            layout.right_width,
+            layout.bottom_height,
+        );
+    }
+
+    fn save_project_layout(&mut self) {
+        if self.sample_mode {
+            return;
+        }
+        let Some(root) = self.layout_project_root.clone().or_else(|| {
+            self.state
+                .project
+                .as_ref()
+                .map(|project| project.root.clone())
+        }) else {
+            return;
+        };
+        if let Ok(json) = serde_json::to_string(&self.layout_state())
+            && let Some(port) = &mut self.port
+        {
+            port.save_project_layout(root, json);
+        }
+    }
+
+    fn sync_project_layout(&mut self) {
+        if self.sample_mode {
+            return;
+        }
+        let root = self
+            .state
+            .project
+            .as_ref()
+            .map(|project| project.root.clone());
+        if root == self.layout_project_root {
+            return;
+        }
+        self.layout_project_root = root.clone();
+        if let (Some(root), Some(port)) = (root, &mut self.port) {
+            port.load_project_layout(root);
+        }
+    }
+
     /// Was "Open folder…" clicked in the project menu since the last `take`?
     pub fn take_open_folder_click(&mut self) -> bool {
         std::mem::take(&mut self.open_folder_clicked)
@@ -167,20 +260,39 @@ impl Shell {
     /// Draw one frame into the root `ui`.
     pub fn show(&mut self, ui: &mut Ui) -> ShellOutput {
         self.drain_port();
+        self.sync_project_layout();
         self.issue_followups();
 
         let project_name = self.state.project.as_ref().map(|p| p.name.as_str());
         let branch = self.state.branch.as_deref();
         let agents_running = self.state.running_count();
+        let layout_before = (
+            self.mode,
+            self.left_visible,
+            self.bottom_visible,
+            self.right_visible,
+        );
         let mut input = TitleBarInput {
             app: &mut self.app,
             project_name,
             branch,
             agents_running,
             left_visible: &mut self.left_visible,
+            bottom_visible: &mut self.bottom_visible,
             right_visible: &mut self.right_visible,
+            mode: &mut self.mode,
         };
         let title = title_bar(ui, &self.theme, &mut input);
+        if layout_before
+            != (
+                self.mode,
+                self.left_visible,
+                self.bottom_visible,
+                self.right_visible,
+            )
+        {
+            self.save_project_layout();
+        }
         if crate::project_menu::take_open_folder_click(ui.ctx()) {
             self.open_folder_clicked = true;
         }
@@ -195,13 +307,20 @@ impl Shell {
                     .inner_margin(Margin::symmetric(10, 0)),
             )
             .show(ui, |ui| {
-                show_status_bar(ui, &self.theme, Some(&self.state), self.sample_mode);
+                show_status_bar(
+                    ui,
+                    &self.theme,
+                    Some(&self.state),
+                    self.sample_mode,
+                    self.mode == LayoutMode::Ide,
+                );
             })
             .response
             .rect;
 
         let mut sessions_output = SessionsOutput::default();
-        let left = self.left_visible.then(|| {
+        let ide_mode = self.app == AppKind::Code && self.mode == LayoutMode::Ide;
+        let left = (!ide_mode && self.left_visible).then(|| {
             Panel::left("forge_sessions")
                 .resizable(false)
                 .exact_size(self.theme.sizes.sidebar)
@@ -222,7 +341,7 @@ impl Shell {
                 .response
                 .rect
         });
-        let right = self.right_visible.then(|| {
+        let right = (!ide_mode && self.right_visible).then(|| {
             Panel::right("forge_heads")
                 .resizable(false)
                 .exact_size(self.theme.sizes.right_panel)
@@ -289,6 +408,14 @@ impl Shell {
             events = port.drain_events(Duration::from_millis(2));
         }
         for event in events {
+            if let PortEvent::Command {
+                result: Ok(crate::agent::PortOutcome::ProjectLayoutLoaded { root, json }),
+                ..
+            } = &event
+                && Some(root) == self.layout_project_root.as_ref()
+            {
+                self.apply_project_layout_json(json.as_deref());
+            }
             self.state.apply(&event);
         }
     }
@@ -412,6 +539,43 @@ impl Shell {
         }
     }
 
+    fn apply_ide_output(&mut self, output: crate::ide::IdeOutput) {
+        for action in output.actions {
+            match action {
+                IdeAction::OpenFile(_) => {
+                    // S4 owns opening editor buffers; the placeholder tab is already open.
+                }
+                IdeAction::OpenFolder => self.open_folder_clicked = true,
+                IdeAction::SwitchToAgentic => {
+                    self.mode = LayoutMode::Agentic;
+                    self.save_project_layout();
+                }
+            }
+        }
+        if let Some((session, composer)) = output.right.composer {
+            self.apply_composer_output(session, composer);
+        }
+        if let Some((session, turn)) = output.right.approve_plan {
+            self.pending_approve = Some((session, turn));
+        }
+        if let Some((session, checkpoint)) = output.right.rewind {
+            self.state.rewind_dialog = Some((session, checkpoint));
+        }
+        if output.right.new_session
+            && let Some(port) = &mut self.port
+            && let Some(project) = &self.state.project
+        {
+            port.create_session(project.id);
+        }
+        if output.layout_dirty {
+            self.layout_was_resizing = true;
+        }
+        if self.layout_was_resizing && !output.layout_resizing {
+            self.layout_was_resizing = false;
+            self.save_project_layout();
+        }
+    }
+
     fn dialogs(&mut self, ui: &mut Ui) {
         if let Some((session, checkpoint)) = self.state.rewind_dialog {
             match popups::rewind_dialog(ui, &self.theme, checkpoint) {
@@ -455,6 +619,29 @@ impl Shell {
             top + 0.5,
             Stroke::new(1.0, c.border),
         );
+
+        if self.mode == LayoutMode::Ide {
+            let project = self.state.project.clone();
+            let project_root = project.as_ref().map(|project| project.root.clone());
+            let project_name = project.as_ref().map(|project| project.name.as_str());
+            let output = self.ide.show(
+                ui,
+                &self.theme,
+                &mut self.state,
+                IdeProject {
+                    root: project_root.as_deref(),
+                    name: project_name,
+                    sample_mode: self.sample_mode,
+                },
+                PanelVisibility {
+                    left: self.left_visible,
+                    bottom: self.bottom_visible,
+                    right: self.right_visible,
+                },
+            );
+            self.apply_ide_output(output);
+            return;
+        }
 
         if self.state.project.is_none() {
             empty_state(

@@ -9,7 +9,13 @@ use crate::agent::state::AgentState;
 use crate::theme::{Theme, font_regular};
 
 /// Draw the status bar contents into its 24 px strip.
-pub fn show_status_bar(ui: &mut Ui, theme: &Theme, state: Option<&AgentState>, sample: bool) {
+pub fn show_status_bar(
+    ui: &mut Ui,
+    theme: &Theme,
+    state: Option<&AgentState>,
+    sample: bool,
+    ide_mode: bool,
+) {
     let c = theme.colors;
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing = vec2(14.0, 0.0);
@@ -62,6 +68,13 @@ pub fn show_status_bar(ui: &mut Ui, theme: &Theme, state: Option<&AgentState>, s
                     .font(font_regular(theme.text.meta))
                     .color(c.text_muted),
             );
+            if sample && ide_mode {
+                ui.label(
+                    RichText::new("Remote · 1 phone")
+                        .font(font_regular(theme.text.meta))
+                        .color(c.text_muted),
+                );
+            }
             ui.label(
                 RichText::new("Terminal")
                     .font(font_regular(theme.text.meta))
