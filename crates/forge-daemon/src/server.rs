@@ -23,9 +23,9 @@ use tokio::task::AbortHandle;
 
 use crate::frame::{FrameRead, read_frame, write_frame};
 use crate::hub::{EventHub, blocking};
-use crate::hydra_wire::{DaemonHeadTurns, HeadCaps, HubHeadEvents};
+use crate::hydra_wire::{DaemonHeadTurns, HubHeadEvents, McpCaps};
 use crate::index_wire::{
-    DaemonIndexBusy, HubIndexEvents, handle_index, initial_backend, read_auto_config,
+    DaemonIndexBusy, HubIndexEvents, handle_index_scoped, initial_backend, read_auto_config,
 };
 use crate::lock::InstanceLock;
 use crate::repo::RepoService;
@@ -46,7 +46,7 @@ struct Shared {
     hub: Arc<EventHub>,
     turns: TurnService,
     heads: forge_hydra::HeadService,
-    caps: Arc<HeadCaps>,
+    caps: Arc<McpCaps>,
     repo: RepoService,
     terminals: Terminals,
     index: forge_index::IndexService,
@@ -630,12 +630,43 @@ async fn handle_request(
             let reply = shared.repo.handle(request).await;
             Ok((Reply::Repo(reply), None))
         }
-        Request::Index(call) => Ok((
-            Reply::Index {
-                reply: handle_index(&shared.index, &shared.store, &shared.data, call).await,
-            },
-            None,
-        )),
+        Request::Index { cap, call } => {
+            let explore_project = match (&call, cap) {
+                (forge_core::index::IndexCall::Explore { .. }, Some(cap)) => {
+                    let lead = shared.caps.index_lead(&cap).ok_or_else(|| {
+                        ipc_error(
+                            IpcErrorCode::BadRequest,
+                            "unknown, expired or non-index MCP capability",
+                        )
+                    })?;
+                    let row = blocking(&shared.store, move |store| store.session_row(lead))
+                        .await
+                        .map_err(|err| ipc_error(IpcErrorCode::Store, err.to_string()))?;
+                    Some(row.session.project)
+                }
+                (forge_core::index::IndexCall::Explore { .. }, None) => None,
+                (_, Some(_)) => {
+                    return Err(ipc_error(
+                        IpcErrorCode::BadRequest,
+                        "an MCP capability may only call explore",
+                    ));
+                }
+                (_, None) => None,
+            };
+            Ok((
+                Reply::Index {
+                    reply: handle_index_scoped(
+                        &shared.index,
+                        &shared.store,
+                        &shared.data,
+                        call,
+                        explore_project,
+                    )
+                    .await,
+                },
+                None,
+            ))
+        }
         Request::Shutdown => Ok((Reply::ShuttingDown, None)),
         Request::Term { request } => handle_term_request(shared, connection, request).await,
         Request::Heads { cap, lead, call } => {

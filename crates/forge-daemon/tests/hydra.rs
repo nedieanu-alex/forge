@@ -671,7 +671,7 @@ async fn only_lead_capability_can_call_heads() {
             .unwrap(),
         HeadReply::Listed(_)
     ));
-    let unknown = forge_core::hydra::HeadCap::try_from("0123456789abcdef0123456789abcdef").unwrap();
+    let unknown = forge_core::hydra::McpCap::try_from("0123456789abcdef0123456789abcdef").unwrap();
     assert_eq!(caps.lead(&unknown), None);
     h.turns.interrupt_turn(turn).await;
     for _ in 0..100 {

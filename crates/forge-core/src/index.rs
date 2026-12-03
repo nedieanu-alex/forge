@@ -215,6 +215,26 @@ pub struct ExploreTool {
     pub description: String,
 }
 
+impl ExploreTool {
+    /// The CodeGraph explore tool metadata shared by the backend and Forge's MCP server.
+    pub fn codegraph() -> Self {
+        ExploreTool {
+            name: "codegraph_explore".into(),
+            description: "Explore the repository's CodeGraph index with a natural-language code question. Answers reflect the project root index and may omit a head's uncommitted worktree edits.".into(),
+        }
+    }
+}
+
+impl IndexKind {
+    /// Static explore-tool metadata for this backend, when it has one.
+    pub fn explore_tool(self) -> Option<ExploreTool> {
+        match self {
+            IndexKind::None => None,
+            IndexKind::CodeGraph => Some(ExploreTool::codegraph()),
+        }
+    }
+}
+
 /// What an install would download and where it would put it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallPlan {

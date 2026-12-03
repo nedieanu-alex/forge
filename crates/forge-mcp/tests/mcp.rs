@@ -4,9 +4,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use forge_core::hydra::{
-    CreateHead, HeadCall, HeadId, HeadReply, HeadsView, WaitHeads, WaitMode, WaitResult,
+    CreateHead, HeadCall, HeadId, HeadReply, HeadsView, McpScope, WaitHeads, WaitMode, WaitResult,
     builtin_recipes,
 };
+use forge_core::index::{IndexCall, IndexError, IndexReply};
 use forge_mcp::{
     BoxFuture, LATEST_PROTOCOL_VERSION, ServerConfig, ToolBackend, ToolError, clamp_wait_budget,
     head_call_from_tool, reply_text, serve,
@@ -17,8 +18,11 @@ use tokio::task::JoinHandle;
 
 #[derive(Clone)]
 struct FakeBackend {
+    scope: McpScope,
     reply: Arc<Mutex<Result<HeadReply, String>>>,
     calls: Arc<Mutex<Vec<HeadCall>>>,
+    index_reply: Arc<Mutex<Result<Result<IndexReply, IndexError>, String>>>,
+    index_calls: Arc<Mutex<Vec<IndexCall>>>,
 }
 
 impl FakeBackend {
@@ -32,9 +36,25 @@ impl FakeBackend {
 
     fn with_reply(reply: HeadReply) -> Self {
         FakeBackend {
+            scope: McpScope::HeadsAndIndex,
             reply: Arc::new(Mutex::new(Ok(reply))),
             calls: Arc::new(Mutex::new(Vec::new())),
+            index_reply: Arc::new(Mutex::new(Ok(Err(IndexError::NotInstalled)))),
+            index_calls: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    fn with_scope(mut self, scope: McpScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    fn set_index_reply(&self, reply: Result<IndexReply, IndexError>) {
+        *self.index_reply.lock().expect("index reply lock") = Ok(reply);
+    }
+
+    fn index_calls(&self) -> Vec<IndexCall> {
+        self.index_calls.lock().expect("index calls lock").clone()
     }
 
     fn set_error(&self, message: &str) {
@@ -47,12 +67,33 @@ impl FakeBackend {
 }
 
 impl ToolBackend for FakeBackend {
+    fn scope(&self) -> McpScope {
+        self.scope
+    }
+
     fn heads<'a>(&'a self, call: HeadCall) -> BoxFuture<'a, Result<HeadReply, ToolError>> {
         Box::pin(async move {
             self.calls.lock().expect("calls lock").push(call);
             self.reply
                 .lock()
                 .expect("reply lock")
+                .clone()
+                .map_err(ToolError::new)
+        })
+    }
+
+    fn index<'a>(
+        &'a self,
+        call: IndexCall,
+    ) -> BoxFuture<'a, Result<Result<IndexReply, IndexError>, ToolError>> {
+        Box::pin(async move {
+            self.index_calls
+                .lock()
+                .expect("index calls lock")
+                .push(call);
+            self.index_reply
+                .lock()
+                .expect("index reply lock")
                 .clone()
                 .map_err(ToolError::new)
         })
@@ -164,7 +205,7 @@ async fn initialize_negotiates_protocol_version() {
 }
 
 #[tokio::test]
-async fn tools_list_has_seven_subagent_tools() {
+async fn tools_list_has_pair_and_index_tools() {
     let mut harness = Harness::start(FakeBackend::listing());
     harness.rpc(initialize(1, "2025-11-25")).await;
     let list = harness
@@ -185,6 +226,7 @@ async fn tools_list_has_seven_subagent_tools() {
             "subagent_interrupt",
             "subagent_close",
             "subagent_merge",
+            "codegraph_explore",
         ]
     );
     assert_eq!(harness.finish().await, "");
@@ -326,6 +368,82 @@ fn wait_is_capped_below_tool_timeout() {
             .expect("message")
             .contains("still running")
     );
+}
+
+#[tokio::test]
+async fn explore_tool_listed_for_index_cap() {
+    let backend = FakeBackend::listing().with_scope(McpScope::IndexOnly);
+    let mut harness = Harness::start(backend);
+    let list = harness
+        .rpc(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+        .await;
+    let tools = list["result"]["tools"].as_array().expect("tools array");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "codegraph_explore");
+    let properties = tools[0]["inputSchema"]["properties"]
+        .as_object()
+        .expect("explore properties");
+    assert!(properties.contains_key("query"));
+    assert!(!properties.contains_key("projectPath"));
+    assert!(!properties.contains_key("project"));
+    assert_eq!(harness.finish().await, "");
+}
+
+#[tokio::test]
+async fn subagent_tools_hidden_without_pair_cap() {
+    let backend = FakeBackend::listing().with_scope(McpScope::IndexOnly);
+    let mut harness = Harness::start(backend.clone());
+    let list = harness
+        .rpc(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
+        .await;
+    let names = list["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect::<Vec<_>>();
+    assert!(!names.iter().any(|name| name.starts_with("subagent_")));
+
+    let called = harness.rpc(tool_call(2, "subagent_list", json!({}))).await;
+    assert_eq!(called["result"]["isError"], true);
+    assert!(
+        called["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text")
+            .contains("unknown tool")
+    );
+    assert!(
+        backend.calls().is_empty(),
+        "hidden head tool reached daemon"
+    );
+    assert_eq!(harness.finish().await, "");
+}
+
+#[tokio::test]
+async fn explore_when_off_returns_install_hint() {
+    let backend = FakeBackend::listing().with_scope(McpScope::IndexOnly);
+    backend.set_index_reply(Err(IndexError::NotInstalled));
+    let mut harness = Harness::start(backend.clone());
+    let called = harness
+        .rpc(tool_call(
+            1,
+            "codegraph_explore",
+            json!({"query": "who owns indexing?"}),
+        ))
+        .await;
+    assert_eq!(called["result"]["isError"], true);
+    let text = called["result"]["content"][0]["text"]
+        .as_str()
+        .expect("error text");
+    assert!(text.contains("status chip"), "{text}");
+    assert!(text.contains("forge index install --dest <dir>"), "{text}");
+    assert_eq!(
+        backend.index_calls(),
+        vec![IndexCall::Explore {
+            query: "who owns indexing?".try_into().expect("query"),
+        }]
+    );
+    assert_eq!(harness.finish().await, "");
 }
 
 #[tokio::test]

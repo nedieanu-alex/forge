@@ -983,46 +983,104 @@ pub fn derive_phase(
     }
 }
 
-/// Turn-scoped capability that lets one lead turn use the head tools. The value is
-/// 128 bits encoded as 32 lowercase hex characters. It is never logged or persisted.
-#[derive(Clone, PartialEq, Eq, Hash, Serialize)]
-#[serde(transparent)]
-pub struct HeadCap(String);
+/// Which tool groups one turn-scoped MCP capability may use. Every turn with an MCP
+/// attachment has the read-only index tool; pair-lead Build turns also have Hydra tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum McpScope {
+    /// Only the read-only code-index tool.
+    IndexOnly,
+    /// Both Hydra head tools and the read-only code-index tool.
+    HeadsAndIndex,
+}
 
-impl std::fmt::Debug for HeadCap {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("HeadCap(<redacted>)")
+impl McpScope {
+    /// Whether the Hydra `subagent_*` group is allowed.
+    pub fn allows_heads(self) -> bool {
+        matches!(self, McpScope::HeadsAndIndex)
+    }
+
+    /// Whether the code-index group is allowed. Currently every scope has it.
+    pub fn allows_index(self) -> bool {
+        true
+    }
+
+    /// Unprefixed tool names in this scope.
+    pub fn tool_names(self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.allows_heads() {
+            names.extend([
+                "subagent_create",
+                "subagent_wait",
+                "subagent_send",
+                "subagent_list",
+                "subagent_interrupt",
+                "subagent_close",
+                "subagent_merge",
+            ]);
+        }
+        if self.allows_index() {
+            names.push("codegraph_explore");
+        }
+        names
+    }
+
+    /// Engine-facing MCP tool names in this scope.
+    pub fn engine_tool_names(self) -> Vec<String> {
+        self.tool_names()
+            .into_iter()
+            .map(|name| format!("mcp__forge__{name}"))
+            .collect()
+    }
+
+    /// The stable value passed to `forge mcp-serve --tool-groups`.
+    pub fn as_tool_groups(self) -> &'static str {
+        match self {
+            McpScope::IndexOnly => "index",
+            McpScope::HeadsAndIndex => "heads,index",
+        }
     }
 }
 
-impl HeadCap {
+/// Turn-scoped capability that lets one agent turn use the MCP tools in its scope. The
+/// value is 128 bits encoded as 32 lowercase hex characters. It is never logged or persisted.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct McpCap(String);
+
+impl std::fmt::Debug for McpCap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("McpCap(<redacted>)")
+    }
+}
+
+impl McpCap {
     /// The hex text, for placing in a child process argv exactly once.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-impl TryFrom<String> for HeadCap {
-    type Error = InvalidHeadCap;
+impl TryFrom<String> for McpCap {
+    type Error = InvalidMcpCap;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         if value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
-            Ok(HeadCap(value.to_ascii_lowercase()))
+            Ok(McpCap(value.to_ascii_lowercase()))
         } else {
-            Err(InvalidHeadCap)
+            Err(InvalidMcpCap)
         }
     }
 }
 
-impl TryFrom<&str> for HeadCap {
-    type Error = InvalidHeadCap;
+impl TryFrom<&str> for McpCap {
+    type Error = InvalidMcpCap;
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         Self::try_from(value.to_owned())
     }
 }
 
-impl<'de> Deserialize<'de> for HeadCap {
+impl<'de> Deserialize<'de> for McpCap {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -1035,7 +1093,7 @@ impl<'de> Deserialize<'de> for HeadCap {
 /// Why a capability string is invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("head capability must be 32 hexadecimal characters")]
-pub struct InvalidHeadCap;
+pub struct InvalidMcpCap;
 
 /// A durable event on the `heads:<lead>` topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::{MemStore, config, data_dir, new_event, start};
 use forge_core::EventSeq;
-use forge_core::hydra::{HeadCall, HeadCap};
+use forge_core::hydra::{HeadCall, McpCap};
 use forge_core::ipc::{ClientMsg, IpcErrorCode, PROTOCOL_VERSION, Request, ServerMsg};
 use forge_daemon::client::{Client, ClientError};
 use forge_daemon::{BusyCounter, DaemonError, connect_raw, serve};
@@ -337,7 +337,7 @@ async fn heads_request_reaches_daemon_and_maps_rejection() {
     )
     .await;
     let client = Client::connect(&daemon.data, "heads-test").await.unwrap();
-    let cap = HeadCap::try_from("0123456789abcdef0123456789abcdef").unwrap();
+    let cap = McpCap::try_from("0123456789abcdef0123456789abcdef").unwrap();
     let result = client.heads(Some(cap), None, HeadCall::List).await;
     match result {
         Err(ClientError::Rejected(err)) => assert_eq!(err.code, IpcErrorCode::HeadRefused),

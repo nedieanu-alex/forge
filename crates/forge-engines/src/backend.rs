@@ -8,7 +8,7 @@ use std::time::Duration;
 
 pub use forge_core::engine::Capabilities;
 use forge_core::engine::{EngineEvent, EngineKind, PlanUsage, ResumeToken, TurnEnd};
-use forge_core::hydra::HeadCap;
+use forge_core::hydra::{McpCap, McpScope};
 
 use crate::error::EngineError;
 
@@ -85,20 +85,27 @@ pub enum McpMode {
     Unsupported,
 }
 
-/// The one Forge MCP server instance attached to a lead Build turn.
+/// The one Forge MCP server instance attached to an agent turn.
 #[derive(Debug, Clone)]
 pub struct McpAttach {
     /// The Forge executable that serves MCP.
     pub exe: PathBuf,
     /// The Forge data folder the server connects through.
     pub data_dir: PathBuf,
-    /// Turn-scoped lead capability. It is intentionally in argv exactly once.
-    pub cap: HeadCap,
+    /// Turn-scoped capability. It is intentionally in argv exactly once.
+    pub cap: McpCap,
+    /// Tool groups this capability may use.
+    pub scope: McpScope,
     /// Maximum `subagent_wait` budget the server accepts.
     pub max_wait_s: u32,
 }
 
 impl McpAttach {
+    /// Engine-facing tool names allowed for this attachment, derived from its scope.
+    pub fn allowed_tools(&self) -> Vec<String> {
+        self.scope.engine_tool_names()
+    }
+
     /// Arguments after the executable for `forge mcp-serve`.
     pub fn server_args(&self) -> Vec<String> {
         vec![
@@ -107,6 +114,8 @@ impl McpAttach {
             self.data_dir.to_string_lossy().into_owned(),
             "--cap".to_owned(),
             self.cap.as_str().to_owned(),
+            "--tool-groups".to_owned(),
+            self.scope.as_tool_groups().to_owned(),
             "--max-wait-s".to_owned(),
             self.max_wait_s.to_string(),
         ]
@@ -128,8 +137,8 @@ pub struct TurnRequest {
     pub effort: Option<Effort>,
     /// Idle/ceiling/grace limits for this turn.
     pub timeouts: TimeoutPolicy,
-    /// The per-turn Forge MCP server for a pair lead Build turn. Heads and non-pair
-    /// turns leave this `None`.
+    /// The per-turn Forge MCP server. Pair-lead Build turns carry Hydra and index
+    /// tools; other supported turns carry the read-only index tool.
     pub mcp: Option<McpAttach>,
 }
 

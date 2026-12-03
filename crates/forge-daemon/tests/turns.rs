@@ -15,6 +15,7 @@ use forge_core::agent::{
 use forge_core::engine::{
     Capabilities, EngineEvent, EngineKind, EngineSessionId, ResumeToken, TokenUsage, TurnEnd,
 };
+use forge_core::hydra::McpScope;
 use forge_core::ipc::{EngineInfo, IpcErrorCode};
 use forge_core::ipc_repo::{RepoError, RepoRequest, StageOp};
 use forge_core::{
@@ -558,6 +559,37 @@ async fn turn_streams_events_in_order_over_ipc() {
         kinds.iter().filter(|k| *k == "engine.text_delta").count(),
         1,
         "adjacent deltas are coalesced: {kinds:?}"
+    );
+    h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn plan_turn_gets_read_only_index_tool() {
+    let driver = Arc::new(FakeDriver::new(Behavior::Complete));
+    let h = harness("plan-index-mcp", driver.clone()).await;
+    h.client
+        .start_turn(start_turn(
+            h.session.session.id,
+            AgentMode::Plan,
+            EngineKind::Claude,
+        ))
+        .await
+        .unwrap();
+
+    let requests = driver.requests();
+    let (_, request) = requests.first().expect("turn request");
+    assert_eq!(request.mode, TurnMode::ReadOnly);
+    let mcp = request.mcp.as_ref().expect("plan turn has MCP attach");
+    assert_eq!(mcp.scope, McpScope::IndexOnly);
+    assert_eq!(
+        mcp.allowed_tools(),
+        vec!["mcp__forge__codegraph_explore".to_owned()]
+    );
+    assert!(
+        mcp.allowed_tools()
+            .iter()
+            .all(|tool| !tool.starts_with("mcp__forge__subagent_")),
+        "read-only turn must not receive head tools"
     );
     h.daemon.stop().await.unwrap();
 }

@@ -107,6 +107,18 @@ pub async fn handle_index(
     data: &DataDir,
     call: IndexCall,
 ) -> IndexResponse {
+    handle_index_scoped(service, store, data, call, None).await
+}
+
+/// Handle one index call with the project already resolved from a turn capability.
+/// `None` keeps the user-actor single-open-project rule.
+pub async fn handle_index_scoped(
+    service: &IndexService,
+    store: &Arc<dyn Store>,
+    data: &DataDir,
+    call: IndexCall,
+    explore_project: Option<ProjectId>,
+) -> IndexResponse {
     let result = match call {
         IndexCall::Status => Ok(IndexReply::View {
             view: service.view(),
@@ -168,23 +180,32 @@ pub async fn handle_index(
             }
         }
         IndexCall::Explore { query } => {
-            let projects: Vec<ProjectId> = service
-                .view()
-                .projects
-                .iter()
-                .map(|(project, _)| *project)
-                .collect();
-            match projects.as_slice() {
-                [project] => service
-                    .explore(*project, &query)
+            let resolved = match explore_project {
+                Some(project) => Ok(project),
+                None => {
+                    let projects: Vec<ProjectId> = service
+                        .view()
+                        .projects
+                        .iter()
+                        .map(|(project, _)| *project)
+                        .collect();
+                    match projects.as_slice() {
+                        [project] => Ok(*project),
+                        [] => Err(IndexError::Refused(
+                            "no project is open; open a project before exploring".into(),
+                        )),
+                        _ => Err(IndexError::Refused(
+                            "explore is ambiguous while multiple projects are open".into(),
+                        )),
+                    }
+                }
+            };
+            match resolved {
+                Ok(project) => service
+                    .explore(project, &query)
                     .await
                     .map(|explored| IndexReply::Explored { explored }),
-                [] => Err(IndexError::Refused(
-                    "no project is open; open a project before exploring".into(),
-                )),
-                _ => Err(IndexError::Refused(
-                    "explore is ambiguous while multiple projects are open".into(),
-                )),
+                Err(err) => Err(err),
             }
         }
     };

@@ -13,11 +13,11 @@ use forge_core::agent::{
 use forge_core::engine::{
     EngineErrorKind, EngineEvent, EngineKind, ResumeToken, TokenUsage, TurnEnd,
 };
-use forge_core::hydra::{HeadSlug, builtin_recipe};
+use forge_core::hydra::{HeadSlug, McpScope, builtin_recipe};
 use forge_core::ipc::EngineInfo;
 use forge_core::{NewEvent, Project, ProjectId, SessionId, Topic, now_ms};
 use forge_engines::backend::{
-    BoxFuture, Effort, EngineBackend, McpAttach, TimeoutPolicy, TurnControl, TurnRequest,
+    BoxFuture, Effort, EngineBackend, McpAttach, McpMode, TimeoutPolicy, TurnControl, TurnRequest,
 };
 use forge_engines::cli_backend::CliBackend;
 use forge_engines::detect::{CliDetector, DetectedCli};
@@ -325,7 +325,7 @@ struct Inner {
     busy: BusyCounter,
     state: Mutex<TurnsState>,
     ended: watch::Sender<u64>,
-    caps: Arc<crate::hydra_wire::HeadCaps>,
+    caps: Arc<crate::hydra_wire::McpCaps>,
     lead_mcp: std::sync::Mutex<Option<LeadMcp>>,
 }
 
@@ -355,7 +355,7 @@ impl TurnService {
                 busy,
                 state: Mutex::new(TurnsState::default()),
                 ended,
-                caps: Arc::new(crate::hydra_wire::HeadCaps::default()),
+                caps: Arc::new(crate::hydra_wire::McpCaps::default()),
                 lead_mcp: std::sync::Mutex::new(None),
             }),
         }
@@ -372,7 +372,7 @@ impl TurnService {
     }
 
     /// The in-memory Hydra capability registry used by IPC dispatch.
-    pub fn head_caps(&self) -> Arc<crate::hydra_wire::HeadCaps> {
+    pub fn head_caps(&self) -> Arc<crate::hydra_wire::McpCaps> {
         Arc::clone(&self.inner.caps)
     }
 
@@ -678,18 +678,26 @@ impl TurnService {
             }
         }
 
-        let lead_mcp = if pair.is_some() && start.mode == AgentMode::Build {
-            self.inner
-                .lead_mcp
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone()
+        let pair_lead_build = pair.is_some() && start.mode == AgentMode::Build;
+        let scope = if pair_lead_build {
+            McpScope::HeadsAndIndex
         } else {
-            None
+            McpScope::IndexOnly
         };
+        let engine_mcp = CliRegistry::builtin()
+            .spec(start.engine)
+            .map(|spec| spec.mcp)
+            .unwrap_or(McpMode::Unsupported);
+        let lead_mcp = self
+            .inner
+            .lead_mcp
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .filter(|_| engine_mcp != McpMode::Unsupported || pair_lead_build);
         let lead_cap = lead_mcp
             .is_some()
-            .then(|| self.inner.caps.mint(start.session));
+            .then(|| self.inner.caps.mint(start.session, scope));
         let mcp = lead_cap
             .clone()
             .zip(lead_mcp)
@@ -697,6 +705,7 @@ impl TurnService {
                 exe: config.exe,
                 data_dir: config.data_dir,
                 cap,
+                scope,
                 max_wait_s: config.max_wait_s,
             });
         let request = TurnRequest {

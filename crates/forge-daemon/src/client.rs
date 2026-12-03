@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use forge_core::agent::{SessionPatch, SessionRow, StartTurn, TurnId};
-use forge_core::hydra::{HeadCall, HeadCap, HeadReply};
+use forge_core::hydra::{HeadCall, HeadReply, McpCap};
 use forge_core::index::IndexCall;
 use forge_core::ipc::{
     ClientMsg, DaemonStatus, IpcError, MAX_FRAME_BYTES, PROTOCOL_VERSION, Reply, Request,
@@ -377,9 +377,18 @@ impl Client {
         }
     }
 
-    /// Run one code-index operation.
+    /// Run one user-actor code-index operation.
     pub async fn index(&self, call: IndexCall) -> Result<IndexResponse, ClientError> {
-        match self.request(Request::Index(call)).await? {
+        self.index_with_cap(None, call).await
+    }
+
+    /// Run one code-index operation, with the turn capability when the caller is an agent MCP server.
+    pub async fn index_with_cap(
+        &self,
+        cap: Option<McpCap>,
+        call: IndexCall,
+    ) -> Result<IndexResponse, ClientError> {
+        match self.request(Request::Index { cap, call }).await? {
             Reply::Index { reply } => Ok(reply),
             other => unexpected(other),
         }
@@ -389,7 +398,7 @@ impl Client {
     /// authenticated UI passes a lead session instead.
     pub async fn heads(
         &self,
-        cap: Option<HeadCap>,
+        cap: Option<McpCap>,
         lead: Option<SessionId>,
         call: HeadCall,
     ) -> Result<HeadReply, ClientError> {

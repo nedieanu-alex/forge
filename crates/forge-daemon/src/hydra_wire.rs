@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use forge_core::agent::TurnId;
-use forge_core::hydra::HeadCap;
+use forge_core::hydra::{McpCap, McpScope};
 use forge_core::{NewEvent, SessionId};
 use forge_hydra::{HeadEventSink, HeadTurnError, HeadTurnLaunch, HeadTurns};
 use forge_store::StoreError;
@@ -15,19 +15,26 @@ use crate::turns::{TurnError, TurnService};
 
 /// In-memory turn-scoped capability registry. Caps are never persisted or logged.
 #[derive(Default)]
-pub struct HeadCaps {
-    inner: std::sync::Mutex<HashMap<String, (SessionId, Option<TurnId>)>>,
+pub struct McpCaps {
+    inner: std::sync::Mutex<HashMap<String, CapEntry>>,
 }
 
-impl std::fmt::Debug for HeadCaps {
+#[derive(Clone, Copy)]
+struct CapEntry {
+    lead: SessionId,
+    turn: Option<TurnId>,
+    scope: McpScope,
+}
+
+impl std::fmt::Debug for McpCaps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("HeadCaps(<redacted>)")
+        f.write_str("McpCaps(<redacted>)")
     }
 }
 
-impl HeadCaps {
-    /// Mint a fresh 128-bit capability for a lead session.
-    pub fn mint(&self, lead: SessionId) -> HeadCap {
+impl McpCaps {
+    /// Mint a fresh 128-bit capability for a lead session and tool scope.
+    pub fn mint(&self, lead: SessionId, scope: McpScope) -> McpCap {
         let mut bytes = [0_u8; 16];
         if getrandom::fill(&mut bytes).is_err() {
             // The OS CSPRNG failing is already fatal elsewhere in the daemon; this fallback
@@ -43,34 +50,57 @@ impl HeadCaps {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        let cap = HeadCap::try_from(text).unwrap_or_else(|_| unreachable!());
+        let cap = McpCap::try_from(text).unwrap_or_else(|_| unreachable!());
         let mut guard = lock_caps(&self.inner);
-        guard.insert(cap.as_str().to_owned(), (lead, None));
+        guard.insert(
+            cap.as_str().to_owned(),
+            CapEntry {
+                lead,
+                turn: None,
+                scope,
+            },
+        );
         cap
     }
 
     /// Attach the freshly minted capability to its turn row.
-    pub fn attach(&self, cap: &HeadCap, turn: TurnId) {
+    pub fn attach(&self, cap: &McpCap, turn: TurnId) {
         let mut guard = lock_caps(&self.inner);
-        if let Some((_, slot)) = guard.get_mut(cap.as_str()) {
-            *slot = Some(turn);
+        if let Some(entry) = guard.get_mut(cap.as_str()) {
+            entry.turn = Some(turn);
         }
     }
 
-    /// Resolve a capability to its lead session.
-    pub fn lead(&self, cap: &HeadCap) -> Option<SessionId> {
+    /// Resolve a Hydra-authorized capability to its lead session.
+    pub fn lead(&self, cap: &McpCap) -> Option<SessionId> {
         lock_caps(&self.inner)
             .get(cap.as_str())
-            .map(|(lead, _)| *lead)
+            .filter(|entry| entry.scope.allows_heads())
+            .map(|entry| entry.lead)
+    }
+
+    /// Resolve an index-authorized capability to its lead session.
+    pub fn index_lead(&self, cap: &McpCap) -> Option<SessionId> {
+        lock_caps(&self.inner)
+            .get(cap.as_str())
+            .filter(|entry| entry.scope.allows_index())
+            .map(|entry| entry.lead)
+    }
+
+    /// The tool scope recorded for one capability.
+    pub fn scope(&self, cap: &McpCap) -> Option<McpScope> {
+        lock_caps(&self.inner)
+            .get(cap.as_str())
+            .map(|entry| entry.scope)
     }
 
     /// Revoke every capability attached to one turn.
     pub fn revoke_turn(&self, turn: TurnId) {
-        lock_caps(&self.inner).retain(|_, (_, attached)| *attached != Some(turn));
+        lock_caps(&self.inner).retain(|_, entry| entry.turn != Some(turn));
     }
 
     /// Revoke one capability that never reached a turn row.
-    pub fn revoke_cap(&self, cap: &HeadCap) {
+    pub fn revoke_cap(&self, cap: &McpCap) {
         lock_caps(&self.inner).remove(cap.as_str());
     }
 }
@@ -149,8 +179,8 @@ fn map_turn_error(err: TurnError) -> HeadTurnError {
 }
 
 fn lock_caps<'a>(
-    mutex: &'a std::sync::Mutex<HashMap<String, (SessionId, Option<TurnId>)>>,
-) -> std::sync::MutexGuard<'a, HashMap<String, (SessionId, Option<TurnId>)>> {
+    mutex: &'a std::sync::Mutex<HashMap<String, CapEntry>>,
+) -> std::sync::MutexGuard<'a, HashMap<String, CapEntry>> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
