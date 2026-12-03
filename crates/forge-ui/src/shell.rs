@@ -687,14 +687,15 @@ impl Shell {
             }
         }
         if output.send {
-            let (prompt, attachments) = match self.state.session_ui.get_mut(&session_id) {
+            // The draft and attachments stay in the composer until TurnStarted: a failed
+            // start loses nothing, and the sending flag disables Send for the wait.
+            let (prompt, attachments) = match self.state.session_ui.get(&session_id) {
                 Some(ui_state) => {
                     let prompt = ui_state.draft.trim().to_owned();
                     if prompt.is_empty() {
                         return;
                     }
-                    ui_state.draft.clear();
-                    (prompt, std::mem::take(&mut ui_state.attachments))
+                    (prompt, ui_state.attachments.clone())
                 }
                 None => return,
             };
@@ -713,7 +714,8 @@ impl Shell {
                 None,
             );
             if let Some(port) = &mut self.port {
-                port.start_turn(start);
+                let command = port.start_turn(start);
+                self.state.track_send(command, session_id);
             }
         }
     }

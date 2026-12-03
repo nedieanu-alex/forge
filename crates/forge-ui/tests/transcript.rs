@@ -207,6 +207,34 @@ fn plan_text_becomes_plan_card() {
 }
 
 #[test]
+fn streaming_deltas_parse_once_per_frame() {
+    use forge_ui::transcript::markdown::PARSE_COUNT;
+    use std::sync::atomic::Ordering;
+
+    let mut model = TranscriptModel::default();
+    model.apply_agent(&turn_started(1, 1, AgentMode::Build));
+    let before = PARSE_COUNT.load(Ordering::SeqCst);
+    for i in 0..8 {
+        model.apply_engine(&EngineEvent::TextDelta {
+            text: format!("chunk {i} "),
+        });
+    }
+    model.sync_dirty();
+    let parsed = PARSE_COUNT.load(Ordering::SeqCst) - before;
+    assert!(
+        parsed <= 2,
+        "eight deltas cost {parsed} markdown parses; want at most one frame parse"
+    );
+    let synced = PARSE_COUNT.load(Ordering::SeqCst);
+    model.sync_dirty();
+    assert_eq!(
+        PARSE_COUNT.load(Ordering::SeqCst),
+        synced,
+        "a clean frame parses nothing"
+    );
+}
+
+#[test]
 fn ask_turn_gets_cost_footer() {
     let mut model = TranscriptModel::default();
     model.apply_agent(&turn_started(1, 1, AgentMode::Ask));

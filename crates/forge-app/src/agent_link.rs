@@ -288,6 +288,9 @@ async fn connect_pair(data: &DataDir) -> Result<(Client, Client), String> {
 
 async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, queue: EventQueue) {
     push(&queue, PortEvent::Connection(PortConnection::Connecting));
+    // The store keeps seqs monotonic across daemon restarts, so a reconnect continues the
+    // subscription where it ended instead of replaying the whole log into the UI again.
+    let mut last_seq = None;
     loop {
         let pair = connect_pair(&data).await;
         let (commands, mut events) = match pair {
@@ -306,7 +309,7 @@ async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, que
             &queue,
             PortEvent::Connection(PortConnection::Connected { pid }),
         );
-        if let Err(err) = events.subscribe(None, None).await {
+        if let Err(err) = events.subscribe(last_seq, None).await {
             push(
                 &queue,
                 PortEvent::Connection(PortConnection::Failed {
@@ -325,7 +328,10 @@ async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, que
                 }
                 event = events.next_event() => {
                     match event {
-                        Ok((_, event)) => push(&queue, PortEvent::Daemon(event)),
+                        Ok((_, event)) => {
+                            last_seq = Some(event.seq);
+                            push(&queue, PortEvent::Daemon(event));
+                        }
                         Err(err) => {
                             push(&queue, PortEvent::Connection(PortConnection::Failed {
                                 message: format!("daemon event stream ended: {err}"),
