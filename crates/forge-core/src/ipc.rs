@@ -7,10 +7,11 @@ use serde::{Deserialize, Serialize};
 use crate::agent::{ModelChoice, SessionPatch, SessionRow, StartTurn, TurnId};
 use crate::engine::{Capabilities, EngineKind};
 use crate::hydra::{HeadCall, HeadCap, HeadReply};
+use crate::ipc_term::{TermBytes, TermId, TermReply, TermRequest};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -161,6 +162,11 @@ pub enum Request {
         /// The call.
         call: HeadCall,
     },
+    /// One terminal request.
+    Term {
+        /// The terminal request.
+        request: TermRequest,
+    },
 }
 
 /// A message from the daemon to a client.
@@ -187,6 +193,24 @@ pub enum ServerMsg {
         sub: SubId,
         /// The event.
         event: Event,
+    },
+    /// A live terminal output chunk. `seq` is the absolute sequence of the first byte.
+    TermData {
+        /// Connection-local terminal subscription.
+        sub: SubId,
+        /// Terminal id.
+        terminal: TermId,
+        /// First absolute byte sequence in `data`.
+        seq: u64,
+        /// Output bytes.
+        data: TermBytes,
+    },
+    /// A terminal subscription fell behind and was dropped; subscribe again for a fresh snapshot.
+    TermDropped {
+        /// Connection-local terminal subscription.
+        sub: SubId,
+        /// Terminal id.
+        terminal: TermId,
     },
     /// The daemon is closing this connection.
     Bye {
@@ -257,6 +281,11 @@ pub enum Reply {
     ShuttingDown,
     /// Answer to `Heads`.
     Heads(HeadReply),
+    /// Answer to `Term`.
+    Term {
+        /// The terminal reply.
+        reply: TermReply,
+    },
 }
 
 /// What `Status` reports.

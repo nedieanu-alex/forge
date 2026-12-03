@@ -123,6 +123,48 @@ pub fn spawn_in_process_tree(spec: &ProcessSpec) -> io::Result<ContainedChild> {
     }
 }
 
+/// A process-tree guard for a process spawned by a PTY library rather than by
+/// [`spawn_in_process_tree`]. Dropping it kills the tree it still owns.
+pub struct TreeGuard {
+    #[cfg(windows)]
+    inner: wintree::TreeGuard,
+    #[cfg(unix)]
+    inner: unixtree::TreeGuard,
+}
+
+impl TreeGuard {
+    /// Running processes in the tree, including the adopted shell itself.
+    pub fn active_processes(&self) -> u32 {
+        self.inner.active_processes()
+    }
+
+    /// Terminate the adopted tree. Repeating the call is a no-op.
+    pub fn terminate_tree(&mut self, grace: Duration) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            let _ = grace;
+            self.inner.terminate_tree()
+        }
+        #[cfg(unix)]
+        {
+            self.inner.terminate_tree(grace)
+        }
+    }
+}
+
+/// Adopt an already-started process into an OS-owned kill tree. Windows uses a
+/// `KILL_ON_JOB_CLOSE` Job Object. Unix uses the PTY shell's process group.
+pub fn adopt_into_job(pid: u32) -> io::Result<TreeGuard> {
+    #[cfg(windows)]
+    {
+        wintree::adopt(pid).map(|inner| TreeGuard { inner })
+    }
+    #[cfg(unix)]
+    {
+        unixtree::adopt(pid).map(|inner| TreeGuard { inner })
+    }
+}
+
 /// Open one folder in the operating system's file manager and return immediately.
 /// The path is supplied as one argv item; no shell is involved. Windows uses Explorer,
 /// macOS uses `open`, and other Unix systems use `xdg-open`.
@@ -373,16 +415,19 @@ mod wintree {
         CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     use windows_sys::Win32::System::JobObjects::{
-        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+        QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
         CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
         DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
         GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-        LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-        PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+        LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+        PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SET_QUOTA, PROCESS_TERMINATE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
         UpdateProcThreadAttribute, WaitForSingleObject,
     };
 
@@ -959,6 +1004,78 @@ mod wintree {
             terminated: false,
         })
     }
+
+    /// A kill-on-close job owning an already-started process and its later descendants.
+    pub struct TreeGuard {
+        job: OwnedHandle,
+        terminated: bool,
+    }
+
+    impl TreeGuard {
+        /// Processes currently assigned to the job and still running.
+        pub fn active_processes(&self) -> u32 {
+            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            // SAFETY: `job` is live and `info` is a valid accounting-struct out-buffer for the
+            // duration of the call. Windows writes no memory after returning.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.job.raw(),
+                    JobObjectBasicAccountingInformation,
+                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast::<c_void>(),
+                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 { 0 } else { info.ActiveProcesses }
+        }
+
+        /// Kill every process in the job. Repeating the call is a no-op.
+        pub fn terminate_tree(&mut self) -> io::Result<()> {
+            if self.terminated {
+                return Ok(());
+            }
+            // SAFETY: `job` is a live job handle owned by this guard.
+            let ok = unsafe { TerminateJobObject(self.job.raw(), 1) };
+            if ok == 0 {
+                return Err(last_error());
+            }
+            self.terminated = true;
+            Ok(())
+        }
+    }
+
+    impl Drop for TreeGuard {
+        fn drop(&mut self) {
+            // SAFETY: `job` is still owned by this guard. Closing it right after this call also
+            // kills the tree through KILL_ON_JOB_CLOSE if termination failed.
+            unsafe {
+                TerminateJobObject(self.job.raw(), 1);
+            }
+        }
+    }
+
+    /// Adopt an existing process into a new kill-on-close job. The caller must adopt before the
+    /// process can spawn interesting grandchildren; terminal shells are adopted at their prompt.
+    pub fn adopt(pid: u32) -> io::Result<TreeGuard> {
+        let job = create_job()?;
+        let access = PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
+        // SAFETY: scalar arguments only; the returned handle, when non-null, is owned by us.
+        let process = unsafe { OpenProcess(access, 0, pid) };
+        if process.is_null() {
+            return Err(last_error());
+        }
+        let process = OwnedHandle::from_raw(process);
+        // SAFETY: both handles are live for the call; Windows stores the process in the job
+        // rather than borrowing either handle.
+        let ok = unsafe { AssignProcessToJobObject(job.raw(), process.raw()) };
+        if ok == 0 {
+            return Err(last_error());
+        }
+        Ok(TreeGuard {
+            job,
+            terminated: false,
+        })
+    }
 }
 
 #[cfg(unix)]
@@ -966,6 +1083,7 @@ mod unixtree {
     use std::ffi::OsStr;
     use std::fs::File;
     use std::io;
+    use std::mem::size_of;
     use std::os::fd::OwnedFd;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -1148,6 +1266,124 @@ mod unixtree {
             stderr,
             terminated: false,
         })
+    }
+
+    /// A process-group guard for an already-started PTY shell.
+    pub struct TreeGuard {
+        pid: i32,
+        terminated: bool,
+    }
+
+    impl TreeGuard {
+        /// The shell plus its direct children. The foreground command is a direct child.
+        pub fn active_processes(&self) -> u32 {
+            if !process_exists(self.pid) {
+                return 0;
+            }
+            1 + direct_child_count(self.pid) as u32
+        }
+
+        /// SIGTERM the group, wait up to `grace`, then SIGKILL it. Repeating is a no-op.
+        pub fn terminate_tree(&mut self, grace: Duration) -> io::Result<()> {
+            if self.terminated {
+                return Ok(());
+            }
+            signal_group(self.pid, libc::SIGTERM)?;
+            let start = Instant::now();
+            while start.elapsed() < grace && group_exists(self.pid) {
+                sleep(Duration::from_millis(10));
+            }
+            if group_exists(self.pid) {
+                signal_group(self.pid, libc::SIGKILL)?;
+            }
+            self.terminated = true;
+            Ok(())
+        }
+    }
+
+    impl Drop for TreeGuard {
+        fn drop(&mut self) {
+            if !self.terminated {
+                let _ = signal_group(self.pid, libc::SIGKILL);
+            }
+        }
+    }
+
+    /// Adopt an existing PTY shell. `portable-pty` makes the shell a session and process-group
+    /// leader, so its process id is also its group id on Unix.
+    pub fn adopt(pid: u32) -> io::Result<TreeGuard> {
+        if pid == 0 || pid > i32::MAX as u32 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "pid is out of range",
+            ));
+        }
+        Ok(TreeGuard {
+            pid: pid as i32,
+            terminated: false,
+        })
+    }
+
+    fn process_exists(pid: i32) -> bool {
+        // SAFETY: signal 0 performs only the process-existence check; pid is scalar input and no
+        // memory is passed or kept.
+        let result = unsafe { libc::kill(pid, 0) };
+        if result == 0 {
+            return true;
+        }
+        io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn direct_child_count(pid: i32) -> usize {
+        let mut pids = vec![0 as libc::pid_t; 4096];
+        // SAFETY: `pids` is a valid mutable buffer of the exact byte length passed. The call
+        // writes only pid values into it and returns bytes written.
+        let written = unsafe {
+            libc::proc_listchildpids(
+                pid,
+                pids.as_mut_ptr().cast::<std::ffi::c_void>(),
+                (pids.len() * size_of::<libc::pid_t>()) as i32,
+            )
+        };
+        if written <= 0 {
+            return 0;
+        }
+        let count = (written as usize) / size_of::<libc::pid_t>();
+        pids.iter().take(count).filter(|pid| **pid != 0).count()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn direct_child_count(pid: i32) -> usize {
+        let mut count = 0;
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return 0;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Ok(bytes) = std::fs::read(entry.path().join("stat")) else {
+                continue;
+            };
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
+            let Some(end_comm) = text.rfind(')') else {
+                continue;
+            };
+            let parent = text[end_comm..]
+                .split_whitespace()
+                .nth(2)
+                .and_then(|value| value.parse::<i32>().ok());
+            if parent == Some(pid) && name.to_string_lossy().parse::<i32>().is_ok() {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    fn direct_child_count(_pid: i32) -> usize {
+        0
     }
 }
 

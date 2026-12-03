@@ -1,0 +1,619 @@
+//! Terminal grid model and input encoding. The daemon owns PTY bytes; this crate owns only
+//! parsing and presentation state, so it has no I/O and no egui dependency.
+
+use alacritty_terminal::event::VoidListener;
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::test::TermSize as AlacrittySize;
+use alacritty_terminal::term::{Config, Term, TermMode};
+use alacritty_terminal::vte::ansi::{self, Color, NamedColor};
+
+/// Terminal size in character cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermSize {
+    /// Columns.
+    pub cols: usize,
+    /// Rows.
+    pub rows: usize,
+}
+
+impl TermSize {
+    /// A valid nonzero size.
+    pub fn new(cols: usize, rows: usize) -> Self {
+        Self {
+            cols: cols.max(1),
+            rows: rows.max(1),
+        }
+    }
+}
+
+impl Dimensions for TermSize {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+/// A colour exactly as the terminal stream asked for it. The UI resolves the ANSI palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TermColor {
+    /// Terminal default foreground.
+    DefaultForeground,
+    /// Terminal default background.
+    DefaultBackground,
+    /// One of the 16 ANSI colours.
+    Ansi(u8),
+    /// One of the 256 indexed colours.
+    Indexed(u8),
+    /// A truecolour RGB value.
+    Rgb([u8; 3]),
+}
+
+/// Attributes shared by one run of cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Style {
+    /// Foreground.
+    pub fg: Option<TermColor>,
+    /// Background.
+    pub bg: Option<TermColor>,
+    /// Bold.
+    pub bold: bool,
+    /// Dim.
+    pub dim: bool,
+    /// Italic.
+    pub italic: bool,
+    /// Underline of any kind.
+    pub underline: bool,
+    /// Hidden.
+    pub hidden: bool,
+    /// Strikeout.
+    pub strikeout: bool,
+}
+
+/// Contiguous cells with one style.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    /// Text in the run.
+    pub text: String,
+    /// Style of every cell in the run.
+    pub style: Style,
+}
+
+/// One terminal row in display order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// Styled runs. Trailing unstyled blanks are omitted.
+    pub runs: Vec<Run>,
+}
+
+/// Cursor state in screen-cell coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    /// Zero-based row.
+    pub row: usize,
+    /// Zero-based column.
+    pub col: usize,
+    /// Whether the terminal asked for a visible cursor.
+    pub visible: bool,
+}
+
+/// Input modes that change key encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct InputModes {
+    /// Application cursor keys (DECCKM).
+    pub application_cursor: bool,
+    /// Bracketed paste mode.
+    pub bracketed_paste: bool,
+    /// Application keypad mode.
+    pub application_keypad: bool,
+}
+
+/// A compact immutable view the UI can paint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSnapshot {
+    /// Visible rows.
+    pub rows: Vec<Row>,
+    /// Cursor.
+    pub cursor: Cursor,
+    /// Whether the alternate screen is active.
+    pub alt_screen: bool,
+    /// Lines currently held in scrollback.
+    pub scrollback_lines: usize,
+}
+
+/// VT parser and grid. Feed raw PTY bytes; read styled rows.
+pub struct TermModel {
+    term: Term<VoidListener>,
+    parser: ansi::Processor,
+}
+
+impl TermModel {
+    /// A model with `scrollback` lines of history.
+    pub fn new(size: TermSize, scrollback: usize) -> Self {
+        let config = Config {
+            scrolling_history: scrollback,
+            ..Config::default()
+        };
+        let dimensions = AlacrittySize::new(size.cols.max(1), size.rows.max(1));
+        Self {
+            term: Term::new(config, &dimensions, VoidListener),
+            parser: ansi::Processor::new(),
+        }
+    }
+
+    /// Feed one chunk of PTY output.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.parser.advance(&mut self.term, bytes);
+    }
+
+    /// Resize and reflow the grid.
+    pub fn resize(&mut self, size: TermSize) {
+        self.term.resize(size);
+    }
+
+    /// Current input modes.
+    pub fn modes(&self) -> InputModes {
+        let mode = self.term.mode();
+        InputModes {
+            application_cursor: mode.contains(TermMode::APP_CURSOR),
+            bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
+            application_keypad: mode.contains(TermMode::APP_KEYPAD),
+        }
+    }
+
+    /// Copy the visible rows as styled runs.
+    pub fn visible_rows(&self) -> Vec<Row> {
+        let grid = self.term.grid();
+        let offset = grid.display_offset() as i32;
+        let first = -offset;
+        let last = grid.screen_lines() as i32 - offset;
+        (first..last)
+            .map(|line| row_runs(grid, Line(line)))
+            .collect()
+    }
+
+    /// Copy scrollback rows, oldest first. These are not part of the visible viewport.
+    pub fn scrollback_rows(&self) -> Vec<Row> {
+        let grid = self.term.grid();
+        let history = grid.history_size() as i32;
+        (-history..0)
+            .map(|line| row_runs(grid, Line(line)))
+            .collect()
+    }
+
+    /// Current cursor.
+    pub fn cursor(&self) -> Cursor {
+        let point = self.term.grid().cursor.point;
+        Cursor {
+            row: point.line.0.max(0) as usize,
+            col: point.column.0,
+            visible: self.term.mode().contains(TermMode::SHOW_CURSOR),
+        }
+    }
+
+    /// A compact render-ready copy.
+    pub fn snapshot(&self) -> ModelSnapshot {
+        ModelSnapshot {
+            rows: self.visible_rows(),
+            cursor: self.cursor(),
+            alt_screen: self.term.mode().contains(TermMode::ALT_SCREEN),
+            scrollback_lines: self.term.grid().history_size(),
+        }
+    }
+
+    /// Damage is consumed by the caller after a frame.
+    pub fn reset_damage(&mut self) {
+        self.term.reset_damage();
+    }
+}
+
+fn row_runs(
+    grid: &alacritty_terminal::Grid<alacritty_terminal::term::cell::Cell>,
+    line: Line,
+) -> Row {
+    let row = &grid[line];
+    let mut runs: Vec<Run> = Vec::new();
+    for col in 0..grid.columns() {
+        let cell = &row[Column(col)];
+        if cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+        {
+            continue;
+        }
+        let style = style_of(cell.fg, cell.bg, cell.flags);
+        let text = cell.c.to_string();
+        if let Some(last) = runs.last_mut()
+            && last.style == style
+        {
+            last.text.push_str(&text);
+        } else {
+            runs.push(Run { text, style });
+        }
+    }
+    while runs
+        .last()
+        .is_some_and(|run| run.text.trim().is_empty() && run.style == Style::default())
+    {
+        runs.pop();
+    }
+    Row { runs }
+}
+
+fn style_of(fg: Color, bg: Color, flags: Flags) -> Style {
+    let inverse = flags.contains(Flags::INVERSE);
+    let (fg, bg) = if inverse { (bg, fg) } else { (fg, bg) };
+    Style {
+        fg: Some(color_of(fg, true)),
+        bg: Some(color_of(bg, false)),
+        bold: flags.intersects(Flags::BOLD | Flags::BOLD_ITALIC),
+        dim: flags.intersects(Flags::DIM | Flags::DIM_BOLD),
+        italic: flags.intersects(Flags::ITALIC | Flags::BOLD_ITALIC),
+        underline: flags.intersects(Flags::ALL_UNDERLINES),
+        hidden: flags.contains(Flags::HIDDEN),
+        strikeout: flags.contains(Flags::STRIKEOUT),
+    }
+}
+
+fn color_of(color: Color, foreground: bool) -> TermColor {
+    match color {
+        Color::Spec(rgb) => TermColor::Rgb([rgb.r, rgb.g, rgb.b]),
+        Color::Indexed(index) => {
+            if index < 16 {
+                TermColor::Ansi(index)
+            } else {
+                TermColor::Indexed(index)
+            }
+        }
+        Color::Named(named) => named_color(named, foreground),
+    }
+}
+
+fn named_color(named: NamedColor, foreground: bool) -> TermColor {
+    use NamedColor::*;
+    let ansi = match named {
+        Black => 0,
+        Red => 1,
+        Green => 2,
+        Yellow => 3,
+        Blue => 4,
+        Magenta => 5,
+        Cyan => 6,
+        White => 7,
+        BrightBlack => 8,
+        BrightRed => 9,
+        BrightGreen => 10,
+        BrightYellow => 11,
+        BrightBlue => 12,
+        BrightMagenta => 13,
+        BrightCyan => 14,
+        BrightWhite | BrightForeground => 15,
+        DimBlack => 0,
+        DimRed => 1,
+        DimGreen => 2,
+        DimYellow => 3,
+        DimBlue => 4,
+        DimMagenta => 5,
+        DimCyan => 6,
+        DimWhite | DimForeground => 7,
+        Foreground | Cursor => {
+            return if foreground {
+                TermColor::DefaultForeground
+            } else {
+                TermColor::DefaultBackground
+            };
+        }
+        Background => {
+            return if foreground {
+                TermColor::DefaultForeground
+            } else {
+                TermColor::DefaultBackground
+            };
+        }
+    };
+    TermColor::Ansi(ansi)
+}
+
+/// Keyboard key independent of egui.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    /// One Unicode character.
+    Char(char),
+    /// Enter.
+    Enter,
+    /// Backspace.
+    Backspace,
+    /// Tab.
+    Tab,
+    /// Escape.
+    Escape,
+    /// Arrow up.
+    Up,
+    /// Arrow down.
+    Down,
+    /// Arrow right.
+    Right,
+    /// Arrow left.
+    Left,
+    /// Home.
+    Home,
+    /// End.
+    End,
+    /// Page up.
+    PageUp,
+    /// Page down.
+    PageDown,
+    /// Delete.
+    Delete,
+    /// Insert.
+    Insert,
+    /// Function key, 1-based.
+    F(u8),
+}
+
+/// Modifier state. AltGr must be passed as control+alt by the UI and never as a shortcut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Modifiers {
+    /// Control.
+    pub ctrl: bool,
+    /// Alt.
+    pub alt: bool,
+    /// Shift.
+    pub shift: bool,
+}
+
+/// Encode one key press using the terminal's current modes.
+pub fn key_to_bytes(key: Key, modifiers: Modifiers, modes: InputModes) -> Vec<u8> {
+    let mut out = match key {
+        Key::Char(c) => {
+            let mut bytes = if modifiers.ctrl && c.is_ascii_alphabetic() {
+                vec![(c.to_ascii_lowercase() as u8) - b'a' + 1]
+            } else if modifiers.ctrl && c == '[' {
+                vec![0x1b]
+            } else {
+                c.to_string().into_bytes()
+            };
+            if modifiers.alt {
+                bytes.insert(0, 0x1b);
+            }
+            bytes
+        }
+        Key::Enter => vec![b'\r'],
+        Key::Backspace => vec![0x7f],
+        Key::Tab => {
+            if modifiers.shift {
+                b"\x1b[Z".to_vec()
+            } else {
+                vec![b'\t']
+            }
+        }
+        Key::Escape => vec![0x1b],
+        Key::Up => arrow(b'A', modes.application_cursor, modifiers),
+        Key::Down => arrow(b'B', modes.application_cursor, modifiers),
+        Key::Right => arrow(b'C', modes.application_cursor, modifiers),
+        Key::Left => arrow(b'D', modes.application_cursor, modifiers),
+        Key::Home => modified_csi(b'H', modifiers, b"\x1b[H"),
+        Key::End => modified_csi(b'F', modifiers, b"\x1b[F"),
+        Key::PageUp => modified_tilde(5, modifiers),
+        Key::PageDown => modified_tilde(6, modifiers),
+        Key::Delete => modified_tilde(3, modifiers),
+        Key::Insert => modified_tilde(2, modifiers),
+        Key::F(n) => function_key(n, modifiers),
+    };
+    if modifiers.alt && !matches!(key, Key::Char(_)) && out.first() != Some(&0x1b) {
+        out.insert(0, 0x1b);
+    }
+    out
+}
+
+fn arrow(final_byte: u8, application: bool, modifiers: Modifiers) -> Vec<u8> {
+    if modifiers.ctrl || modifiers.alt || modifiers.shift {
+        modified_csi(final_byte, modifiers, &[0x1b, b'[', final_byte])
+    } else if application {
+        vec![0x1b, b'O', final_byte]
+    } else {
+        vec![0x1b, b'[', final_byte]
+    }
+}
+
+fn xterm_modifier(modifiers: Modifiers) -> u8 {
+    1 + u8::from(modifiers.shift) + u8::from(modifiers.alt) * 2 + u8::from(modifiers.ctrl) * 4
+}
+
+fn modified_csi(final_byte: u8, modifiers: Modifiers, plain: &[u8]) -> Vec<u8> {
+    if modifiers.ctrl || modifiers.alt || modifiers.shift {
+        format!("\x1b[1;{}{}", xterm_modifier(modifiers), final_byte as char).into_bytes()
+    } else {
+        plain.to_vec()
+    }
+}
+
+fn modified_tilde(number: u8, modifiers: Modifiers) -> Vec<u8> {
+    if modifiers.ctrl || modifiers.alt || modifiers.shift {
+        format!("\x1b[{number};{}~", xterm_modifier(modifiers)).into_bytes()
+    } else {
+        format!("\x1b[{number}~").into_bytes()
+    }
+}
+
+fn function_key(n: u8, modifiers: Modifiers) -> Vec<u8> {
+    let plain: &[u8] = match n {
+        1 => b"\x1bOP",
+        2 => b"\x1bOQ",
+        3 => b"\x1bOR",
+        4 => b"\x1bOS",
+        5 => b"\x1b[15~",
+        6 => b"\x1b[17~",
+        7 => b"\x1b[18~",
+        8 => b"\x1b[19~",
+        9 => b"\x1b[20~",
+        10 => b"\x1b[21~",
+        11 => b"\x1b[23~",
+        12 => b"\x1b[24~",
+        _ => return Vec::new(),
+    };
+    if modifiers.ctrl || modifiers.alt || modifiers.shift {
+        match n {
+            1..=4 => {
+                let final_byte = plain[2];
+                modified_csi(final_byte, modifiers, plain)
+            }
+            _ => {
+                let text = String::from_utf8_lossy(plain);
+                let number = text.trim_start_matches("\x1b[").trim_end_matches('~');
+                format!("\x1b[{number};{}~", xterm_modifier(modifiers)).into_bytes()
+            }
+        }
+    } else {
+        plain.to_vec()
+    }
+}
+
+/// Wrap a paste in bracketed-paste markers when the application enabled the mode.
+pub fn paste_to_bytes(text: &str, modes: InputModes) -> Vec<u8> {
+    let mut out = Vec::new();
+    if modes.bracketed_paste {
+        out.extend_from_slice(b"\x1b[200~");
+    }
+    out.extend_from_slice(text.as_bytes());
+    if modes.bracketed_paste {
+        out.extend_from_slice(b"\x1b[201~");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_of(row: &Row) -> String {
+        row.runs.iter().map(|run| run.text.as_str()).collect()
+    }
+
+    #[test]
+    fn ansi_colours_parse_into_cells() {
+        let mut model = TermModel::new(TermSize::new(80, 24), 100);
+        model.feed(b"\x1b[31mred\x1b[0m \x1b[38;5;196midx\x1b[0m \x1b[38;2;1;2;3mtrue");
+        let rows = model.visible_rows();
+        let runs = &rows[0].runs;
+        assert_eq!(runs[0].text.trim_end(), "red");
+        assert_eq!(runs[0].style.fg, Some(TermColor::Ansi(1)));
+        assert!(
+            runs.iter()
+                .any(|run| run.style.fg == Some(TermColor::Indexed(196)))
+        );
+        assert!(
+            runs.iter()
+                .any(|run| run.style.fg == Some(TermColor::Rgb([1, 2, 3])))
+        );
+    }
+
+    #[test]
+    fn resize_reflows_grid() {
+        let mut model = TermModel::new(TermSize::new(20, 5), 100);
+        model.feed(b"abcdefghijklmnopqrstu");
+        assert_eq!(text_of(&model.visible_rows()[0]), "abcdefghijklmnopqrst");
+        model.resize(TermSize::new(10, 5));
+        let mut rows = model.scrollback_rows();
+        rows.extend(model.visible_rows());
+        let text = rows.iter().map(text_of).collect::<Vec<_>>().join(
+            "
+",
+        );
+        assert!(text.contains("abcdefghij"), "{text}");
+        assert!(text.contains("klmnopqrst"), "{text}");
+        assert!(text.contains('u'), "{text}");
+    }
+
+    #[test]
+    fn scrollback_is_capped_and_readable() {
+        let mut model = TermModel::new(TermSize::new(20, 2), 3);
+        for n in 0..8 {
+            model.feed(format!("line{n}\r\n").as_bytes());
+        }
+        assert!(model.snapshot().scrollback_lines <= 3);
+        let all = model.scrollback_rows();
+        assert!(all.iter().map(text_of).any(|line| line.contains("line5")));
+    }
+
+    #[test]
+    fn model_alt_screen_roundtrip() {
+        let mut model = TermModel::new(TermSize::new(20, 5), 100);
+        model.feed(b"main");
+        model.feed(b"\x1b[?1049halt");
+        assert!(model.snapshot().alt_screen);
+        assert!(text_of(&model.visible_rows()[0]).contains("alt"));
+        model.feed(b"\x1b[?1049l");
+        assert!(!model.snapshot().alt_screen);
+        assert!(text_of(&model.visible_rows()[0]).starts_with("main"));
+    }
+
+    #[test]
+    fn key_to_bytes_table() {
+        let normal = InputModes::default();
+        let app = InputModes {
+            application_cursor: true,
+            bracketed_paste: false,
+            application_keypad: false,
+        };
+        let ctrl = Modifiers {
+            ctrl: true,
+            alt: false,
+            shift: false,
+        };
+        let alt = Modifiers {
+            ctrl: false,
+            alt: true,
+            shift: false,
+        };
+        assert_eq!(
+            key_to_bytes(Key::Char('a'), Modifiers::default(), normal),
+            b"a"
+        );
+        assert_eq!(key_to_bytes(Key::Char('c'), ctrl, normal), vec![3]);
+        assert_eq!(key_to_bytes(Key::Char('x'), alt, normal), b"\x1bx");
+        assert_eq!(
+            key_to_bytes(Key::Enter, Modifiers::default(), normal),
+            b"\r"
+        );
+        assert_eq!(
+            key_to_bytes(Key::Backspace, Modifiers::default(), normal),
+            vec![0x7f]
+        );
+        assert_eq!(
+            key_to_bytes(Key::Up, Modifiers::default(), normal),
+            b"\x1b[A"
+        );
+        assert_eq!(key_to_bytes(Key::Up, Modifiers::default(), app), b"\x1bOA");
+        assert_eq!(
+            key_to_bytes(Key::Delete, Modifiers::default(), normal),
+            b"\x1b[3~"
+        );
+        assert_eq!(
+            key_to_bytes(Key::F(1), Modifiers::default(), normal),
+            b"\x1bOP"
+        );
+        assert_eq!(
+            key_to_bytes(Key::F(12), Modifiers::default(), normal),
+            b"\x1b[24~"
+        );
+        assert_eq!(
+            paste_to_bytes(
+                "one\ntwo",
+                InputModes {
+                    bracketed_paste: true,
+                    ..InputModes::default()
+                }
+            ),
+            b"\x1b[200~one\ntwo\x1b[201~"
+        );
+    }
+}
