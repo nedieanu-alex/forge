@@ -9,6 +9,7 @@ use forge_core::hydra::{HeadCall, HeadReply, McpCap, McpScope};
 use forge_core::index::{IndexCall, IndexError, IndexReply};
 use forge_core::ipc_browser::BrowserRequest;
 use forge_core::surface::{ActOutcome, ReadOutcome, SurfaceError, WaitOutcome};
+use forge_core::ui_drive::{UiError, UiReply, UiRequest};
 use forge_daemon::client::Client;
 use forge_mcp::{BoxFuture, ServerConfig, ToolBackend, ToolError};
 use forge_paths::DataDir;
@@ -111,6 +112,18 @@ impl ToolBackend for DaemonBackend {
                     )),
                     Err(err) => Ok(Err(err)),
                 })
+        })
+    }
+
+    fn ui<'a>(
+        &'a self,
+        request: UiRequest,
+    ) -> BoxFuture<'a, Result<Result<UiReply, UiError>, ToolError>> {
+        Box::pin(async move {
+            self.client
+                .ui(Some(self.cap.clone()), request)
+                .await
+                .map_err(|err| ToolError::new(err.to_string()))
         })
     }
 
