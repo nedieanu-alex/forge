@@ -191,6 +191,25 @@ impl Shell {
         self.browser.as_ref().and_then(|pane| pane.native_page)
     }
 
+    pub fn drive_context(&self) -> crate::drive::DriveContext {
+        let project = self.state.project.as_ref();
+        let title = match project {
+            Some(project) => format!("Forge — {}", project.name),
+            None => "Forge".to_owned(),
+        };
+        let web_views = self
+            .browser_native_page()
+            .filter(|_| !self.native_covered)
+            .map(|page| (format!("browser tab {}", page.tab.0), page.rect))
+            .into_iter()
+            .collect();
+        crate::drive::DriveContext {
+            project: project.map(|project| project.id),
+            title,
+            web_views,
+        }
+    }
+
     pub fn set_browser_native_state(&mut self, covered: bool, problem: Option<String>) {
         self.native_covered = covered;
         self.native_problem = problem;
