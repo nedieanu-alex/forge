@@ -1724,6 +1724,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "forge-core",
+ "insta",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

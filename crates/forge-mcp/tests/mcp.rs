@@ -260,6 +260,11 @@ async fn tools_list_has_pair_and_index_tools() {
             "subagent_close",
             "subagent_merge",
             "codegraph_explore",
+            "forge_find",
+            "forge_read",
+            "forge_do",
+            "forge_wait",
+            "forge_batch",
         ]
     );
     assert_eq!(harness.finish().await, "");
@@ -411,8 +416,9 @@ async fn explore_tool_listed_for_index_cap() {
         .rpc(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))
         .await;
     let tools = list["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 1);
+    assert_eq!(tools.len(), 6);
     assert_eq!(tools[0]["name"], "codegraph_explore");
+    assert_eq!(tools[1]["name"], "forge_find");
     let properties = tools[0]["inputSchema"]["properties"]
         .as_object()
         .expect("explore properties");

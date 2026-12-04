@@ -521,6 +521,7 @@ fn scoped_tools(scope: McpScope) -> Vec<&'static str> {
         tools.extend(HEAD_TOOLS);
     }
     tools.push("codegraph_explore");
+    tools.extend(forge_core::hydra::ENTRY_TOOLS);
     tools
 }
 
