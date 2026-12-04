@@ -16,7 +16,7 @@ use forge_core::browser::BrowserAccess;
 use forge_core::engine::{
     EngineErrorKind, EngineEvent, EngineKind, ResumeToken, TokenUsage, TurnEnd,
 };
-use forge_core::hydra::{HeadSlug, McpScope, builtin_recipe};
+use forge_core::hydra::{HeadSlug, McpScope, UiAccess, builtin_recipe};
 use forge_core::ipc::EngineInfo;
 use forge_core::{NewEvent, Project, ProjectId, SessionId, Topic, now_ms};
 use forge_engines::acp::AcpBackend;
@@ -408,6 +408,7 @@ struct Inner {
     ended: watch::Sender<u64>,
     caps: Arc<crate::hydra_wire::McpCaps>,
     lead_mcp: std::sync::Mutex<Option<LeadMcp>>,
+    ui_access_env: std::sync::Mutex<Option<String>>,
 }
 
 /// Daemon-owned agentic operations. The session map is the single serialized write owner
@@ -437,6 +438,7 @@ impl TurnService {
                 ended,
                 caps: Arc::new(crate::hydra_wire::McpCaps::default()),
                 lead_mcp: std::sync::Mutex::new(None),
+                ui_access_env: std::sync::Mutex::new(None),
             }),
         }
     }
@@ -462,6 +464,27 @@ impl TurnService {
             .lead_mcp
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(config);
+    }
+
+    pub fn configure_ui_access_env(&self, env: Option<String>) {
+        *self
+            .inner
+            .ui_access_env
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = env;
+    }
+
+    fn ui_access(&self, mode: AgentMode, is_head: bool) -> UiAccess {
+        let env = self
+            .inner
+            .ui_access_env
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        match crate::ui_wire::ui_access_for(crate::ui_wire::dev_build(), env.as_deref(), is_head) {
+            UiAccess::Drive if mode != AgentMode::Build => UiAccess::Read,
+            access => access,
+        }
     }
 
     /// Close rows left open by a daemon that exited before terminal bookkeeping ran.
@@ -645,7 +668,7 @@ impl TurnService {
     pub async fn start_turn(&self, start: StartTurn) -> Result<TurnId, TurnError> {
         let row = self.session_row(start.session).await?;
         let project_root = self.project_root(row.session.project).await?;
-        self.start_turn_placed(start, project_root.clone(), project_root, None)
+        self.start_turn_placed(start, project_root.clone(), project_root, None, false)
             .await
     }
 
@@ -658,7 +681,7 @@ impl TurnService {
         cwd: PathBuf,
         fence_slug: Option<&HeadSlug>,
     ) -> Result<TurnId, TurnError> {
-        self.start_turn_placed(start, project_root, cwd, fence_slug)
+        self.start_turn_placed(start, project_root, cwd, fence_slug, true)
             .await
     }
 
@@ -668,6 +691,7 @@ impl TurnService {
         project_root: PathBuf,
         cwd: PathBuf,
         fence_slug: Option<&HeadSlug>,
+        is_head: bool,
     ) -> Result<TurnId, TurnError> {
         let row = self.session_row(start.session).await?;
         validate_attachments(&project_root, &start.attachments)?;
@@ -819,7 +843,8 @@ impl TurnService {
             McpScope::index_only()
         }
         .with_browser(browser_access)
-        .with_build(start.mode == AgentMode::Build);
+        .with_build(start.mode == AgentMode::Build)
+        .with_ui(self.ui_access(start.mode, is_head));
         let engine_mcp = if is_acp {
             McpMode::AcpSession
         } else {

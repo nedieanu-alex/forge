@@ -9,6 +9,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+dev-ui-drive = []
+
 [dependencies]
 forge-core.workspace = true
 forge-browser = { path = "../forge-browser" }
