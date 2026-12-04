@@ -5,11 +5,13 @@ use std::collections::HashMap;
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
 use forge_core::agent::{ModelChoice, ModelId, SessionRow, SessionStatus};
 use forge_core::ipc::EngineInfo;
+use forge_core::ui_drive::UiRegion;
 use forge_core::{SessionId, now_ms};
 
 use crate::agent::state::{
     SessionUi, filter_sessions, relative_time, split_active_earlier, status_label,
 };
+use crate::drive::{AgentControl, agent_list, agent_region};
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +71,7 @@ pub fn show_sessions(
 ) -> SessionsOutput {
     let c = theme.colors;
     let mut output = SessionsOutput::default();
+    agent_region(ui, UiRegion::Sessions);
 
     ui.add_space(theme.space.s10);
     ui.horizontal(|ui| {
@@ -86,6 +89,9 @@ pub fn show_sessions(
                     .stroke(Stroke::NONE)
                     .min_size(vec2(theme.sizes.small_btn, theme.sizes.small_btn)),
             );
+            AgentControl::button("sessions.new.plus", "New session")
+                .action("session.create")
+                .attach(ui, &plus);
             if plus.clicked() {
                 output.new_session = true;
             }
@@ -111,7 +117,9 @@ pub fn show_sessions(
             .frame(egui::Frame::NONE)
             .font(font_regular(theme.text.small))
             .desired_width(f32::INFINITY);
-        edit_ui.add(edit);
+        let edit_response = edit_ui.add(edit);
+        AgentControl::text_input("sessions.filter", "Filter sessions")
+            .attach(&edit_ui, &edit_response);
     });
     ui.add_space(theme.space.s8);
 
@@ -129,14 +137,15 @@ pub fn show_sessions(
                     .color(c.text_disabled),
             );
             ui.add_space(theme.space.s10);
-            if ui
+            let open = ui
                 .add(crate::shell::primary_button(
                     theme,
                     crate::copy::MENU_OPEN_FOLDER,
                 ))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            AgentControl::button("sessions.open_folder", crate::copy::MENU_OPEN_FOLDER)
+                .attach(ui, &open);
+            if open.clicked() {
                 // No project: the shell turns this into the folder picker.
                 output.new_session = true;
             }
@@ -145,6 +154,7 @@ pub fn show_sessions(
     }
 
     let filtered = filter_sessions(rows, filter);
+    agent_list(ui, ui.unique_id(), filtered.len(), 1, filtered.len());
     let bottom_height = 50.0;
     let list_height = (ui.available_height() - bottom_height).max(40.0);
     egui::ScrollArea::vertical()
@@ -199,6 +209,9 @@ pub fn show_sessions(
             .corner_radius(CornerRadius::same(theme.radii.r8))
             .min_size(vec2(width, 30.0)),
         );
+        AgentControl::button("sessions.new", "New session")
+            .action("session.create")
+            .attach(ui, &button);
         if button.clicked() {
             output.new_session = true;
         }
@@ -300,6 +313,12 @@ fn session_row(
         Sense::click(),
     );
     let show_menu_button = response.hovered() || menu_response.hovered();
+    let id_tail = row.session.id.0;
+    AgentControl::row(format!("session.row:{id_tail}"), row.session.title.as_str())
+        .selected(is_selected)
+        .attach(ui, &response);
+    AgentControl::button(format!("session.menu:{id_tail}"), "Session menu")
+        .attach(ui, &menu_response);
 
     let mut editing = false;
     if let Some(ui_state) = session_ui
@@ -314,6 +333,8 @@ fn session_row(
             .text_color(c.text)
             .desired_width(f32::INFINITY);
         let edit_response = edit_ui.add(edit);
+        AgentControl::text_input(format!("session.rename:{id_tail}"), "Rename session")
+            .attach(&edit_ui, &edit_response);
         if !edit_response.has_focus() && !edit_response.lost_focus() {
             edit_response.request_focus();
         }
@@ -420,47 +441,72 @@ pub fn session_menu_contents(
     output: &mut SessionMenuOutput,
 ) {
     let c = theme.colors;
-    if ui
-        .button(menu_label("Rename\u{2026}", theme, c.text_2))
-        .clicked()
-    {
+    let id_tail = row.session.id.0;
+    let rename = ui.button(menu_label("Rename\u{2026}", theme, c.text_2));
+    AgentControl::menu_item(format!("session.menu.rename:{id_tail}"), "Rename\u{2026}")
+        .attach(ui, &rename);
+    if rename.clicked() {
         output.rename = Some(row.session.id);
         egui::Popup::close_all(ui.ctx());
     }
 
     let engine = engines.iter().find(|info| info.kind == row.settings.engine);
-    ui.menu_button(menu_label("Ask model", theme, c.text_2), |ui| {
-        if ui.button(menu_label("Default", theme, c.text_2)).clicked() {
+    let ask = ui.menu_button(menu_label("Ask model", theme, c.text_2), |ui| {
+        let default = ui.button(menu_label("Default", theme, c.text_2));
+        AgentControl::menu_item(format!("session.menu.ask_default:{id_tail}"), "Default")
+            .attach(ui, &default);
+        if default.clicked() {
             output.ask_model = Some((row.session.id, None));
             egui::Popup::close_all(ui.ctx());
         }
         if let Some(engine) = engine {
-            for choice in &engine.model_choices {
-                if let ModelChoice::Model { model } = choice
-                    && ui
-                        .button(menu_label(model.as_str(), theme, c.text_2))
-                        .clicked()
-                {
+            let models = engine
+                .model_choices
+                .iter()
+                .filter_map(|choice| match choice {
+                    ModelChoice::Model { model } => Some(model),
+                    _ => None,
+                })
+                .enumerate();
+            for (index, model) in models {
+                let item = ui.button(menu_label(model.as_str(), theme, c.text_2));
+                AgentControl::menu_item(
+                    format!("session.menu.ask_model_{index}:{id_tail}"),
+                    model.as_str(),
+                )
+                .attach(ui, &item);
+                if item.clicked() {
                     output.ask_model = Some((row.session.id, Some(model.clone())));
                     egui::Popup::close_all(ui.ctx());
                 }
             }
         }
     });
+    AgentControl::menu_item(format!("session.menu.ask_model:{id_tail}"), "Ask model")
+        .attach(ui, &ask.response);
 
-    ui.menu_button(menu_label("Idle timeout", theme, c.text_2), |ui| {
+    let idle = ui.menu_button(menu_label("Idle timeout", theme, c.text_2), |ui| {
         for (label, seconds) in [("10 min", 600u32), ("30 min", 1800), ("1 h", 3600)] {
-            if ui.button(menu_label(label, theme, c.text_2)).clicked() {
+            let item = ui.button(menu_label(label, theme, c.text_2));
+            AgentControl::menu_item(format!("session.menu.idle_{seconds}:{id_tail}"), label)
+                .attach(ui, &item);
+            if item.clicked() {
                 output.idle_timeout = Some((row.session.id, seconds));
                 egui::Popup::close_all(ui.ctx());
             }
         }
     });
+    AgentControl::menu_item(format!("session.menu.idle:{id_tail}"), "Idle timeout")
+        .attach(ui, &idle.response);
 
-    if ui
-        .button(menu_label("Delete session\u{2026}", theme, c.text_2))
-        .clicked()
-    {
+    let delete = ui.button(menu_label("Delete session\u{2026}", theme, c.text_2));
+    AgentControl::menu_item(
+        format!("session.menu.delete:{id_tail}"),
+        "Delete session\u{2026}",
+    )
+    .action("session.delete")
+    .attach(ui, &delete);
+    if delete.clicked() {
         output.delete = Some(row.session.id);
         egui::Popup::close_all(ui.ctx());
     }

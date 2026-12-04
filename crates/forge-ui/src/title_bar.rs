@@ -7,8 +7,11 @@ use egui::{
     StrokeKind, Ui, ViewportCommand, pos2, vec2,
 };
 
+use forge_core::ui_drive::UiRegion;
+
 use crate::browser::BrowserTabSegment;
 use crate::copy;
+use crate::drive::{AgentControl, agent_region, view_only};
 use crate::icons::{self, Icon};
 use crate::ide::LayoutMode;
 use crate::ide::dev::DevButtonState;
@@ -80,6 +83,22 @@ fn app_icon(kind: AppKind) -> Icon {
         AppKind::Code => icons::CODE,
         AppKind::Seo => icons::SEO,
         AppKind::Automations => icons::AUTOMATIONS,
+    }
+}
+
+fn app_agent_id(kind: AppKind) -> &'static str {
+    match kind {
+        AppKind::Code => "title.app.code",
+        AppKind::Seo => "title.app.seo",
+        AppKind::Automations => "title.app.automations",
+    }
+}
+
+fn app_reason(kind: AppKind) -> &'static str {
+    match kind {
+        AppKind::Code => "",
+        AppKind::Seo => "arrives in M11",
+        AppKind::Automations => "arrives in M12",
     }
 }
 
@@ -329,6 +348,10 @@ fn segmented_apps(
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let active = *app == kind;
+        AgentControl::switch(app_agent_id(kind), kind.label())
+            .selected(active)
+            .enabled(enabled, app_reason(kind))
+            .attach(ui, &response);
         let fg = if !enabled {
             c.text_disabled
         } else if active {
@@ -372,6 +395,7 @@ fn project_button_ui(
         vec2(width, theme.sizes.button),
     );
     let response = ui.interact(rect, ui.scope_id().with("project_button"), Sense::click());
+    AgentControl::button("title.project", label).attach(ui, &response);
     if response.hovered() || project_menu::is_open(&response) {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(theme.radii.r7), c.hover_strong);
@@ -404,6 +428,7 @@ fn branch_chip(
         vec2(width, CHIP_HEIGHT),
     );
     let response = ui.interact(rect, ui.scope_id().with("branch_chip"), Sense::click());
+    AgentControl::button("title.branch", label.trim()).attach(ui, &response);
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(theme.radii.r6), c.hover_strong);
@@ -455,6 +480,16 @@ fn mode_switch(
         };
         let active = item_mode == *mode;
         let response = ui.interact(rect, ui.scope_id().with(("layout-mode", i)), Sense::click());
+        AgentControl::tab(
+            if i == 0 {
+                "title.mode.agentic"
+            } else {
+                "title.mode.ide"
+            },
+            labels[i],
+        )
+        .selected(active)
+        .attach(ui, &response);
         let fg = if active { c.text_strong } else { c.text_muted };
         if active {
             ui.painter()
@@ -547,6 +582,16 @@ fn browser_segmented(
         if response.clicked() {
             *segment = item;
         }
+        AgentControl::tab(
+            if i == 0 {
+                "title.browser.agent"
+            } else {
+                "title.browser.mine"
+            },
+            labels[i].as_str(),
+        )
+        .selected(*segment == item)
+        .attach(ui, &response);
         if active {
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(theme.radii.r6), c.border_strong);
@@ -606,6 +651,8 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                 ui.ctx()
                     .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
             }
+            agent_region(ui, UiRegion::TitleBar);
+            view_only(ui, &drag, "Title bar drag area");
 
             #[cfg(target_os = "macos")]
             let mut x = bar.left() + 78.0;
@@ -653,6 +700,15 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                     ui.scope_id().with(("window_button", kind)),
                     Sense::click(),
                 );
+                let (window_id, window_label) = match kind {
+                    0 => ("title.window.min", "Minimise"),
+                    1 if maximized => ("title.window.max", "Restore"),
+                    1 => ("title.window.max", "Maximise"),
+                    _ => ("title.window.close", "Close"),
+                };
+                AgentControl::button(window_id, window_label)
+                    .protected()
+                    .attach(ui, &response);
                 if response.hovered() {
                     let fill = if kind == 2 { c.error } else { c.hover_strong };
                     let tint = if kind == 2 {
@@ -680,7 +736,7 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
             let button = vec2(theme.sizes.small_btn, theme.sizes.small_btn);
             right -= button.x;
             out.settings = Rect::from_min_size(pos2(right, center_y - button.y / 2.0), button);
-            enabled_icon_button(
+            let settings_response = enabled_icon_button(
                 ui,
                 out.settings,
                 theme,
@@ -688,6 +744,9 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                 "Settings",
                 draw_settings_icon,
             );
+            AgentControl::button("title.settings", "Settings")
+                .disabled("arrives in M8")
+                .attach(ui, &settings_response);
             for i in (0..3).rev() {
                 right -= button.x + theme.space.s4;
                 out.layout_rects[i] =
@@ -717,6 +776,14 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                         *input.right_visible = !*input.right_visible;
                     }
                 }
+                let (layout_id, layout_label, visible) = match i {
+                    0 => ("title.layout.left", "Left sidebar", *input.left_visible),
+                    1 => ("title.layout.bottom", "Bottom panel", *input.bottom_visible),
+                    _ => ("title.layout.right", "Right panel", *input.right_visible),
+                };
+                AgentControl::button(layout_id, layout_label)
+                    .selected(visible)
+                    .attach(ui, &response);
             }
             if *input.mode == LayoutMode::Ide && *input.app == AppKind::Code {
                 let label = input.dev_state.label();
@@ -734,6 +801,7 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                     ui.scope_id().with("dev-server-button"),
                     Sense::click(),
                 );
+                AgentControl::button("title.dev", label).attach(ui, &response);
                 let fill = if response.hovered() {
                     c.hover_strong
                 } else {
@@ -790,6 +858,9 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
             if browser_response.clicked() {
                 out.browser_clicked = true;
             }
+            AgentControl::button("title.browser", "Agent browser")
+                .selected(input.browser_open)
+                .attach(ui, &browser_response);
             right -= theme.space.s8;
 
             if input.browser_open {
@@ -827,6 +898,11 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                     vec2(width, CHIP_HEIGHT),
                 );
                 out.agents_chip = rect;
+                let chip_response =
+                    ui.interact(rect, ui.scope_id().with("agents-chip"), Sense::hover());
+                AgentControl::button("title.agents", label.as_str())
+                    .disabled("status only, nothing to click")
+                    .attach(ui, &chip_response);
                 ui.painter().rect(
                     rect,
                     CornerRadius::same(theme.radii.r6),
@@ -859,6 +935,11 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
                 let center = (left_edge + right_edge) / 2.0;
                 out.search =
                     Rect::from_center_size(pos2(center, center_y), vec2(width, SEARCH_HEIGHT));
+                let search_response =
+                    ui.interact(out.search, ui.scope_id().with("search-box"), Sense::hover());
+                AgentControl::button("title.search", "Search (Ctrl+K)")
+                    .disabled("arrives in S5")
+                    .attach(ui, &search_response);
                 ui.painter().rect(
                     out.search,
                     CornerRadius::same(theme.radii.r7),

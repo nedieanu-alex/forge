@@ -1759,10 +1759,11 @@ fn empty_state(ui: &mut Ui, theme: &Theme, title: &str, body: &str, action: Opti
         );
         if let Some(label) = action {
             ui.add_space(theme.space.s12);
-            clicked = ui
+            let button = ui
                 .add(primary_button(theme, label))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked();
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            crate::drive::AgentControl::button("empty.action", label).attach(ui, &button);
+            clicked = button.clicked();
         }
     });
     clicked

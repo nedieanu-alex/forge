@@ -13,10 +13,12 @@ use egui::{
 use forge_core::acp::{AgentId, ConfigOption, UserAgent};
 use forge_core::agent::{AgentMode, SessionRow, SessionSettings};
 use forge_core::ipc::EngineInfo;
+use forge_core::ui_drive::UiRegion;
 
 use crate::agent::state::{
     AgentLists, SessionUi, StatusSlot, context_window_tokens, hydra_status_text, status_slot,
 };
+use crate::drive::{AgentControl, agent_region};
 use crate::heads::model::HeadsModel;
 use crate::sessions::{SessionMenuOutput, session_menu_contents};
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
@@ -208,6 +210,21 @@ fn mode_entries(engines: &[EngineInfo], settings: &SessionSettings) -> Modes {
     Modes { agent, entries }
 }
 
+fn mode_agent_id(label: &str, index: usize) -> String {
+    let slug: String = label
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if slug.is_empty() {
+        format!("composer.mode.item{index}")
+    } else {
+        format!("composer.mode.{slug}")
+    }
+}
+
+const NO_ENGINE_REASON: &str = "no agent engine is installed";
+
 fn pick_mode(
     modes: &Modes,
     index: usize,
@@ -278,6 +295,7 @@ fn mode_menu(
         None,
         f32::INFINITY,
     );
+    AgentControl::button("composer.mode", mode_menu_label(modes)).attach(ui, &button);
     egui::Popup::menu(&button)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .gap(theme.space.s4)
@@ -309,6 +327,9 @@ fn mode_menu(
                     Some(hover) => item.on_hover_text(hover),
                     None => item,
                 };
+                AgentControl::menu_item(mode_agent_id(&entry.label, index), entry.label.as_str())
+                    .selected(entry.active)
+                    .attach(ui, &item);
                 if item.clicked() {
                     if !entry.active {
                         pick_mode(modes, index, settings, output);
@@ -378,6 +399,9 @@ fn mode_segment(
                     Some(hover) => button.on_hover_text(hover),
                     None => button,
                 };
+                AgentControl::tab(mode_agent_id(&entry.label, index), entry.label.as_str())
+                    .selected(entry.active)
+                    .attach(ui, &button);
                 if button.clicked() && !entry.active {
                     pick_mode(modes, index, settings, output);
                 }
@@ -434,6 +458,7 @@ fn status_slot_row(ui: &mut Ui, theme: &Theme, slot: &StatusSlot, output: &mut C
             ui.scope_id().with("hydra-stop-all"),
             Sense::click(),
         );
+        AgentControl::button("composer.stop_all", "Stop all").attach(ui, &response);
         ui.painter().rect(
             button_rect,
             CornerRadius::same(theme.radii.r6),
@@ -512,6 +537,7 @@ fn plus_menu(
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::NONE),
             );
+            AgentControl::menu_item("composer.attach", "Attach file…").attach(ui, &attach);
             if attach.clicked() {
                 output.attach_file = true;
                 egui::Popup::close_all(ui.ctx());
@@ -525,11 +551,12 @@ fn plus_menu(
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::NONE),
             );
+            AgentControl::menu_item("composer.mention", "Mention file").attach(ui, &mention);
             if mention.clicked() {
                 *ui_insert = true;
                 egui::Popup::close_all(ui.ctx());
             }
-            ui.add_enabled(
+            let goal = ui.add_enabled(
                 false,
                 egui::Button::new(
                     RichText::new("Set goal… — Planner, M8")
@@ -539,6 +566,9 @@ fn plus_menu(
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::NONE),
             );
+            AgentControl::menu_item("composer.goal", "Set goal…")
+                .disabled("arrives in M8")
+                .attach(ui, &goal);
         });
 }
 
@@ -559,6 +589,7 @@ pub fn show_composer(
 ) -> ComposerOutput {
     let c = theme.colors;
     let mut output = ComposerOutput::default();
+    agent_region(ui, UiRegion::Composer);
     let mut settings = row.settings.clone();
     let width = theme
         .sizes
@@ -588,13 +619,19 @@ pub fn show_composer(
                 if !session_ui.attachments.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         let mut remove = None;
-                        for path in &session_ui.attachments {
+                        for (index, path) in session_ui.attachments.iter().enumerate() {
                             let name = path
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_default();
                             let label = format!("{name} ×");
-                            if chip(ui, theme, &label, true, None, f32::INFINITY).clicked() {
+                            let attachment = chip(ui, theme, &label, true, None, f32::INFINITY);
+                            AgentControl::button(
+                                format!("composer.attachment.remove:{index}"),
+                                label.as_str(),
+                            )
+                            .attach(ui, &attachment);
+                            if attachment.clicked() {
                                 remove = Some(path.clone());
                             }
                         }
@@ -612,6 +649,9 @@ pub fn show_composer(
                     .font(font_regular(theme.text.base))
                     .desired_width(f32::INFINITY);
                 let response = ui.add_enabled(any_installed, text_edit);
+                AgentControl::text_input("composer.input", "Describe the change… @ file")
+                    .enabled(any_installed, NO_ENGINE_REASON)
+                    .attach(ui, &response);
                 if focus {
                     response.request_focus();
                 }
@@ -636,6 +676,9 @@ pub fn show_composer(
                     let gap = ui.spacing().item_spacing.x;
                     let right_width = right_group_width(ui, theme);
                     let plus = chip(ui, theme, "+", any_installed, None, f32::INFINITY);
+                    AgentControl::button("composer.plus", "Add to message")
+                        .enabled(any_installed, NO_ENGINE_REASON)
+                        .attach(ui, &plus);
                     let mut insert_at = false;
                     plus_menu(&plus, theme, &mut output, &mut insert_at);
                     if insert_at {
@@ -667,6 +710,9 @@ pub fn show_composer(
                         Some(dot),
                         agent_room.max(theme.sizes.small_btn),
                     );
+                    AgentControl::button("composer.agent", agent_label.as_str())
+                        .enabled(any_installed, NO_ENGINE_REASON)
+                        .attach(ui, &agent_button);
                     if any_installed {
                         agent_picker::agent_picker(
                             &agent_button,
@@ -682,7 +728,10 @@ pub fn show_composer(
                     }
 
                     if footer.show_agent {
-                        let _agent = chip(ui, theme, "Agent: default", false, None, f32::INFINITY);
+                        let preset = chip(ui, theme, "Agent: default", false, None, f32::INFINITY);
+                        AgentControl::button("composer.agent.default", "Agent: default")
+                            .disabled("agent presets are not built yet")
+                            .attach(ui, &preset);
                     }
 
                     let modes = mode_entries(engines, &settings);
@@ -709,6 +758,23 @@ pub fn show_composer(
                             || (any_installed
                                 && !session_ui.sending
                                 && !session_ui.draft.trim().is_empty());
+                        if running {
+                            AgentControl::button("composer.stop", "Stop")
+                                .action("session.interrupt")
+                                .attach(ui, &send);
+                        } else {
+                            let reason = if !any_installed {
+                                NO_ENGINE_REASON
+                            } else if session_ui.sending {
+                                "a message is already sending"
+                            } else {
+                                "type a message first"
+                            };
+                            AgentControl::button("composer.send", "Send")
+                                .action("session.send")
+                                .enabled(can_send, reason)
+                                .attach(ui, &send);
+                        }
                         let fill = if running {
                             c.error
                         } else if can_send {
@@ -737,6 +803,7 @@ pub fn show_composer(
                                 .fill(Color32::TRANSPARENT)
                                 .stroke(Stroke::NONE),
                         );
+                        AgentControl::button("composer.menu", "Session menu").attach(ui, &dots);
                         egui::Popup::menu(&dots)
                             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                             .gap(4.0)
