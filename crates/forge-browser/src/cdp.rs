@@ -52,6 +52,10 @@ pub trait CdpLink: Send + Sync {
     ) -> BoxFuture<'a, Result<Value, CdpError>>;
 
     fn events(&self) -> BoxStream<'static, CdpEvent>;
+
+    fn is_closed(&self) -> bool {
+        false
+    }
 }
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, CdpError>>>>>;
@@ -156,6 +160,13 @@ impl CdpLink for WsCdpLink {
         let stream = BroadcastStream::new(self.events_tx.subscribe())
             .filter_map(|event| async move { event.ok() });
         Box::pin(stream)
+    }
+
+    fn is_closed(&self) -> bool {
+        self.reader
+            .lock()
+            .map(|reader| reader.is_finished())
+            .unwrap_or(true)
     }
 }
 

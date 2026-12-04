@@ -1,7 +1,11 @@
 //! Scripted CDP transport for tests. It never opens sockets or processes.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use forge_core::browser::{BrowserError, TabId, TabOwner};
 
 use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream};
@@ -10,6 +14,7 @@ use tokio::sync::broadcast;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::cdp::{BoxFuture, CdpError, CdpEvent, CdpLink, CdpSession};
+use crate::views::ViewHost;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CdpCall {
@@ -146,6 +151,100 @@ impl CdpLink for FakeCdp {
         } else {
             Box::pin(initial)
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FakeViewEvent {
+    Opened {
+        tab: TabId,
+        owner: TabOwner,
+        profile: PathBuf,
+    },
+    Closed {
+        tab: TabId,
+    },
+}
+
+pub struct FakeViews {
+    cdp: Arc<FakeCdp>,
+    attached: AtomicBool,
+    events: Mutex<Vec<FakeViewEvent>>,
+}
+
+impl std::fmt::Debug for FakeViews {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeViews").finish_non_exhaustive()
+    }
+}
+
+impl FakeViews {
+    pub fn new(cdp: Arc<FakeCdp>) -> Arc<Self> {
+        Arc::new(FakeViews {
+            cdp,
+            attached: AtomicBool::new(true),
+            events: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub fn set_attached(&self, attached: bool) {
+        self.attached.store(attached, Ordering::SeqCst);
+    }
+
+    pub fn target(tab: TabId) -> String {
+        format!("view-{}", tab.0)
+    }
+
+    pub fn session(tab: TabId) -> CdpSession {
+        CdpSession(Self::target(tab))
+    }
+
+    pub fn events(&self) -> Vec<FakeViewEvent> {
+        self.events
+            .lock()
+            .map(|events| events.clone())
+            .unwrap_or_default()
+    }
+
+    fn record(&self, event: FakeViewEvent) {
+        if let Ok(mut events) = self.events.lock() {
+            events.push(event);
+        }
+    }
+}
+
+impl ViewHost for FakeViews {
+    fn attached(&self) -> bool {
+        self.attached.load(Ordering::SeqCst)
+    }
+
+    fn open_view(
+        &self,
+        tab: TabId,
+        owner: TabOwner,
+        profile: PathBuf,
+        url: String,
+    ) -> Result<(), BrowserError> {
+        if !self.attached() {
+            return Err(BrowserError::NoWindow);
+        }
+        let target = Self::target(tab);
+        self.cdp.respond_for(
+            "Target.getTargets",
+            json!({"targetInfos": [{"targetId": target, "type": "page", "url": url}]}),
+        );
+        self.cdp
+            .respond_for("Target.attachToTarget", json!({"sessionId": target}));
+        self.record(FakeViewEvent::Opened {
+            tab,
+            owner,
+            profile,
+        });
+        Ok(())
+    }
+
+    fn close_view(&self, tab: TabId) {
+        self.record(FakeViewEvent::Closed { tab });
     }
 }
 

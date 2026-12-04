@@ -1,21 +1,22 @@
 //! App-side browser link: connects the egui browser view to the daemon over IPC.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use forge_core::browser::{
-    BrowserInput, BrowserPush, BrowserView, ControlCmd, DevicePreset, HttpUrl, TabId,
+use forge_core::browser::{BrowserPush, BrowserView, ControlCmd, DevicePreset, HttpUrl, TabId};
+use forge_core::ipc_browser::{
+    BrowserAdmin, BrowserRequest, BrowserServiceReply, HistoryStep, ViewportHint,
 };
-use forge_core::ipc_browser::{BrowserAdmin, BrowserRequest, BrowserServiceReply, ViewportHint};
 use forge_core::{Event, ProjectId, SessionId, Topic};
 use forge_daemon::client::Client;
 use forge_paths::DataDir;
 use forge_ui::browser::{BrowserCommandId, BrowserPort, BrowserPortEvent, BrowserPortOperation};
 use tokio::sync::{mpsc, watch};
+
+use crate::webviews::ViewCommand;
 
 const COMMAND_CAP: usize = 256;
 const SUB_COMMAND_CAP: usize = 64;
@@ -39,10 +40,6 @@ enum LinkCommand {
         tab: TabId,
         cmd: ControlCmd,
     },
-    Input {
-        tab: TabId,
-        input: BrowserInput,
-    },
     Steer {
         id: BrowserCommandId,
         session: SessionId,
@@ -62,20 +59,22 @@ enum LinkCommand {
         tab: TabId,
         url: HttpUrl,
     },
+    History {
+        id: BrowserCommandId,
+        tab: TabId,
+        step: HistoryStep,
+    },
     SetDevice {
         id: BrowserCommandId,
         tab: TabId,
         preset: DevicePreset,
     },
-    InstallPlan {
-        id: BrowserCommandId,
-        dest: PathBuf,
+    Still {
+        tab: TabId,
     },
-    Install {
-        id: BrowserCommandId,
-        dest: PathBuf,
-        version: String,
-        c_confirmed: bool,
+    ViewFailed {
+        tab: TabId,
+        message: String,
     },
 }
 
@@ -88,10 +87,11 @@ impl LinkCommand {
             | Self::OpenUserTab { id, .. }
             | Self::CloseTab { id, .. }
             | Self::Navigate { id, .. }
-            | Self::SetDevice { id, .. }
-            | Self::InstallPlan { id, .. }
-            | Self::Install { id, .. } => *id,
-            Self::Input { .. } | Self::RefreshView | Self::Stop => BrowserCommandId(0),
+            | Self::History { id, .. }
+            | Self::SetDevice { id, .. } => *id,
+            Self::RefreshView | Self::Stop | Self::Still { .. } | Self::ViewFailed { .. } => {
+                BrowserCommandId(0)
+            }
         }
     }
 
@@ -103,11 +103,11 @@ impl LinkCommand {
             Self::OpenUserTab { .. } => BrowserPortOperation::OpenUserTab,
             Self::CloseTab { .. } => BrowserPortOperation::CloseTab,
             Self::Navigate { .. } => BrowserPortOperation::Navigate,
+            Self::History { .. } => BrowserPortOperation::History,
             Self::SetDevice { .. } => BrowserPortOperation::SetDevice,
-            Self::InstallPlan { .. } => BrowserPortOperation::InstallPlan,
-            Self::Install { .. } => BrowserPortOperation::Install,
-            Self::Input { .. } => BrowserPortOperation::Input,
-            Self::Stop => BrowserPortOperation::Control,
+            Self::Stop | Self::Still { .. } | Self::ViewFailed { .. } => {
+                BrowserPortOperation::Control
+            }
         }
     }
 
@@ -117,10 +117,6 @@ impl LinkCommand {
             Self::Control { tab, cmd, .. } => Some(BrowserRequest::Control {
                 tab: *tab,
                 cmd: *cmd,
-            }),
-            Self::Input { tab, input } => Some(BrowserRequest::Input {
-                tab: *tab,
-                input: input.clone(),
             }),
             Self::Steer { session, text, .. } => Some(BrowserRequest::Steer {
                 session: *session,
@@ -137,26 +133,19 @@ impl LinkCommand {
                 tab: *tab,
                 url: url.clone(),
             }),
+            Self::History { tab, step, .. } => Some(BrowserRequest::History {
+                tab: *tab,
+                step: *step,
+            }),
             Self::SetDevice { tab, preset, .. } => Some(BrowserRequest::SetDevice {
                 tab: *tab,
                 preset: *preset,
             }),
-            Self::InstallPlan { dest, .. } => {
-                Some(BrowserRequest::Admin(BrowserAdmin::InstallPlan {
-                    dest: dest.clone(),
-                }))
-            }
-            Self::Install {
-                dest,
-                version,
-                c_confirmed,
-                ..
-            } => Some(BrowserRequest::Admin(BrowserAdmin::Install {
-                dest: dest.clone(),
-                version: version.clone(),
-                c_confirmed: *c_confirmed,
-                session: None,
-            })),
+            Self::Still { tab } => Some(BrowserRequest::Still { tab: *tab }),
+            Self::ViewFailed { tab, message } => Some(BrowserRequest::ViewFailed {
+                tab: *tab,
+                message: message.clone(),
+            }),
             Self::RefreshView | Self::Stop => None,
         }
     }
@@ -207,6 +196,7 @@ impl LinkState {
 
 struct EventQueue {
     events: Mutex<VecDeque<BrowserPortEvent>>,
+    views: Mutex<Vec<ViewCommand>>,
     repaint: Mutex<Option<egui::Context>>,
 }
 
@@ -214,7 +204,31 @@ impl EventQueue {
     fn new() -> Self {
         Self {
             events: Mutex::new(VecDeque::new()),
+            views: Mutex::new(Vec::new()),
             repaint: Mutex::new(None),
+        }
+    }
+
+    fn push_view(&self, command: ViewCommand) {
+        self.views
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push(command);
+        self.repaint();
+    }
+
+    fn take_views(&self) -> Vec<ViewCommand> {
+        std::mem::take(&mut *self.views.lock().unwrap_or_else(|err| err.into_inner()))
+    }
+
+    fn repaint(&self) {
+        if let Some(ctx) = self
+            .repaint
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+        {
+            ctx.request_repaint();
         }
     }
 
@@ -253,14 +267,7 @@ impl EventQueue {
                 }
             }
         }
-        if let Some(ctx) = self
-            .repaint
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .as_ref()
-        {
-            ctx.request_repaint();
-        }
+        self.repaint();
     }
 
     fn drain(&self, budget: Duration) -> Vec<BrowserPortEvent> {
@@ -302,6 +309,27 @@ impl SubscriptionMap {
     fn clear(&mut self) {
         self.by_tab.clear();
         self.by_sub.clear();
+    }
+}
+
+pub struct ViewChannel {
+    outbox: Arc<EventQueue>,
+    commands: mpsc::Sender<LinkCommand>,
+}
+
+impl ViewChannel {
+    pub fn take(&self) -> Vec<ViewCommand> {
+        self.outbox.take_views()
+    }
+
+    pub fn report_failure(&self, tab: TabId, message: String) {
+        if self
+            .commands
+            .try_send(LinkCommand::ViewFailed { tab, message })
+            .is_err()
+        {
+            tracing::warn!(tab = tab.0, "browser view failure not reported");
+        }
     }
 }
 
@@ -375,6 +403,13 @@ impl BrowserLink {
             .unwrap_or_else(|err| err.into_inner()) = Some(ctx);
     }
 
+    pub fn view_channel(&self) -> ViewChannel {
+        ViewChannel {
+            outbox: Arc::clone(&self.outbox),
+            commands: self.commands.clone(),
+        }
+    }
+
     fn next_id(&self) -> BrowserCommandId {
         BrowserCommandId(self.next_command.fetch_add(1, Ordering::Relaxed))
     }
@@ -406,26 +441,6 @@ impl Drop for BrowserLink {
             tracing::warn!(?err, "browser link thread panicked");
         }
     }
-}
-
-fn enqueue_input(
-    commands: &mpsc::Sender<LinkCommand>,
-    outbox: &EventQueue,
-    tab: TabId,
-    input: BrowserInput,
-) {
-    let coalescible = matches!(input, BrowserInput::Move { .. });
-    if commands.try_send(LinkCommand::Input { tab, input }).is_ok() {
-        return;
-    }
-    if coalescible {
-        return;
-    }
-    outbox.push(BrowserPortEvent::Command {
-        id: BrowserCommandId(0),
-        operation: BrowserPortOperation::Input,
-        result: Err("browser input queue full or disconnected; input was not sent".into()),
-    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -482,10 +497,6 @@ impl BrowserPort for BrowserLink {
         self.issue(|id| LinkCommand::Control { id, tab, cmd })
     }
 
-    fn input(&mut self, tab: TabId, input: BrowserInput) {
-        enqueue_input(&self.commands, &self.outbox, tab, input);
-    }
-
     fn steer(&mut self, session: SessionId, text: String) -> BrowserCommandId {
         self.issue(|id| LinkCommand::Steer { id, session, text })
     }
@@ -502,21 +513,12 @@ impl BrowserPort for BrowserLink {
         self.issue(|id| LinkCommand::Navigate { id, tab, url })
     }
 
+    fn history(&mut self, tab: TabId, step: HistoryStep) -> BrowserCommandId {
+        self.issue(|id| LinkCommand::History { id, tab, step })
+    }
+
     fn set_device(&mut self, tab: TabId, preset: DevicePreset) -> BrowserCommandId {
         self.issue(|id| LinkCommand::SetDevice { id, tab, preset })
-    }
-
-    fn install_plan(&mut self, dest: PathBuf) -> BrowserCommandId {
-        self.issue(|id| LinkCommand::InstallPlan { id, dest })
-    }
-
-    fn install(&mut self, dest: PathBuf, version: String, c_confirmed: bool) -> BrowserCommandId {
-        self.issue(|id| LinkCommand::Install {
-            id,
-            dest,
-            version,
-            c_confirmed,
-        })
     }
 
     fn subscribe(&mut self, tab: TabId, hint: ViewportHint) {
@@ -529,6 +531,10 @@ impl BrowserPort for BrowserLink {
         let _ = self
             .subscriptions
             .try_send(SubscriptionCommand::Unsubscribe { tab });
+    }
+
+    fn still(&mut self, tab: TabId) {
+        let _ = self.commands.try_send(LinkCommand::Still { tab });
     }
 
     fn drain_events(&mut self, budget: Duration) -> Vec<BrowserPortEvent> {
@@ -545,6 +551,11 @@ async fn run_link(
     shutdown: watch::Receiver<bool>,
 ) {
     let state = Arc::new(LinkState::default());
+    let views = tokio::spawn(views_worker(
+        data.clone(),
+        Arc::clone(&outbox),
+        shutdown.clone(),
+    ));
     let command = tokio::spawn(command_worker(
         data.clone(),
         command_rx,
@@ -564,6 +575,66 @@ async fn run_link(
     let _ = command.await;
     let _ = subscription.await;
     let _ = durable.await;
+    let _ = views.await;
+}
+
+fn view_command(push: BrowserPush) -> Option<ViewCommand> {
+    match push {
+        BrowserPush::OpenView {
+            tab,
+            owner,
+            profile,
+            url,
+        } => Some(ViewCommand::Open {
+            tab,
+            owner,
+            profile,
+            url,
+        }),
+        BrowserPush::CloseView { tab } => Some(ViewCommand::Close { tab }),
+        _ => None,
+    }
+}
+
+async fn views_worker(data: DataDir, outbox: Arc<EventQueue>, mut shutdown: watch::Receiver<bool>) {
+    let mut backoff = ReconnectBackoff::new();
+    loop {
+        let Some(mut client) =
+            connect_retry(&data, "forge-ui-browser-views", &mut backoff, &mut shutdown).await
+        else {
+            return;
+        };
+        let connected_at = Instant::now();
+        match browser_request(&client, BrowserRequest::HostViews).await {
+            Ok(BrowserServiceReply::Subscribed { sub }) => {
+                tracing::info!(target: "forge::webview", sub, "this window hosts browser views");
+                loop {
+                    tokio::select! {
+                        changed = shutdown.changed() => {
+                            if changed.is_err() || *shutdown.borrow() {
+                                return;
+                            }
+                        }
+                        push = client.next_browser_event() => {
+                            let Ok((from, _tab, push)) = push else { break; };
+                            if from != sub {
+                                continue;
+                            }
+                            if let Some(command) = view_command(push) {
+                                outbox.push_view(command);
+                            }
+                        }
+                    }
+                }
+                outbox.push_view(ViewCommand::CloseAll);
+            }
+            Ok(other) => tracing::warn!(?other, "unexpected browser views reply"),
+            Err(err) => tracing::warn!(%err, "this window could not host browser views"),
+        }
+        if backoff_after_disconnect(&mut backoff, connected_at, &mut shutdown).await {
+            return;
+        }
+    }
 }
 
 async fn interruptible_sleep(delay: Duration, shutdown: &mut watch::Receiver<bool>) -> bool {
@@ -651,35 +722,30 @@ async fn command_worker(
                                 );
                             }
                         }
-                        LinkCommand::Input { tab, input } => {
-                            if let Err(err) = client
-                                .browser(None, BrowserRequest::Input { tab, input })
-                                .await
+                        LinkCommand::Still { tab } => {
+                            tokio::spawn(fetch_still(Arc::clone(&client), tab, Arc::clone(&outbox)));
+                        }
+                        LinkCommand::ViewFailed { tab, message } => {
+                            if let Err(err) = browser_request(
+                                &client,
+                                BrowserRequest::ViewFailed { tab, message },
+                            )
+                            .await
                             {
-                                tracing::debug!(%err, "browser input was not sent");
-                                break;
+                                tracing::warn!(%err, "browser view failure not delivered");
                             }
                         }
                         command => {
                             if let LinkCommand::View { project, .. } = command {
                                 state.set_project(project);
                             }
-                            if matches!(command, LinkCommand::Install { .. }) {
-                                tokio::spawn(execute_command(
-                                    Arc::clone(&client),
-                                    command,
-                                    Arc::clone(&state),
-                                    Arc::clone(&outbox),
-                                ));
-                            } else {
-                                execute_command(
-                                    Arc::clone(&client),
-                                    command,
-                                    Arc::clone(&state),
-                                    Arc::clone(&outbox),
-                                )
-                                .await;
-                            }
+                            execute_command(
+                                Arc::clone(&client),
+                                command,
+                                Arc::clone(&state),
+                                Arc::clone(&outbox),
+                            )
+                            .await;
                         }
                     }
                 }
@@ -720,11 +786,23 @@ async fn execute_command(
     });
     if let Some(view) = view {
         push_view(&outbox, &state, view);
-    } else if succeeded
-        && !matches!(operation, BrowserPortOperation::InstallPlan)
-        && let Some(project) = state.project()
-    {
+    } else if succeeded && let Some(project) = state.project() {
         refresh_view(&client, project, &state, &outbox).await;
+    }
+}
+
+async fn fetch_still(client: Arc<Client>, tab: TabId, outbox: Arc<EventQueue>) {
+    match browser_request(&client, BrowserRequest::Still { tab }).await {
+        Ok(BrowserServiceReply::Still { jpeg }) => match decode_jpeg(&jpeg) {
+            Ok(image) => outbox.push(BrowserPortEvent::Frame {
+                tab,
+                seq: u64::try_from(forge_core::now_ms()).unwrap_or(0),
+                image,
+            }),
+            Err(err) => tracing::debug!(%err, "still frame not decoded"),
+        },
+        Ok(other) => tracing::debug!(?other, "unexpected still reply"),
+        Err(err) => tracing::debug!(%err, "still frame not captured"),
     }
 }
 
@@ -1006,7 +1084,20 @@ fn map_browser_push(tab: TabId, push: BrowserPush, state: &LinkState) -> Vec<Bro
             .session_for(tab)
             .map(|session| vec![BrowserPortEvent::Steer { session, read_at }])
             .unwrap_or_default(),
-        BrowserPush::Page { .. } | BrowserPush::Dropped => Vec::new(),
+        BrowserPush::Page {
+            url,
+            title,
+            can_back,
+            ..
+        } => vec![BrowserPortEvent::Page {
+            tab,
+            url,
+            title,
+            can_back,
+        }],
+        BrowserPush::Dropped | BrowserPush::OpenView { .. } | BrowserPush::CloseView { .. } => {
+            Vec::new()
+        }
     }
 }
 
@@ -1132,7 +1223,6 @@ mod tests {
         let state = LinkState::default();
         let tab = TabId(3);
         state.note_view(&BrowserView {
-            installed_version: None,
             phase: forge_core::browser::BrowserPhase::Running { tabs: 1 },
             tabs: vec![BrowserTabView {
                 id: tab,
@@ -1155,51 +1245,6 @@ mod tests {
                 read_at: Some(44),
             }
         ));
-    }
-
-    fn key_up() -> BrowserInput {
-        BrowserInput::Key {
-            down: false,
-            key: "a".into(),
-            code: "KeyA".into(),
-            mods: forge_core::browser::KeyMods::default(),
-            text: None,
-        }
-    }
-
-    #[test]
-    fn full_input_queue_never_drops_key_up() {
-        let (move_commands, _move_rx) = mpsc::channel(1);
-        move_commands
-            .try_send(LinkCommand::Stop)
-            .expect("fill input channel");
-        let move_outbox = EventQueue::new();
-        enqueue_input(
-            &move_commands,
-            &move_outbox,
-            TabId(8),
-            BrowserInput::Move { x: 4, y: 5 },
-        );
-        assert!(
-            move_outbox.drain(Duration::from_secs(1)).is_empty(),
-            "mouse moves are coalescible and may be dropped without an error banner"
-        );
-
-        let (commands, _rx) = mpsc::channel(1);
-        commands
-            .try_send(LinkCommand::Stop)
-            .expect("fill input channel");
-        let outbox = EventQueue::new();
-        enqueue_input(&commands, &outbox, TabId(8), key_up());
-        let events = outbox.drain(Duration::from_secs(1));
-        assert!(
-            events.iter().any(|event| matches!(
-                event,
-                BrowserPortEvent::Command { result: Err(error), .. }
-                    if error.contains("input") && error.contains("not sent")
-            )),
-            "a key-up that cannot enter a full queue must produce a visible error: {events:?}"
-        );
     }
 
     #[test]

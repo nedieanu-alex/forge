@@ -1,8 +1,5 @@
-//! Browser service: the only Forge CDP client. It owns the lazy per-project Chrome host,
-//! per-session agent tabs, control state, redaction, steps, steering, input and subscriptions.
-
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,30 +9,28 @@ use forge_core::browser::{
     BrowserReply, BrowserTabView, BrowserView, Control, ControlCmd, DevicePreset, HttpUrl, Ref,
     StepOutcome, TabId, TabOwner, describe,
 };
-use forge_core::ipc_browser::{BrowserAdmin, BrowserAdminReply, ViewportHint};
+use forge_core::ipc_browser::{BrowserAdmin, BrowserAdminReply, HistoryStep, ViewportHint};
 use forge_core::{ProjectId, SessionId, now_ms};
-use forge_paths::DataDir;
-use forge_paths::install_map::InstalledBy;
-use forge_paths::os::ContainedChild;
 use futures_util::StreamExt;
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
 use crate::cdp::{CdpEvent, CdpLink, CdpSession};
 use crate::host::Host;
-use crate::install::{install_chrome, install_plan};
-use crate::pins::CFT_VERSION;
 use crate::policy;
 use crate::redact::SecretTap;
 use crate::signin::SignIns;
 use crate::steps::StepLog;
 use crate::tab::{Subscriber, TabHandle, frame_push, lock};
+use crate::views::{self, ViewHost};
 
 const PAUSED_BUDGET: Duration = Duration::from_secs(45);
 const SETTLE_QUIET: Duration = Duration::from_millis(500);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const VIEW_STEPS: usize = 200;
 const SUB_EVENTS_CAP: usize = 256;
+const VIEW_WAIT: Duration = Duration::from_secs(20);
+const VIEW_POLL: Duration = Duration::from_millis(50);
 
 /// Who invokes a browser action. The daemon mints this from the turn capability; agent calls
 /// never carry a tab id.
@@ -53,11 +48,6 @@ pub enum Caller {
 pub struct BrowserServiceConfig {
     pub project: ProjectId,
     pub project_root: PathBuf,
-    /// Chrome for Testing binary. `None` means not installed.
-    pub chrome_binary: Option<PathBuf>,
-    /// Forge data dir used only for install-map writes during explicit installs.
-    pub data_dir: Option<PathBuf>,
-    pub installed_version: Option<String>,
     /// How long an agent call waits while paused or user-controlled.
     pub pause_budget: Duration,
     /// Quiet period after mutating actions.
@@ -67,34 +57,28 @@ pub struct BrowserServiceConfig {
     /// First tab id minus one. The daemon uses project-spaced bases so tab ids are unique
     /// across per-project services; direct service tests keep the zero default.
     pub tab_base: u64,
+    pub view_host: Arc<dyn ViewHost>,
 }
 
 impl BrowserServiceConfig {
     pub fn new(
         project: ProjectId,
         project_root: impl Into<PathBuf>,
-        chrome_binary: Option<PathBuf>,
+        view_host: Arc<dyn ViewHost>,
     ) -> Self {
         BrowserServiceConfig {
             project,
             project_root: project_root.into(),
-            chrome_binary,
-            data_dir: None,
-            installed_version: None,
             pause_budget: PAUSED_BUDGET,
             settle_quiet: SETTLE_QUIET,
             idle_timeout: IDLE_TIMEOUT,
             tab_base: 0,
+            view_host,
         }
     }
 
-    pub fn with_data_dir(mut self, data_dir: impl Into<PathBuf>) -> Self {
-        self.data_dir = Some(data_dir.into());
-        self
-    }
-
-    pub fn with_installed_version(mut self, version: impl Into<String>) -> Self {
-        self.installed_version = Some(version.into());
+    pub fn with_view_host(mut self, host: Arc<dyn ViewHost>) -> Self {
+        self.view_host = host;
         self
     }
 
@@ -121,12 +105,11 @@ impl BrowserServiceConfig {
 }
 
 struct ServiceState {
-    host: Option<Host>,
+    view_hosts: HashMap<PathBuf, Host>,
+    pending_views: HashSet<TabId>,
+    view_failures: HashMap<TabId, String>,
     injected_cdp: Option<Arc<dyn CdpLink>>,
-    injected_child: Option<ContainedChild>,
-    host_crashed: Option<String>,
-    restart_notice: Option<String>,
-    restart_used: bool,
+    ended_sessions: HashSet<SessionId>,
     tabs: HashMap<TabId, Arc<TabHandle>>,
     next_tab: u64,
     next_subscriber: u64,
@@ -138,18 +121,13 @@ struct ServiceState {
 }
 
 impl ServiceState {
-    fn new(
-        injected_cdp: Option<Arc<dyn CdpLink>>,
-        injected_child: Option<ContainedChild>,
-        tab_base: u64,
-    ) -> Self {
+    fn new(injected_cdp: Option<Arc<dyn CdpLink>>, tab_base: u64) -> Self {
         ServiceState {
-            host: None,
+            view_hosts: HashMap::new(),
+            pending_views: HashSet::new(),
+            view_failures: HashMap::new(),
             injected_cdp,
-            injected_child,
-            host_crashed: None,
-            restart_notice: None,
-            restart_used: false,
+            ended_sessions: HashSet::new(),
             tabs: HashMap::new(),
             next_tab: tab_base.saturating_add(1),
             next_subscriber: 1,
@@ -168,54 +146,40 @@ pub(crate) struct ServiceInner {
     state: Mutex<ServiceState>,
     host_start_lock: tokio::sync::Mutex<()>,
     tab_create_lock: tokio::sync::Mutex<()>,
+    view_create_lock: tokio::sync::Mutex<()>,
 }
 
-/// Daemon-facing browser service. Clone is cheap; clones share the same host and tabs.
 #[derive(Clone)]
 pub struct BrowserService {
     inner: Arc<ServiceInner>,
 }
 
 impl BrowserService {
-    /// Real Chrome service. Chrome still starts lazily on the first tab or agent call.
     pub fn new(config: BrowserServiceConfig, signins: Arc<dyn SignIns>) -> Self {
-        Self::build(config, signins, None, None)
+        Self::build(config, signins, None)
     }
 
-    /// Test-support constructor using an injected CDP transport.
     pub fn with_cdp(
         config: BrowserServiceConfig,
         cdp: Arc<dyn CdpLink>,
         signins: Arc<dyn SignIns>,
     ) -> Self {
-        Self::build(config, signins, Some(cdp), None)
-    }
-
-    /// Test-support constructor using an injected transport plus a real contained child, so
-    /// shutdown ownership can be tested without a Chrome download.
-    #[doc(hidden)]
-    pub fn with_cdp_and_child(
-        config: BrowserServiceConfig,
-        cdp: Arc<dyn CdpLink>,
-        signins: Arc<dyn SignIns>,
-        child: ContainedChild,
-    ) -> Self {
-        Self::build(config, signins, Some(cdp), Some(child))
+        Self::build(config, signins, Some(cdp))
     }
 
     fn build(
         config: BrowserServiceConfig,
         signins: Arc<dyn SignIns>,
         injected_cdp: Option<Arc<dyn CdpLink>>,
-        injected_child: Option<ContainedChild>,
     ) -> Self {
         let tab_base = config.tab_base;
         let inner = Arc::new(ServiceInner {
             config,
             signins,
-            state: Mutex::new(ServiceState::new(injected_cdp, injected_child, tab_base)),
+            state: Mutex::new(ServiceState::new(injected_cdp, tab_base)),
             host_start_lock: tokio::sync::Mutex::new(()),
             tab_create_lock: tokio::sync::Mutex::new(()),
+            view_create_lock: tokio::sync::Mutex::new(()),
         });
         spawn_idle_watcher(&inner);
         BrowserService { inner }
@@ -223,18 +187,12 @@ impl BrowserService {
 
     pub fn view(&self) -> BrowserView {
         let state = lock(&self.inner.state);
-        let phase = if let Some(message) = &state.host_crashed {
-            BrowserPhase::Crashed {
-                message: message.clone(),
-            }
-        } else if state.host.is_some() {
+        let phase = if state.tabs.is_empty() {
+            BrowserPhase::Ready
+        } else {
             BrowserPhase::Running {
                 tabs: u32::try_from(state.tabs.len()).unwrap_or(u32::MAX),
             }
-        } else if self.inner.config.chrome_binary.is_none() && state.injected_cdp.is_none() {
-            BrowserPhase::NotInstalled
-        } else {
-            BrowserPhase::Ready
         };
         let mut tabs = state
             .tabs
@@ -256,38 +214,11 @@ impl BrowserService {
             phase,
             tabs,
             steps: state.steps.tail(VIEW_STEPS),
-            installed_version: self.inner.config.installed_version.clone(),
         }
     }
 
-    /// Browser administration. Install performs network IO only in the explicit `Install` arm.
     pub async fn admin(&self, admin: BrowserAdmin) -> Result<BrowserAdminReply, BrowserError> {
         match admin {
-            BrowserAdmin::InstallPlan { dest } => install_plan(dest),
-            BrowserAdmin::Install {
-                dest,
-                version,
-                c_confirmed,
-                session,
-            } => {
-                if version != CFT_VERSION {
-                    return Err(BrowserError::Refused(format!(
-                        "install version {version} does not match pinned {CFT_VERSION}"
-                    )));
-                }
-                let data_dir = self.inner.config.data_dir.clone().ok_or_else(|| {
-                    BrowserError::Refused("Forge data folder is not configured".into())
-                })?;
-                let data = DataDir::from_flag(&data_dir)
-                    .map_err(|err| BrowserError::Backend(format!("data folder: {err}")))?;
-                let installed_by = match session {
-                    Some(session) => InstalledBy::Agent {
-                        session: session.0.to_string(),
-                    },
-                    None => InstalledBy::User,
-                };
-                install_chrome(&data, dest, c_confirmed, installed_by).await
-            }
             BrowserAdmin::SetEnabled { project, enabled } => {
                 self.inner.check_project(project)?;
                 lock(&self.inner.state).enabled = enabled;
@@ -300,7 +231,6 @@ impl BrowserService {
         }
     }
 
-    /// Open a persistent user tab in the project profile's default context.
     pub async fn open_user_tab(
         &self,
         project: ProjectId,
@@ -315,7 +245,12 @@ impl BrowserService {
                 "browser URLs must be http or https".into(),
             ));
         }
-        let tab = self.inner.create_tab(TabOwner::User, url).await?;
+        self.inner.prune_closed_views();
+        let host = self.inner.config.view_host.clone();
+        let tab = self
+            .inner
+            .create_view_tab(host.as_ref(), TabOwner::User, url)
+            .await?;
         Ok(tab.id)
     }
 
@@ -348,7 +283,52 @@ impl BrowserService {
         Ok(())
     }
 
-    /// Change one tab's device emulation as a trusted local user action.
+    pub async fn history(&self, tab_id: TabId, step: HistoryStep) -> Result<(), BrowserError> {
+        self.inner.check_running()?;
+        let tab = self.inner.tab(tab_id)?;
+        let _action = tab.action_lock.lock().await;
+        if lock(&tab.state).control != Control::User {
+            return Err(BrowserError::Refused(
+                "browser history is accepted only while the user controls the tab".into(),
+            ));
+        }
+        let cdp = tab.cdp.as_ref();
+        let quiet = self.inner.config.settle_quiet;
+        let (tool, what) = match step {
+            HistoryStep::Back => (
+                "browser_back",
+                crate::actions::back(cdp, &tab.cdp_session, quiet).await?,
+            ),
+            HistoryStep::Forward => (
+                "browser_forward",
+                crate::actions::forward(cdp, &tab.cdp_session, quiet).await?,
+            ),
+            HistoryStep::Reload => (
+                "browser_reload",
+                crate::actions::reload(cdp, &tab.cdp_session, quiet).await?,
+            ),
+        };
+        ServiceInner::invalidate_refs(&tab);
+        self.inner.record_user_step(tab_id, tool, what);
+        Ok(())
+    }
+
+    pub async fn end_session(&self, session: SessionId) {
+        let tab = lock(&self.inner.state)
+            .tabs
+            .values()
+            .find(|tab| matches!(tab.owner, TabOwner::Agent { session: owner } if owner == session))
+            .map(|tab| tab.id);
+        if let Some(tab) = tab {
+            let _ = self.close_tab(tab).await;
+        }
+        let profile = views::agent_profile_dir(&self.inner.config.project_root, session);
+        if profile.exists() {
+            lock(&self.inner.state).ended_sessions.insert(session);
+            self.inner.remove_ended_profiles();
+        }
+    }
+
     pub async fn set_device(
         &self,
         tab_id: TabId,
@@ -386,6 +366,7 @@ impl BrowserService {
             next
         };
         tab.control_notify.notify_one();
+        ServiceInner::broadcast(&tab, tab.page_snapshot());
         self.inner.record_user_step(
             tab_id,
             "browser_control",
@@ -407,8 +388,7 @@ impl BrowserService {
                 "browser input is accepted only while the user controls the tab".into(),
             ));
         }
-        let cdp = self.inner.cdp_if_running()?;
-        crate::actions::forward_input(cdp.as_ref(), &tab.cdp_session, input, touch).await?;
+        crate::actions::forward_input(tab.cdp.as_ref(), &tab.cdp_session, input, touch).await?;
         tab.invalidate_refs_after_user_drive();
         Ok(())
     }
@@ -452,63 +432,31 @@ impl BrowserService {
         }
     }
 
-    /// Close one tab and dispose its browser context when it has one.
     pub async fn close_tab(&self, tab_id: TabId) -> Result<(), BrowserError> {
-        let tab = {
+        {
             let mut state = lock(&self.inner.state);
-            let tab = state
+            state
                 .tabs
                 .remove(&tab_id)
                 .ok_or_else(|| BrowserError::Refused("browser tab not found".into()))?;
             if state.tabs.is_empty() {
                 state.empty_since = Some(Instant::now());
             }
-            tab
-        };
-        if let Ok(cdp) = self.inner.cdp_if_running() {
-            let _ = crate::actions::send_browser(
-                cdp.as_ref(),
-                "Target.closeTarget",
-                json!({"targetId": tab.target_id}),
-            )
-            .await;
-            if let Some(context) = &tab.browser_context_id {
-                let _ = crate::actions::send_browser(
-                    cdp.as_ref(),
-                    "Target.disposeBrowserContext",
-                    json!({"browserContextId": context}),
-                )
-                .await;
-            }
         }
+        self.inner.config.view_host.close_view(tab_id);
         Ok(())
     }
 
-    /// Shut down the service and kill Chrome's process tree. Agent turns are independent and
-    /// are not interrupted by this method.
     pub async fn shutdown(&self) -> Result<(), BrowserError> {
-        let (host, injected_child) = {
+        let view_hosts = {
             let mut state = lock(&self.inner.state);
             state.shutdown = true;
-            (state.host.take(), state.injected_child.take())
+            std::mem::take(&mut state.view_hosts)
         };
-        if let Some(mut host) = host {
-            let cdp = host.cdp.clone();
-            let _ = tokio::time::timeout(
-                Duration::from_millis(500),
-                crate::actions::send_browser(cdp.as_ref(), "Browser.close", json!({})),
-            )
-            .await;
-            host.terminate();
-        }
-        if let Some(mut child) = injected_child {
-            let _ = child.terminate_tree(Duration::from_secs(1));
-        }
+        drop(view_hosts);
         Ok(())
     }
 
-    /// Subscribe to page state and latest-wins frames. The initial page snapshot is in
-    /// `BrowserSub::snapshot`; later non-frame pushes are in `events` and frames in `frames`.
     pub async fn subscribe(
         &self,
         tab_id: TabId,
@@ -516,8 +464,7 @@ impl BrowserService {
     ) -> Result<BrowserSub, BrowserError> {
         self.inner.check_running()?;
         let tab = self.inner.tab(tab_id)?;
-        let cdp = self.inner.cdp_if_running()?;
-        let (id, snapshot, events_rx, frames_rx, should_start) = {
+        let (id, snapshot, events_rx, frames_rx) = {
             let mut service_state = lock(&self.inner.state);
             let id = service_state.next_subscriber;
             service_state.next_subscriber = service_state.next_subscriber.saturating_add(1);
@@ -526,7 +473,6 @@ impl BrowserService {
             let initial_frame = tab_state.latest_frame.clone();
             let (events_tx, events_rx) = mpsc::channel(SUB_EVENTS_CAP);
             let (frames_tx, frames_rx) = watch::channel(initial_frame);
-            let should_start = !tab_state.screencast_active;
             tab_state.subscribers.insert(
                 id,
                 Subscriber {
@@ -534,34 +480,8 @@ impl BrowserService {
                     frames: frames_tx,
                 },
             );
-            (
-                id,
-                tab_state.page_push(),
-                events_rx,
-                frames_rx,
-                should_start,
-            )
+            (id, tab_state.page_push(), events_rx, frames_rx)
         };
-        if should_start {
-            let started = crate::actions::send(
-                cdp.as_ref(),
-                &tab.cdp_session,
-                "Page.startScreencast",
-                json!({
-                    "format":"jpeg",
-                    "quality":60,
-                    "maxWidth":hint.width,
-                    "maxHeight":hint.height,
-                    "everyNthFrame":1,
-                }),
-            )
-            .await;
-            if let Err(err) = started {
-                lock(&tab.state).subscribers.remove(&id);
-                return Err(err);
-            }
-            lock(&tab.state).screencast_active = true;
-        }
         Ok(BrowserSub {
             snapshot,
             events: events_rx,
@@ -591,15 +511,16 @@ impl BrowserService {
         let dir = recorder
             .finish(&steps)
             .map_err(|err| BrowserError::Backend(format!("finish recording: {err}")))?;
-        if lock(&tab.state).subscribers.is_empty() {
-            self.inner.stop_screencast(&tab).await;
-        }
+        self.inner.stop_screencast(&tab).await;
         Ok(dir)
     }
 
     pub async fn call(&self, who: Caller, call: BrowserCall) -> Result<BrowserReply, BrowserError> {
         self.inner.check_running()?;
         let Caller::Agent { session, access } = who;
+        if !self.inner.config.view_host.attached() {
+            return Err(BrowserError::NoWindow);
+        }
         if !lock(&self.inner.state).enabled {
             return Err(BrowserError::Refused(
                 "browser tools are disabled for this project".into(),
@@ -629,16 +550,37 @@ impl BrowserService {
         }
         result.map(|reply| self.inner.finish_reply(&tab, reply))
     }
+
+    pub fn view_failed(&self, tab: TabId, message: String) {
+        let mut state = lock(&self.inner.state);
+        if state.pending_views.contains(&tab) {
+            state.view_failures.insert(tab, message);
+        }
+    }
+
+    pub async fn still(&self, tab_id: TabId) -> Result<Vec<u8>, BrowserError> {
+        self.inner.check_running()?;
+        let tab = self.inner.tab(tab_id)?;
+        let shot = crate::actions::send(
+            tab.cdp.as_ref(),
+            &tab.cdp_session,
+            "Page.captureScreenshot",
+            json!({"format": "jpeg", "quality": 70}),
+        )
+        .await?;
+        let encoded = shot
+            .get("data")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| BrowserError::Backend("still frame had no data".into()))?;
+        base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|err| BrowserError::Backend(format!("still frame base64: {err}")))
+    }
 }
 
-/// One tab subscription. Dropping it counts as unsubscribing; the last drop stops screencast
-/// unless recording is active.
 pub struct BrowserSub {
-    /// Atomic page snapshot at subscribe time.
     pub snapshot: BrowserPush,
-    /// Bounded ephemeral non-frame pushes. When full, old pushes are dropped.
     pub events: mpsc::Receiver<BrowserPush>,
-    /// Latest-wins frame slot. Reading never blocks and older frames are overwritten.
     pub frames: watch::Receiver<Option<BrowserPush>>,
     inner: Arc<ServiceInner>,
     tab: TabId,
@@ -678,76 +620,257 @@ impl ServiceInner {
             .ok_or_else(|| BrowserError::Refused("browser tab not found".into()))
     }
 
-    fn cdp_if_running(&self) -> Result<Arc<dyn CdpLink>, BrowserError> {
-        let state = lock(&self.state);
-        state
-            .host
-            .as_ref()
-            .map(|host| host.cdp.clone())
-            .or_else(|| state.injected_cdp.clone())
-            .ok_or_else(|| BrowserError::Backend("browser host is not running".into()))
-    }
-
     fn record_user_step(&self, tab: TabId, tool: &str, what: String) {
         lock(&self.state)
             .steps
             .record(SessionId(0), tab, tool, what, StepOutcome::User);
     }
 
-    async fn ensure_host(self: &Arc<Self>) -> Result<Arc<dyn CdpLink>, BrowserError> {
-        let _starting = self.host_start_lock.lock().await;
-        {
+    fn remove_ended_profiles(&self) {
+        let (sessions, released) = {
             let mut state = lock(&self.state);
-            if let Some(host) = state.host.as_mut() {
-                if !host.child_exited() {
-                    return Ok(host.cdp.clone());
+            if state.ended_sessions.is_empty() {
+                return;
+            }
+            let sessions = state.ended_sessions.iter().copied().collect::<Vec<_>>();
+            let mut released = Vec::new();
+            if state.injected_cdp.is_none() {
+                for session in &sessions {
+                    let key = views::agent_profile_dir(&self.config.project_root, *session);
+                    if !state.tabs.values().any(|tab| tab.view_key == key) {
+                        released.extend(state.view_hosts.remove(&key));
+                    }
                 }
-                state.host_crashed = Some("Chrome exited".into());
-                state.host = None;
-                if state.restart_used {
-                    return Err(BrowserError::Backend(
-                        "Chrome crashed twice; not restarting again".into(),
-                    ));
+            }
+            (sessions, released)
+        };
+        drop(released);
+        for session in sessions {
+            match views::remove_agent_profile(&self.config.project_root, session) {
+                Ok(_) => {
+                    lock(&self.state).ended_sessions.remove(&session);
+                    tracing::info!(target: "forge::browser", session = session.0, "removed the ended agent session's browser profile");
                 }
-                state.restart_used = true;
-                state.restart_notice = Some("Chrome crashed and was restarted once".into());
+                Err(error) => {
+                    tracing::debug!(target: "forge::browser", session = session.0, %error, "agent browser profile still in use; retrying later");
+                }
             }
         }
+    }
 
-        let injected_cdp = lock(&self.state).injected_cdp.clone();
-        let mut host = if let Some(cdp) = injected_cdp {
-            let child = lock(&self.state).injected_child.take();
-            Host::injected(cdp, child)
+    fn prune_closed_views(&self) {
+        let mut state = lock(&self.state);
+        let closed = state
+            .view_hosts
+            .iter_mut()
+            .filter_map(|(key, host)| host.closed().then(|| key.clone()))
+            .collect::<Vec<_>>();
+        for key in closed {
+            tracing::info!(target: "forge::browser", profile = %key.display(), "web view browser closed; its tabs are gone");
+            state.view_hosts.remove(&key);
+            state.tabs.retain(|_, tab| tab.view_key != key);
+        }
+        if state.tabs.is_empty() && state.empty_since.is_none() {
+            state.empty_since = Some(Instant::now());
+        }
+    }
+
+    fn view_key(&self, profile: &Path) -> PathBuf {
+        if lock(&self.state).injected_cdp.is_some() {
+            PathBuf::new()
         } else {
-            let binary = self
-                .config
-                .chrome_binary
-                .clone()
-                .ok_or(BrowserError::NotInstalled)?;
-            Host::launch(&self.config.project_root, &binary).await?
+            profile.to_path_buf()
+        }
+    }
+
+    async fn view_link(
+        self: &Arc<Self>,
+        profile: &Path,
+    ) -> Result<Option<Arc<dyn CdpLink>>, BrowserError> {
+        let _starting = self.host_start_lock.lock().await;
+        self.prune_closed_views();
+        let key = self.view_key(profile);
+        let injected = {
+            let state = lock(&self.state);
+            if let Some(host) = state.view_hosts.get(&key) {
+                return Ok(Some(host.cdp.clone()));
+            }
+            state.injected_cdp.clone()
+        };
+        let host = match injected {
+            Some(cdp) => Host::injected(cdp),
+            None => match Host::attach(profile).await? {
+                Some(host) => host,
+                None => return Ok(None),
+            },
         };
         let cdp = host.cdp.clone();
-        crate::actions::send_browser(
+        if let Err(error) = crate::actions::send_browser(
             cdp.as_ref(),
             "Browser.setDownloadBehavior",
             json!({"behavior": policy::download_behavior()}),
         )
-        .await?;
+        .await
+        {
+            tracing::warn!(target: "forge::browser", %error, "web view refused the download policy");
+        }
         crate::actions::send_browser(
             cdp.as_ref(),
             "Target.setDiscoverTargets",
             json!({"discover": true}),
         )
         .await?;
+        let mut host = host;
         host.event_task = Some(spawn_event_pump(self, cdp.clone()));
-        lock(&self.state).host = Some(host);
-        Ok(cdp)
+        tracing::info!(target: "forge::browser", profile = %profile.display(), "attached to the Forge web view over CDP");
+        lock(&self.state).view_hosts.insert(key, host);
+        Ok(Some(cdp))
+    }
+
+    async fn known_view_targets(&self, profile: &Path) -> HashSet<String> {
+        let key = self.view_key(profile);
+        let (mut known, link) = {
+            let state = lock(&self.state);
+            let known = state
+                .tabs
+                .values()
+                .map(|tab| tab.target_id.clone())
+                .collect::<HashSet<_>>();
+            let link = state.view_hosts.get(&key).map(|host| host.cdp.clone());
+            (known, link)
+        };
+        if let Some(link) = link
+            && let Ok(targets) =
+                crate::actions::send_browser(link.as_ref(), "Target.getTargets", json!({})).await
+        {
+            known.extend(views::page_target_ids(&targets));
+        }
+        known
+    }
+
+    async fn create_view_tab(
+        self: &Arc<Self>,
+        host: &dyn ViewHost,
+        owner: TabOwner,
+        initial_url: Option<HttpUrl>,
+    ) -> Result<Arc<TabHandle>, BrowserError> {
+        if !host.attached() {
+            return Err(BrowserError::NoWindow);
+        }
+        let _creating = self.view_create_lock.lock().await;
+        let profile = views::view_profile(&self.config.project_root, owner);
+        let known = self.known_view_targets(&profile).await;
+        let tab_id = {
+            let mut state = lock(&self.state);
+            let id = TabId(state.next_tab);
+            state.next_tab = state.next_tab.saturating_add(1);
+            state.empty_since = None;
+            state.pending_views.insert(id);
+            id
+        };
+        let marker = views::marker_url(tab_id);
+        tracing::info!(target: "forge::browser", tab = tab_id.0, ?owner, profile = %profile.display(), "asking the Forge window for a web view");
+        let result = match host.open_view(tab_id, owner, profile.clone(), marker.clone()) {
+            Ok(()) => {
+                self.attach_view_tab(host, tab_id, owner, &profile, &marker, &known, initial_url)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        {
+            let mut state = lock(&self.state);
+            state.pending_views.remove(&tab_id);
+            state.view_failures.remove(&tab_id);
+        }
+        if result.is_err() {
+            host.close_view(tab_id);
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn attach_view_tab(
+        self: &Arc<Self>,
+        host: &dyn ViewHost,
+        tab_id: TabId,
+        owner: TabOwner,
+        profile: &Path,
+        marker: &str,
+        known: &HashSet<String>,
+        initial_url: Option<HttpUrl>,
+    ) -> Result<Arc<TabHandle>, BrowserError> {
+        let deadline = Instant::now() + VIEW_WAIT;
+        let mut last_error = None;
+        let (cdp, target_id) = loop {
+            if let Some(message) = lock(&self.state).view_failures.remove(&tab_id) {
+                return Err(BrowserError::Backend(message));
+            }
+            if !host.attached() {
+                return Err(BrowserError::NoWindow);
+            }
+            match self.view_link(profile).await {
+                Ok(Some(cdp)) => {
+                    let targets =
+                        crate::actions::send_browser(cdp.as_ref(), "Target.getTargets", json!({}))
+                            .await?;
+                    if let Some(target) = views::find_view_target(&targets, marker, known) {
+                        break (cdp, target);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => last_error = Some(error),
+            }
+            if Instant::now() >= deadline {
+                return Err(last_error.unwrap_or_else(|| {
+                    BrowserError::Backend(
+                        "the Forge window did not open the browser view in time".into(),
+                    )
+                }));
+            }
+            tokio::time::sleep(VIEW_POLL).await;
+        };
+        let attached = crate::actions::send_browser(
+            cdp.as_ref(),
+            "Target.attachToTarget",
+            json!({"targetId": target_id, "flatten": true}),
+        )
+        .await?;
+        let session = CdpSession(
+            attached
+                .get("sessionId")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| BrowserError::Backend("attachToTarget returned no session".into()))?
+                .to_owned(),
+        );
+        let tab = Arc::new(TabHandle::new(
+            tab_id,
+            owner,
+            session,
+            target_id,
+            cdp.clone(),
+            self.view_key(profile),
+        ));
+        self.initialize_tab(cdp.as_ref(), &tab).await?;
+        lock(&self.state).tabs.insert(tab_id, tab.clone());
+        tracing::info!(target: "forge::browser", tab = tab_id.0, target = %tab.target_id, "web view attached as a browser tab");
+        if let Some(url) = initial_url {
+            crate::actions::navigate(
+                cdp.as_ref(),
+                &tab.cdp_session,
+                url.as_str(),
+                self.config.settle_quiet,
+            )
+            .await?;
+            lock(&tab.state).url = url.as_str().to_owned();
+        }
+        Ok(tab)
     }
 
     async fn ensure_agent_tab(
         self: &Arc<Self>,
         session: SessionId,
     ) -> Result<Arc<TabHandle>, BrowserError> {
+        self.prune_closed_views();
         if let Some(tab) = lock(&self.state)
             .tabs
             .values()
@@ -765,7 +888,10 @@ impl ServiceInner {
         {
             return Ok(tab);
         }
-        let tab = self.create_tab(TabOwner::Agent { session }, None).await?;
+        let owner = TabOwner::Agent { session };
+        lock(&self.state).ended_sessions.remove(&session);
+        let host = self.config.view_host.clone();
+        let tab = self.create_view_tab(host.as_ref(), owner, None).await?;
         let pending = lock(&self.state)
             .pending_steer
             .remove(&session)
@@ -776,83 +902,6 @@ impl ServiceInner {
                 tab_state.steer.push_back(text);
             }
         }
-        Ok(tab)
-    }
-
-    async fn create_tab(
-        self: &Arc<Self>,
-        owner: TabOwner,
-        initial_url: Option<HttpUrl>,
-    ) -> Result<Arc<TabHandle>, BrowserError> {
-        let cdp = self.ensure_host().await?;
-        let browser_context_id = if matches!(owner, TabOwner::Agent { .. }) {
-            let context = crate::actions::send_browser(
-                cdp.as_ref(),
-                "Target.createBrowserContext",
-                json!({}),
-            )
-            .await?;
-            Some(
-                context
-                    .get("browserContextId")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| {
-                        BrowserError::Backend("createBrowserContext returned no id".into())
-                    })?
-                    .to_owned(),
-            )
-        } else {
-            None
-        };
-        let url = initial_url
-            .as_ref()
-            .map(|url| url.as_str().to_owned())
-            .unwrap_or_else(|| "about:blank".into());
-        let mut target_params = json!({"url": url});
-        if let Some(context) = &browser_context_id {
-            target_params["browserContextId"] = serde_json::Value::String(context.clone());
-        }
-        let target =
-            crate::actions::send_browser(cdp.as_ref(), "Target.createTarget", target_params)
-                .await?;
-        let target_id = target
-            .get("targetId")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| BrowserError::Backend("createTarget returned no id".into()))?
-            .to_owned();
-        let attached = crate::actions::send_browser(
-            cdp.as_ref(),
-            "Target.attachToTarget",
-            json!({"targetId": target_id, "flatten": true}),
-        )
-        .await?;
-        let session = CdpSession(
-            attached
-                .get("sessionId")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| BrowserError::Backend("attachToTarget returned no session".into()))?
-                .to_owned(),
-        );
-        let tab_id = {
-            let mut state = lock(&self.state);
-            let id = TabId(state.next_tab);
-            state.next_tab = state.next_tab.saturating_add(1);
-            state.empty_since = None;
-            id
-        };
-        let tab = Arc::new(TabHandle::new(
-            tab_id,
-            owner,
-            session,
-            target_id,
-            browser_context_id,
-        ));
-        self.initialize_tab(cdp.as_ref(), &tab).await?;
-        if let Some(url) = initial_url {
-            let mut state = lock(&tab.state);
-            state.url = url.as_str().to_owned();
-        }
-        lock(&self.state).tabs.insert(tab_id, tab.clone());
         Ok(tab)
     }
 
@@ -935,7 +984,7 @@ impl ServiceInner {
         tab: &Arc<TabHandle>,
         call: BrowserCall,
     ) -> Result<BrowserReply, BrowserError> {
-        let cdp = self.cdp_if_running()?;
+        let cdp = tab.cdp.clone();
         let cdp = cdp.as_ref();
         match call {
             BrowserCall::Navigate { url } => {
@@ -1181,7 +1230,6 @@ impl ServiceInner {
                         },
                     );
                 }
-                let restart = lock(&self.state).restart_notice.take();
                 let user_drove = {
                     let mut state = lock(&tab.state);
                     if state.user_drove {
@@ -1192,9 +1240,6 @@ impl ServiceInner {
                     }
                 };
                 let mut notes = Vec::new();
-                if let Some(note) = restart {
-                    notes.push(note);
-                }
                 if let Some(note) = user_drove {
                     notes.push(note);
                 }
@@ -1231,7 +1276,7 @@ impl ServiceInner {
         if lock(&tab.state).screencast_active {
             return Ok(());
         }
-        let cdp = self.cdp_if_running()?;
+        let cdp = tab.cdp.clone();
         let hint = lock(&tab.state).viewport;
         crate::actions::send(
             cdp.as_ref(),
@@ -1254,15 +1299,13 @@ impl ServiceInner {
         if !lock(&tab.state).screencast_active {
             return;
         }
-        if let Ok(cdp) = self.cdp_if_running() {
-            let _ = crate::actions::send(
-                cdp.as_ref(),
-                &tab.cdp_session,
-                "Page.stopScreencast",
-                json!({}),
-            )
-            .await;
-        }
+        let _ = crate::actions::send(
+            tab.cdp.as_ref(),
+            &tab.cdp_session,
+            "Page.stopScreencast",
+            json!({}),
+        )
+        .await;
         lock(&tab.state).screencast_active = false;
     }
 
@@ -1517,6 +1560,24 @@ impl ServiceInner {
         }
     }
 
+    async fn history_has_back(cdp: &dyn CdpLink, tab: &TabHandle) -> bool {
+        crate::actions::send(
+            cdp,
+            &tab.cdp_session,
+            "Page.getNavigationHistory",
+            json!({}),
+        )
+        .await
+        .ok()
+        .and_then(|history| {
+            history
+                .get("currentIndex")
+                .and_then(serde_json::Value::as_i64)
+        })
+        .unwrap_or(0)
+            > 0
+    }
+
     async fn handle_page_event(
         &self,
         cdp: &dyn CdpLink,
@@ -1531,7 +1592,10 @@ impl ServiceInner {
                 changed = true;
             }
             "Page.loadEventFired" => {
-                lock(&tab.state).loading = false;
+                let can_back = Self::history_has_back(cdp, tab).await;
+                let mut state = lock(&tab.state);
+                state.loading = false;
+                state.can_back = can_back;
                 changed = true;
             }
             "Page.frameNavigated" => {
@@ -1553,21 +1617,7 @@ impl ServiceInner {
                         state.refs.invalidate();
                         state.snapshot_targets.clear();
                     }
-                    let can_back = crate::actions::send(
-                        cdp,
-                        &tab.cdp_session,
-                        "Page.getNavigationHistory",
-                        json!({}),
-                    )
-                    .await
-                    .ok()
-                    .and_then(|history| {
-                        history
-                            .get("currentIndex")
-                            .and_then(serde_json::Value::as_i64)
-                    })
-                    .unwrap_or(0)
-                        > 0;
+                    let can_back = Self::history_has_back(cdp, tab).await;
                     lock(&tab.state).can_back = can_back;
                     changed = true;
                 }
@@ -1630,6 +1680,20 @@ impl ServiceInner {
     async fn handle_cdp_event(self: &Arc<Self>, cdp: &dyn CdpLink, event: CdpEvent) {
         if event.method == "Target.targetCreated" {
             let _ = self.handle_popup(cdp, &event.params).await;
+            return;
+        }
+        if event.method == "Target.targetDestroyed" {
+            if let Some(target_id) = event
+                .params
+                .get("targetId")
+                .and_then(serde_json::Value::as_str)
+            {
+                let mut state = lock(&self.state);
+                state.tabs.retain(|_, tab| tab.target_id != target_id);
+                if state.tabs.is_empty() && state.empty_since.is_none() {
+                    state.empty_since = Some(Instant::now());
+                }
+            }
             return;
         }
         if event.method == "Target.targetInfoChanged" {
@@ -1746,12 +1810,16 @@ fn spawn_idle_watcher(inner: &Arc<ServiceInner>) {
             if lock(&inner.state).shutdown {
                 break;
             }
+            inner.remove_ended_profiles();
             let host = {
                 let mut state = lock(&inner.state);
-                if state.host.is_some() && state.tabs.is_empty() {
+                let idle = !state.view_hosts.is_empty()
+                    && state.tabs.is_empty()
+                    && state.pending_views.is_empty();
+                if idle {
                     let empty_since = state.empty_since.get_or_insert_with(Instant::now);
                     if empty_since.elapsed() >= timeout {
-                        state.host.take()
+                        Some(std::mem::take(&mut state.view_hosts))
                     } else {
                         None
                     }

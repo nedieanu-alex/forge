@@ -1,12 +1,11 @@
 ---
 source: crates/forge-core/src/ipc.rs
-assertion_line: 804
 expression: msgs
 ---
 [
   {
     "t": "welcome",
-    "protocol": 12,
+    "protocol": 14,
     "daemon_pid": 42
   },
   {
@@ -365,6 +364,30 @@ expression: msgs
       "control": "agent",
       "device": "desktop",
       "steer_read_at": null
+    }
+  },
+  {
+    "t": "browser",
+    "sub": 9,
+    "tab": 5,
+    "push": {
+      "push": "open_view",
+      "tab": 5,
+      "owner": {
+        "owner": "agent",
+        "session": 3
+      },
+      "profile": "project/.forge/browser/agents/3",
+      "url": "about:blank#forge-tab-5"
+    }
+  },
+  {
+    "t": "browser",
+    "sub": 9,
+    "tab": 5,
+    "push": {
+      "push": "close_view",
+      "tab": 5
     }
   },
   {

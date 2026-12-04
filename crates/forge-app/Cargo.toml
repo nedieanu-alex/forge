@@ -28,14 +28,15 @@ tracing-appender.workspace = true
 time.workspace = true
 clap.workspace = true
 anyhow.workspace = true
+forge-browser = { path = "../forge-browser" }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 rfd.workspace = true
+wry.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
 forge-engines = { path = "../forge-engines" }
-forge-browser = { path = "../forge-browser" }
 forge-index = { path = "../forge-index", features = ["test-support"] }
 forge-install = { path = "../forge-install" }
 forge-term.workspace = true

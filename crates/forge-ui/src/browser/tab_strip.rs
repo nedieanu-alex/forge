@@ -1,8 +1,19 @@
 use egui::{CornerRadius, CursorIcon, Sense, Stroke, StrokeKind, Ui, vec2};
 use forge_core::browser::Control;
 
+use super::toolbar::display_url;
 use super::{BrowserAction, BrowserOutput, BrowserPane, BrowserTabSegment};
 use crate::theme::{Theme, font_regular};
+
+pub fn tab_label<'a>(title: &'a str, url: &'a str) -> &'a str {
+    if !title.is_empty() && !title.starts_with("about:blank") {
+        return title;
+    }
+    match display_url(url) {
+        "" => "New tab",
+        shown => shown,
+    }
+}
 
 fn fit_label(
     ui: &Ui,
@@ -42,11 +53,7 @@ pub fn show_tab_strip(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &
     let tabs = pane.segment_tabs().into_iter().cloned().collect::<Vec<_>>();
     for tab in tabs {
         let active = pane.selected == Some(tab.id);
-        let label = if tab.title.is_empty() {
-            tab.url.clone()
-        } else {
-            tab.title.clone()
-        };
+        let label = tab_label(&tab.title, &tab.url).to_owned();
         let has_close = pane.segment == BrowserTabSegment::User;
         let close_reserve = if has_close {
             theme.sizes.sidebar_action + theme.space.s8

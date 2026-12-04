@@ -1,12 +1,30 @@
-//! Right panel: current activity, step timeline, steer box and sign-in copy.
-
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
-use forge_core::browser::{StepOutcome, TabOwner};
+use forge_core::browser::{BrowserStep, StepOutcome, TabId, TabOwner};
 
 use super::{BrowserAction, BrowserOutput, BrowserPane, clock_hms, steer_status};
 use crate::theme::{Theme, font_regular, font_semibold};
 
-/// Draw the 330 px right panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepAuthor {
+    Agent,
+    You,
+}
+
+pub fn step_author(step: &BrowserStep) -> StepAuthor {
+    if step.outcome == StepOutcome::User {
+        StepAuthor::You
+    } else {
+        StepAuthor::Agent
+    }
+}
+
+pub fn current_agent_step(steps: &[BrowserStep], tab: TabId) -> Option<&BrowserStep> {
+    steps
+        .iter()
+        .rev()
+        .find(|step| step.tab == tab && step_author(step) == StepAuthor::Agent)
+}
+
 pub fn show_side(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut BrowserOutput) {
     let c = theme.colors;
     let width = ui.max_rect().width();
@@ -27,9 +45,11 @@ pub fn show_side(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
     let current = pane
         .view
         .steps
-        .last()
+        .iter()
+        .rev()
+        .find(|step| step_author(step) == StepAuthor::Agent)
         .map(|step| step.what.clone())
-        .unwrap_or_else(|| "No browser steps yet.".to_owned());
+        .unwrap_or_else(|| "No agent steps yet.".to_owned());
     ui.horizontal(|ui| {
         ui.add_space(theme.space.s16);
         ui.label(
@@ -80,11 +100,27 @@ pub fn show_side(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
                 );
                 ui.painter()
                     .circle_filled(dot.center(), theme.sizes.chip_dot_large / 2.0, color);
-                ui.label(
-                    RichText::new(format!("{} {}", step.tool, step.what))
-                        .font(font_regular(theme.text.dense))
-                        .color(c.text_2),
-                );
+                match step_author(step) {
+                    StepAuthor::Agent => {
+                        ui.label(
+                            RichText::new(format!("{} {}", step.tool, step.what))
+                                .font(font_regular(theme.text.dense))
+                                .color(c.text_2),
+                        );
+                    }
+                    StepAuthor::You => {
+                        ui.label(
+                            RichText::new("You")
+                                .font(font_semibold(theme.text.dense))
+                                .color(c.text),
+                        );
+                        ui.label(
+                            RichText::new(&step.what)
+                                .font(font_regular(theme.text.dense))
+                                .color(c.text_2),
+                        );
+                    }
+                }
             });
             ui.add_space(theme.space.s8);
         }

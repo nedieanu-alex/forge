@@ -12,7 +12,7 @@ use forge_core::ipc_browser::ViewportHint;
 use forge_core::now_ms;
 use tokio::sync::{Notify, mpsc, watch};
 
-use crate::cdp::CdpSession;
+use crate::cdp::{CdpLink, CdpSession};
 use crate::record::Recorder;
 use crate::redact::Redactor;
 use crate::snapshot::SnapshotTarget;
@@ -170,7 +170,8 @@ pub(crate) struct TabHandle {
     pub(crate) owner: TabOwner,
     pub(crate) cdp_session: CdpSession,
     pub(crate) target_id: String,
-    pub(crate) browser_context_id: Option<String>,
+    pub(crate) cdp: Arc<dyn CdpLink>,
+    pub(crate) view_key: std::path::PathBuf,
     pub(crate) state: Mutex<TabState>,
     pub(crate) action_lock: tokio::sync::Mutex<()>,
     pub(crate) control_notify: Notify,
@@ -183,14 +184,16 @@ impl TabHandle {
         owner: TabOwner,
         cdp_session: CdpSession,
         target_id: String,
-        browser_context_id: Option<String>,
+        cdp: Arc<dyn CdpLink>,
+        view_key: std::path::PathBuf,
     ) -> Self {
         TabHandle {
             id,
             owner,
             cdp_session,
             target_id,
-            browser_context_id,
+            cdp,
+            view_key,
             state: Mutex::new(TabState::new(owner)),
             action_lock: tokio::sync::Mutex::new(()),
             control_notify: Notify::new(),

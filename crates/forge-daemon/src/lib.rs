@@ -99,7 +99,7 @@ pub struct DaemonConfig {
     pub busy: BusyCounter,
     /// Engine driver override. `None` uses detected CLIs lazily.
     pub turn_driver: Option<Arc<dyn turns::TurnDriver>>,
-    /// Browser service factory override. `None` launches real Chrome lazily.
+    /// Browser service factory override. `None` attaches to the Forge window's web views.
     pub browser_factory: Option<Arc<dyn browser_wire::BrowserFactory>>,
     /// Fetch the models.dev catalogue while "Update model lists" is on (D134). Only the real
     /// daemon sets this; tests never reach the network.

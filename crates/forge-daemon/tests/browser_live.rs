@@ -1,102 +1,53 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
-//! Live check of the browser `+` path through a real daemon and a real, headless Chrome.
-//! Run by hand: set `FORGE_CFT_INSTALL_ROOT` to an installed Chrome for Testing folder (the
-//! `chrome-for-testing-<version>` directory) and pass `--run-ignored only`.
 
-mod common;
+use std::time::Instant;
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-use common::{config, data_dir, scratch_base, start};
 use forge_core::ipc_browser::{BrowserRequest, BrowserServiceReply};
 use forge_daemon::client::Client;
-use forge_store::{SqliteStore, Store};
 
 #[tokio::test]
-#[ignore = "launches real headless Chrome"]
-async fn live_user_tab_opens_and_shows_in_the_view() {
-    let install = std::path::PathBuf::from(
-        std::env::var_os("FORGE_CFT_INSTALL_ROOT").expect("set FORGE_CFT_INSTALL_ROOT"),
+#[ignore = "opens a tab in the WebView2 of a running Forge window"]
+async fn live_webview_tab_opens_in_the_forge_window_and_answers_cdp() {
+    let data = forge_paths::DataDir::from_flag(std::path::Path::new(
+        &std::env::var_os("FORGE_LIVE_DATA_DIR").expect("set FORGE_LIVE_DATA_DIR"),
+    ))
+    .expect("data dir");
+    let project = forge_core::ProjectId(
+        std::env::var("FORGE_LIVE_PROJECT_ID")
+            .expect("set FORGE_LIVE_PROJECT_ID")
+            .parse()
+            .expect("project id"),
     );
-    let data = data_dir("live-user-tab");
-    let record = serde_json::json!({
-        "version": 1,
-        "entries": [{
-            "name": "chrome-for-testing",
-            "version": forge_browser::pins::CFT_VERSION,
-            "path": install,
-            "size_bytes": 1,
-            "installed_by": {"kind": "user"},
-            "installed_at_ms": 1,
-            "project_root": null,
-            "user_chosen_location": true
-        }]
-    });
-    std::fs::write(
-        data.root().join("installs.json"),
-        serde_json::to_vec_pretty(&record).unwrap(),
-    )
-    .unwrap();
-    let project_root = scratch_base().join(format!("live-user-tab-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&project_root);
-    std::fs::create_dir_all(&project_root).unwrap();
-    let store = Arc::new(SqliteStore::open(&data.db_path()).expect("store"));
-    let project = store
-        .upsert_project(&project_root, "live-user-tab")
-        .expect("project");
-    let _daemon = start(config(&data), store.clone()).await;
-    let client = Client::connect(&data, "live-user-tab")
+    let client = Client::connect(&data, "live-webview-tab")
         .await
-        .expect("client");
-
-    let view = client
-        .browser(
-            None,
-            BrowserRequest::View {
-                project: project.id,
-            },
-        )
-        .await
-        .expect("view reply");
-    println!("view before: {:?}", view.result);
-
+        .expect("connect to the running daemon");
     let started = Instant::now();
-    let opened = tokio::time::timeout(
-        Duration::from_secs(60),
-        client.browser(
-            None,
-            BrowserRequest::OpenUserTab {
-                project: project.id,
-                url: None,
-            },
-        ),
-    )
-    .await
-    .expect("open did not hang")
-    .expect("open reply");
+    let opened = client
+        .browser(None, BrowserRequest::OpenUserTab { project, url: None })
+        .await
+        .expect("open reply");
     println!("open after {:?}: {:?}", started.elapsed(), opened.result);
     let tab = match opened.result {
         Ok(BrowserServiceReply::Tab { tab }) => tab,
         other => panic!("unexpected open reply: {other:?}"),
     };
-    let view = client
+    let still = client
+        .browser(None, BrowserRequest::Still { tab })
+        .await
+        .expect("still reply");
+    match still.result {
+        Ok(BrowserServiceReply::Still { jpeg }) => {
+            assert!(jpeg.as_slice().starts_with(&[0xFF, 0xD8]), "a JPEG");
+            println!("still: {} bytes", jpeg.as_slice().len());
+        }
+        other => panic!("unexpected still reply: {other:?}"),
+    }
+    let closed = client
         .browser(
             None,
-            BrowserRequest::View {
-                project: project.id,
-            },
+            BrowserRequest::Admin(forge_core::ipc_browser::BrowserAdmin::CloseTab { tab }),
         )
         .await
-        .expect("view reply");
-    println!("view after: {:?}", view.result);
-    match view.result {
-        Ok(BrowserServiceReply::View { view }) => {
-            assert!(
-                view.tabs.iter().any(|row| row.id == tab),
-                "new tab is listed"
-            );
-        }
-        other => panic!("unexpected view reply: {other:?}"),
-    }
+        .expect("close reply");
+    assert!(closed.result.is_ok(), "{closed:?}");
 }

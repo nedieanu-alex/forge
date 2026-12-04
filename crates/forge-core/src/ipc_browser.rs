@@ -1,56 +1,30 @@
-use std::path::PathBuf;
-
 use serde::{Deserialize, Serialize};
 
 use crate::browser::{
     BrowserCall, BrowserError, BrowserInput, BrowserReply, BrowserStep, BrowserTabView,
-    BrowserView, Control, ControlCmd, DevicePreset, HttpUrl, TabId,
+    BrowserView, Control, ControlCmd, DevicePreset, FrameBytes, HttpUrl, TabId,
 };
 use crate::{ProjectId, SessionId};
 
-/// Browser administration operations. Installation never has a default destination: the user
-/// or an agent acting after asking the user must supply one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "admin", rename_all = "snake_case")]
 pub enum BrowserAdmin {
-    /// Plan an install without network or disk writes.
-    InstallPlan {
-        dest: PathBuf,
-    },
-    Install {
-        dest: PathBuf,
-        /// Version the user was shown; must match the pin.
-        version: String,
-        /// Whether the user explicitly confirmed a system-drive destination.
-        c_confirmed: bool,
-        /// Agent session the user approved the install for, when the CLI is used by one.
-        session: Option<SessionId>,
-    },
-    SetEnabled {
-        project: ProjectId,
-        enabled: bool,
-    },
-    CloseTab {
-        tab: TabId,
-    },
+    SetEnabled { project: ProjectId, enabled: bool },
+    CloseTab { tab: TabId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "admin_reply", rename_all = "snake_case")]
 pub enum BrowserAdminReply {
-    Plan {
-        version: String,
-        url: String,
-        size: u64,
-        dest: PathBuf,
-        /// SHA-256 when pinned.
-        sha256: Option<String>,
-    },
-    Installed {
-        version: String,
-        binary: PathBuf,
-    },
     Ok,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryStep {
+    Back,
+    Forward,
+    Reload,
 }
 
 /// Viewport pixel size the UI wants screencast frames scaled to.
@@ -67,8 +41,6 @@ pub struct ViewportHint {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "browser_op", rename_all = "snake_case")]
 pub enum BrowserRequest {
-    /// Daemon-wide install status. This is the `forge browser status` operation.
-    Status,
     View {
         project: ProjectId,
     },
@@ -88,6 +60,10 @@ pub enum BrowserRequest {
     Navigate {
         tab: TabId,
         url: HttpUrl,
+    },
+    History {
+        tab: TabId,
+        step: HistoryStep,
     },
     /// Change device emulation for one tab as a trusted user action.
     SetDevice {
@@ -112,33 +88,26 @@ pub enum BrowserRequest {
         /// Trusted user text.
         text: String,
     },
+    HostViews,
+    ViewFailed {
+        tab: TabId,
+        message: String,
+    },
+    Still {
+        tab: TabId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "browser_r", rename_all = "snake_case")]
 pub enum BrowserServiceReply {
-    Status {
-        installed_version: Option<String>,
-        binary: Option<PathBuf>,
-    },
-    View {
-        view: BrowserView,
-    },
-    Admin {
-        reply: BrowserAdminReply,
-    },
-    Call {
-        reply: BrowserReply,
-    },
-    Control {
-        control: Control,
-    },
-    Tab {
-        tab: TabId,
-    },
-    Subscribed {
-        sub: u64,
-    },
+    View { view: BrowserView },
+    Admin { reply: BrowserAdminReply },
+    Call { reply: BrowserReply },
+    Control { control: Control },
+    Tab { tab: TabId },
+    Subscribed { sub: u64 },
+    Still { jpeg: FrameBytes },
     Ok,
 }
 
@@ -189,9 +158,11 @@ mod tests {
             BrowserRequest::View {
                 project: ProjectId(3),
             },
-            BrowserRequest::Admin(BrowserAdmin::InstallPlan {
-                dest: PathBuf::from("tools"),
-            }),
+            BrowserRequest::Admin(BrowserAdmin::CloseTab { tab: TabId(4) }),
+            BrowserRequest::History {
+                tab: TabId(4),
+                step: HistoryStep::Back,
+            },
             BrowserRequest::AgentCall {
                 call: Box::new(BrowserCall::Navigate { url: url.clone() }),
             },
@@ -206,6 +177,12 @@ mod tests {
                 project: ProjectId(3),
                 url: Some(url),
             },
+            BrowserRequest::HostViews,
+            BrowserRequest::ViewFailed {
+                tab: TabId(5),
+                message: "WebView2 is missing".into(),
+            },
+            BrowserRequest::Still { tab: TabId(5) },
         ];
         insta::assert_json_snapshot!("browser_wire_calls", calls);
 
@@ -215,7 +192,6 @@ mod tests {
                     phase: BrowserPhase::Running { tabs: 1 },
                     tabs: Vec::new(),
                     steps: Vec::new(),
-                    installed_version: Some("158.0.8127.107".into()),
                 },
             }),
         };

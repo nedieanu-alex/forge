@@ -1,37 +1,28 @@
-//! Daemon-side wiring for the browser service: per-project service construction from the
-//! install map, capability-derived agent callers, ephemeral subscription streams and durable
-//! browser facts on the hub.
-
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use forge_browser::NoSignIns;
-use forge_browser::install::{install_chrome, install_plan};
 use forge_browser::service::{BrowserService, BrowserServiceConfig, Caller};
+use forge_browser::{NoSignIns, ViewHost};
 use forge_core::browser::{
-    BrowserAccess, BrowserCall, BrowserError, BrowserInput, BrowserTabView, BrowserView,
-    ControlCmd, HttpUrl, TabId, strip_url_query_and_fragment,
+    BrowserAccess, BrowserCall, BrowserError, BrowserInput, BrowserPush, BrowserTabView,
+    BrowserView, ControlCmd, HttpUrl, TabId, TabOwner, strip_url_query_and_fragment,
 };
 use forge_core::ipc_browser::{
-    BrowserAdmin, BrowserAdminReply, BrowserEvent, TabLifecycle, ViewportHint,
+    BrowserAdmin, BrowserAdminReply, BrowserEvent, HistoryStep, TabLifecycle, ViewportHint,
 };
 use forge_core::{NewEvent, ProjectId, SessionId, Topic};
-use forge_paths::DataDir;
-use forge_paths::install_map::{InstallMap, InstalledBy};
 use forge_store::Store;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::mpsc;
 
 use crate::hub::{EventHub, blocking};
 use crate::hydra_wire::McpCaps;
 
-/// Builds one project browser service. Tests inject a factory backed by `FakeCdp`.
 pub trait BrowserFactory: std::fmt::Debug + Send + Sync + 'static {
     fn build(&self, config: BrowserServiceConfig) -> BrowserService;
 }
 
-/// Production factory. Chrome is still lazy: building the service performs no process or
-/// network work.
 #[derive(Debug, Default)]
 pub struct DefaultBrowserFactory;
 
@@ -41,11 +32,74 @@ impl BrowserFactory for DefaultBrowserFactory {
     }
 }
 
+const VIEW_PUSH_CAP: usize = 64;
+
+#[derive(Debug, Default)]
+pub struct ViewHosts {
+    windows: Mutex<Vec<mpsc::Sender<BrowserPush>>>,
+}
+
+impl ViewHosts {
+    pub fn attach(&self) -> mpsc::Receiver<BrowserPush> {
+        let (tx, rx) = mpsc::channel(VIEW_PUSH_CAP);
+        let mut windows = lock(&self.windows);
+        windows.retain(|window| !window.is_closed());
+        windows.push(tx);
+        tracing::info!(target: "forge::browser", windows = windows.len(), "Forge window hosts browser views");
+        rx
+    }
+
+    fn live(&self) -> Vec<mpsc::Sender<BrowserPush>> {
+        let mut windows = lock(&self.windows);
+        windows.retain(|window| !window.is_closed());
+        windows.clone()
+    }
+}
+
+impl ViewHost for ViewHosts {
+    fn attached(&self) -> bool {
+        !self.live().is_empty()
+    }
+
+    fn open_view(
+        &self,
+        tab: TabId,
+        owner: TabOwner,
+        profile: PathBuf,
+        url: String,
+    ) -> Result<(), BrowserError> {
+        let push = BrowserPush::OpenView {
+            tab,
+            owner,
+            profile,
+            url,
+        };
+        for window in self.live().iter().rev() {
+            match window.try_send(push.clone()) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    return Err(BrowserError::Backend(
+                        "the Forge window is busy; try again".into(),
+                    ));
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
+            }
+        }
+        Err(BrowserError::NoWindow)
+    }
+
+    fn close_view(&self, tab: TabId) {
+        for window in self.live() {
+            let _ = window.try_send(BrowserPush::CloseView { tab });
+        }
+    }
+}
+
 struct ServicesInner {
-    data: DataDir,
     store: Arc<dyn Store>,
     hub: Arc<EventHub>,
     factory: Arc<dyn BrowserFactory>,
+    views: Arc<ViewHosts>,
     services: AsyncMutex<HashMap<ProjectId, BrowserService>>,
     tabs: Mutex<HashMap<TabId, ProjectId>>,
     published_steps: Mutex<HashMap<ProjectId, u64>>,
@@ -76,19 +130,17 @@ fn durable_tab_row(row: &BrowserTabView) -> BrowserTabView {
 }
 
 impl BrowserServices {
-    /// Construct the collection. No Chrome process starts here.
     pub fn new(
-        data: DataDir,
         store: Arc<dyn Store>,
         hub: Arc<EventHub>,
         factory: Option<Arc<dyn BrowserFactory>>,
     ) -> Self {
         Self {
             inner: Arc::new(ServicesInner {
-                data,
                 store,
                 hub,
                 factory: factory.unwrap_or_else(|| Arc::new(DefaultBrowserFactory)),
+                views: Arc::new(ViewHosts::default()),
                 services: AsyncMutex::new(HashMap::new()),
                 tabs: Mutex::new(HashMap::new()),
                 published_steps: Mutex::new(HashMap::new()),
@@ -108,30 +160,6 @@ impl BrowserServices {
             .ok_or_else(|| BrowserError::Refused("browser project not found".into()))
     }
 
-    fn installed_chrome(&self) -> (Option<PathBuf>, Option<String>) {
-        let Ok(map) = InstallMap::open(&self.inner.data) else {
-            return (None, None);
-        };
-        let Some(record) = map
-            .list()
-            .iter()
-            .rev()
-            .find(|entry| entry.name == "chrome-for-testing")
-        else {
-            return (None, None);
-        };
-        let Some(pin) = forge_browser::pins::current_pin() else {
-            return (None, record.version.clone());
-        };
-        let binary = record.path.join(pin.binary_rel);
-        if binary.is_file() {
-            (Some(binary), record.version.clone())
-        } else {
-            (None, record.version.clone())
-        }
-    }
-
-    /// Get or lazily construct the service for one project. Construction itself is local-only.
     pub async fn service(&self, project: ProjectId) -> Result<BrowserService, BrowserError> {
         if let Some(service) = self.inner.services.lock().await.get(&project).cloned() {
             return Ok(service);
@@ -141,14 +169,9 @@ impl BrowserServices {
         if let Some(service) = services.get(&project) {
             return Ok(service.clone());
         }
-        let (chrome_binary, installed_version) = self.installed_chrome();
         let tab_base = (project.0.max(0) as u64).saturating_mul(1_u64 << 32);
-        let mut config = BrowserServiceConfig::new(project, root.clone(), chrome_binary)
-            .with_data_dir(self.inner.data.root().to_path_buf())
+        let config = BrowserServiceConfig::new(project, root.clone(), self.inner.views.clone())
             .with_tab_base(tab_base);
-        if let Some(version) = installed_version {
-            config = config.with_installed_version(version);
-        }
         let service = self.inner.factory.build(config);
         services.insert(project, service.clone());
         Ok(service)
@@ -168,11 +191,6 @@ impl BrowserServices {
             .ok_or_else(|| BrowserError::Refused("browser tab not found".into()))
     }
 
-    pub fn status(&self) -> (Option<String>, Option<PathBuf>) {
-        let (binary, version) = self.installed_chrome();
-        (version, binary)
-    }
-
     /// Current view, also refreshing the daemon's tab-to-project index.
     pub async fn view(&self, project: ProjectId) -> Result<BrowserView, BrowserError> {
         let service = self.service(project).await?;
@@ -181,34 +199,8 @@ impl BrowserServices {
         Ok(view)
     }
 
-    /// Browser administration. Install is explicit and global; feature and tab mutations are
-    /// routed to the owning project service.
     pub async fn admin(&self, admin: BrowserAdmin) -> Result<BrowserAdminReply, BrowserError> {
         match admin {
-            BrowserAdmin::InstallPlan { dest } => install_plan(dest),
-            BrowserAdmin::Install {
-                dest,
-                version,
-                c_confirmed,
-                session,
-            } => {
-                if version != forge_browser::pins::CFT_VERSION {
-                    return Err(BrowserError::Refused(format!(
-                        "install version {version} does not match pinned {}",
-                        forge_browser::pins::CFT_VERSION
-                    )));
-                }
-                let installed_by = match session {
-                    Some(session) => InstalledBy::Agent {
-                        session: session.0.to_string(),
-                    },
-                    None => InstalledBy::User,
-                };
-                let reply =
-                    install_chrome(&self.inner.data, dest, c_confirmed, installed_by).await?;
-                self.reset_after_install().await;
-                Ok(reply)
-            }
             BrowserAdmin::SetEnabled { project, enabled } => {
                 let service = self.service(project).await?;
                 service
@@ -219,21 +211,6 @@ impl BrowserServices {
                 self.close_tab(tab).await?;
                 Ok(BrowserAdminReply::Ok)
             }
-        }
-    }
-
-    async fn reset_after_install(&self) {
-        let services = {
-            let mut guard = self.inner.services.lock().await;
-            guard
-                .drain()
-                .map(|(_, service)| service)
-                .collect::<Vec<_>>()
-        };
-        lock(&self.inner.tabs).clear();
-        lock(&self.inner.published_steps).clear();
-        for service in services {
-            let _ = service.shutdown().await;
         }
     }
 
@@ -322,7 +299,32 @@ impl BrowserServices {
         result
     }
 
-    /// Change one tab's device preset and publish the visible row change.
+    pub async fn history(&self, tab: TabId, step: HistoryStep) -> Result<(), BrowserError> {
+        let project = self.project_for_tab(tab)?;
+        let service = self.service(project).await?;
+        let before = service.view();
+        let result = service.history(tab, step).await;
+        let after = service.view();
+        self.publish_diff(project, &before, &after).await;
+        result
+    }
+
+    pub async fn end_session(&self, project: ProjectId, session: SessionId) {
+        let Some(service) = self.inner.services.lock().await.get(&project).cloned() else {
+            let Ok(root) = self.project_root(project).await else {
+                return;
+            };
+            if let Err(err) = forge_browser::views::remove_agent_profile(&root, session) {
+                tracing::debug!(%err, session = session.0, "agent browser profile not removed");
+            }
+            return;
+        };
+        let before = service.view();
+        service.end_session(session).await;
+        let after = service.view();
+        self.publish_diff(project, &before, &after).await;
+    }
+
     pub async fn set_device(
         &self,
         tab: TabId,
@@ -374,6 +376,30 @@ impl BrowserServices {
         let project = self.project_for_tab(tab)?;
         let service = self.service(project).await?;
         service.subscribe(tab, hint).await
+    }
+
+    pub fn host_views(&self) -> mpsc::Receiver<BrowserPush> {
+        self.inner.views.attach()
+    }
+
+    pub async fn view_failed(&self, tab: TabId, message: String) {
+        tracing::warn!(target: "forge::browser", tab = tab.0, %message, "the Forge window could not open a browser view");
+        let services = self
+            .inner
+            .services
+            .lock()
+            .await
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for service in services {
+            service.view_failed(tab, message.clone());
+        }
+    }
+
+    pub async fn still(&self, tab: TabId) -> Result<Vec<u8>, BrowserError> {
+        let project = self.project_for_tab(tab)?;
+        self.service(project).await?.still(tab).await
     }
 
     /// Stop every project browser. Agent turns are independent and are not interrupted.
@@ -494,10 +520,10 @@ mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
 
     use super::*;
-    use forge_browser::{FakeCdp, NoSignIns};
+    use forge_browser::{FakeCdp, FakeViews, NoSignIns};
     use forge_core::browser::{BrowserAccess, BrowserCall, HttpUrl};
+    use forge_paths::DataDir;
     use forge_store::SqliteStore;
-    use serde_json::json;
 
     struct FakeFactory {
         fake: Arc<FakeCdp>,
@@ -511,17 +537,12 @@ mod tests {
 
     impl BrowserFactory for FakeFactory {
         fn build(&self, config: BrowserServiceConfig) -> BrowserService {
-            BrowserService::with_cdp(config, self.fake.clone(), Arc::new(NoSignIns))
+            BrowserService::with_cdp(
+                config.with_view_host(FakeViews::new(self.fake.clone())),
+                self.fake.clone(),
+                Arc::new(NoSignIns),
+            )
         }
-    }
-
-    fn queue_agent_tab(fake: &FakeCdp) {
-        fake.respond_for(
-            "Target.createBrowserContext",
-            json!({"browserContextId":"ctx-test"}),
-        );
-        fake.respond_for("Target.createTarget", json!({"targetId":"target-test"}));
-        fake.respond_for("Target.attachToTarget", json!({"sessionId":"cdp-test"}));
     }
 
     fn harness() -> (
@@ -541,8 +562,8 @@ mod tests {
             .expect("project");
         let fake = Arc::new(FakeCdp::new());
         let hub = Arc::new(EventHub::new(store.clone(), 16));
+        drop(data);
         let services = BrowserServices::new(
-            data,
             store.clone(),
             hub,
             Some(Arc::new(FakeFactory { fake: fake.clone() })),
@@ -567,39 +588,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn steps_publish_after_reinstall() {
-        let (_temp, fake, services, project, store) = harness();
-        queue_agent_tab(&fake);
-        queue_agent_tab(&fake);
-        navigate(&services, project, "https://example.com/one").await;
-        services.reset_after_install().await;
-        navigate(&services, project, "https://example.com/two").await;
-
-        let events = store
-            .events_after(None, Some(&Topic::project(project)), 100)
-            .expect("events");
-        let steps = events
-            .iter()
-            .filter(|event| event.kind == "browser.step")
-            .count();
-        assert_eq!(steps, 2, "events: {events:?}");
-    }
-
-    fn queue_user_tab(fake: &FakeCdp) {
-        fake.respond_for(
-            "Target.createTarget",
-            json!({"targetId":"user-target-test"}),
-        );
-        fake.respond_for(
-            "Target.attachToTarget",
-            json!({"sessionId":"cdp-user-test"}),
-        );
-    }
-
-    #[tokio::test]
     async fn durable_user_step_strips_url_query() {
-        let (_temp, fake, services, project, store) = harness();
-        queue_user_tab(&fake);
+        let (_temp, _fake, services, project, store) = harness();
         let tab = services
             .open_user_tab(project, None)
             .await
@@ -629,8 +619,7 @@ mod tests {
 
     #[tokio::test]
     async fn durable_tab_event_strips_url_query() {
-        let (_temp, fake, services, project, store) = harness();
-        queue_agent_tab(&fake);
+        let (_temp, _fake, services, project, store) = harness();
         navigate(
             &services,
             project,

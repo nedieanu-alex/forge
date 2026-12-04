@@ -1,86 +1,82 @@
-//! Browser toolbar: live/control state, address, device presets and control commands.
-
-use egui::{CornerRadius, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
-use forge_core::browser::{Control, ControlCmd, DevicePreset, HttpUrl};
+use egui::{CornerRadius, CursorIcon, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
+use forge_core::browser::{Control, DevicePreset, HttpUrl, TabId};
+use forge_core::ipc_browser::HistoryStep;
 
 use super::{BrowserAction, BrowserOutput, BrowserPane, BrowserTabSegment};
-use crate::theme::{Theme, font_medium, font_regular, font_semibold};
+use crate::icons::{self, Icon};
+use crate::theme::{Theme, font_regular};
 
-/// Buttons available in one control state. Labels swap while the button positions stay stable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ControlButtons {
-    pub pause_resume: Option<(&'static str, ControlCmd)>,
-    pub takeover_handback: Option<(&'static str, ControlCmd)>,
-    pub stop: bool,
-    pub restart: bool,
-}
-
-/// Pure control-state to button table.
-pub fn control_buttons(control: Control) -> ControlButtons {
-    match control {
-        Control::Agent => ControlButtons {
-            pause_resume: Some(("❚❚ Pause", ControlCmd::Pause)),
-            takeover_handback: Some(("Take over", ControlCmd::TakeOver)),
-            stop: true,
-            restart: false,
-        },
-        Control::Paused => ControlButtons {
-            pause_resume: Some(("▶ Resume", ControlCmd::Resume)),
-            takeover_handback: Some(("Take over", ControlCmd::TakeOver)),
-            stop: true,
-            restart: false,
-        },
-        Control::User => ControlButtons {
-            pause_resume: None,
-            takeover_handback: Some(("Hand back", ControlCmd::HandBack)),
-            stop: true,
-            restart: false,
-        },
-        Control::Stopped => ControlButtons {
-            pause_resume: None,
-            takeover_handback: None,
-            stop: false,
-            restart: true,
-        },
-    }
-}
-
-pub fn control_label(control: Control) -> &'static str {
-    match control {
-        Control::Agent => "Agent is driving",
-        Control::Paused => "Paused",
-        Control::User => "You are driving",
-        Control::Stopped => "Stopped",
-    }
-}
-
-/// Input is forwarded only after Take over puts the tab in user control.
-pub fn may_forward_input(control: Control) -> bool {
-    control == Control::User
-}
-
-fn button(ui: &mut Ui, theme: &Theme, label: &str, primary: bool, danger: bool) -> egui::Response {
-    let c = theme.colors;
-    let (fill, stroke, text) = if primary {
-        (c.primary_bg, c.primary_bg, c.primary_text)
+pub fn display_url(url: &str) -> &str {
+    if url.starts_with("about:blank") {
+        ""
     } else {
-        (
-            c.surface_2,
-            c.border_strong,
-            if danger { c.error } else { c.text },
-        )
+        url
+    }
+}
+
+pub fn typed_address(text: &str) -> Option<HttpUrl> {
+    let text = text.trim();
+    if text.is_empty() || text.contains(char::is_whitespace) {
+        return None;
+    }
+    if text.contains("://") {
+        return HttpUrl::new(text).ok();
+    }
+    let local = ["localhost", "127.0.0.1", "[::1]"].iter().any(|host| {
+        text.strip_prefix(host)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/']))
+    });
+    let scheme = if local { "http" } else { "https" };
+    HttpUrl::new(format!("{scheme}://{text}")).ok()
+}
+
+fn history_button(
+    ui: &mut Ui,
+    theme: &Theme,
+    tab: TabId,
+    icon: Icon,
+    step: HistoryStep,
+    enabled: bool,
+    out: &mut BrowserOutput,
+) {
+    let c = theme.colors;
+    let size = theme.sizes.icon_button;
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(ui.cursor().left(), ui.max_rect().center().y - size / 2.0),
+        vec2(size, size),
+    );
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
     };
-    ui.add(
-        egui::Button::new(
-            RichText::new(label)
-                .font(font_medium(theme.text.small))
-                .color(text),
-        )
-        .fill(fill)
-        .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(CornerRadius::same(theme.radii.r7))
-        .min_size(vec2(0.0, theme.sizes.button)),
-    )
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("browser_history", tab, step)),
+        sense,
+    );
+    let hovered = enabled && response.hovered();
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(theme.radii.r7), c.hover);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let tint = if !enabled {
+        c.text_disabled
+    } else if hovered {
+        c.text_strong
+    } else {
+        c.text_muted
+    };
+    icon.paint(
+        ui,
+        egui::Rect::from_center_size(rect.center(), vec2(theme.space.s16, theme.space.s16)),
+        tint,
+    );
+    if enabled && response.clicked() {
+        out.actions.push(BrowserAction::History { tab, step });
+    }
+    ui.allocate_rect(rect, Sense::hover());
 }
 
 fn device_label(preset: DevicePreset) -> &'static str {
@@ -179,37 +175,47 @@ pub fn show_toolbar(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mu
         );
         return;
     };
-    ui.add_space(theme.space.s14);
-
-    if tab.control == Control::Agent {
-        let font = font_semibold(theme.text.micro);
-        let galley = ui
-            .painter()
-            .layout_no_wrap("● LIVE".to_owned(), font, c.live_text);
-        let height = theme.sizes.browser_badge;
-        let rect = egui::Rect::from_min_size(
-            egui::pos2(ui.cursor().left(), ui.max_rect().center().y - height / 2.0),
-            vec2(galley.size().x + theme.space.s8 * 2.0, height),
-        );
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(theme.radii.r6), c.live_bg);
-        ui.painter().galley(
-            egui::pos2(
-                rect.center().x - galley.size().x / 2.0,
-                rect.center().y - galley.size().y / 2.0,
-            ),
-            galley,
-            c.live_text,
-        );
-        ui.allocate_rect(rect, Sense::hover());
-        ui.add_space(theme.space.s8);
-    }
+    ui.add_space(theme.space.s10);
 
     let editable = pane.segment == BrowserTabSegment::User || tab.control == Control::User;
-    let address_width = (ui.available_width() - theme.sizes.right_panel - theme.sizes.sidebar)
+    let can_back = pane.can_back.get(&tab.id).copied().unwrap_or(true);
+    history_button(
+        ui,
+        theme,
+        tab.id,
+        icons::BACK,
+        HistoryStep::Back,
+        editable && can_back,
+        out,
+    );
+    history_button(
+        ui,
+        theme,
+        tab.id,
+        icons::FORWARD,
+        HistoryStep::Forward,
+        editable,
+        out,
+    );
+    history_button(
+        ui,
+        theme,
+        tab.id,
+        icons::RELOAD,
+        HistoryStep::Reload,
+        editable,
+        out,
+    );
+    ui.add_space(theme.space.s8);
+
+    let shown_url = display_url(&tab.url).to_owned();
+    let address_width = (ui.available_width() - theme.sizes.right_panel + theme.sizes.icon_button)
         .max(theme.sizes.explorer);
     let address_rect = egui::Rect::from_min_size(
-        ui.cursor().min,
+        egui::pos2(
+            ui.cursor().left(),
+            ui.max_rect().center().y - theme.sizes.browser_address / 2.0,
+        ),
         vec2(address_width, theme.sizes.browser_address),
     );
     ui.painter().rect(
@@ -220,9 +226,12 @@ pub fn show_toolbar(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mu
         StrokeKind::Inside,
     );
     if editable {
-        if pane.address_tab != Some(tab.id) {
+        let edit_id = ui.make_persistent_id(("browser_address", tab.id));
+        let editing = ui.memory(|memory| memory.has_focus(edit_id));
+        if pane.address_tab != Some(tab.id) || (pane.address_url != shown_url && !editing) {
             pane.address_tab = Some(tab.id);
-            pane.address_draft = tab.url.clone();
+            pane.address_url.clone_from(&shown_url);
+            pane.address_draft.clone_from(&shown_url);
         }
         let text_rect = address_rect.shrink2(vec2(theme.space.s12, 0.0));
         let mut child = ui.new_child(
@@ -231,19 +240,21 @@ pub fn show_toolbar(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mu
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         let edit = egui::TextEdit::singleline(&mut pane.address_draft)
+            .id(edit_id)
+            .hint_text("Type an address")
             .desired_width(text_rect.width())
             .frame(egui::Frame::NONE)
             .font(egui::TextStyle::Monospace)
             .text_color(c.text_2);
         let response = child.add(edit);
         if response.lost_focus() && child.input(|input| input.key_pressed(egui::Key::Enter)) {
-            match HttpUrl::new(pane.address_draft.trim()) {
-                Ok(url) => {
+            match typed_address(&pane.address_draft) {
+                Some(url) => {
                     pane.blocked_notice = None;
                     out.actions
                         .push(BrowserAction::Navigate { tab: tab.id, url });
                 }
-                Err(_) => {
+                None => {
                     pane.blocked_notice = Some(
                         "That address is blocked. Browser tabs allow only http:// and https://."
                             .to_owned(),
@@ -253,7 +264,7 @@ pub fn show_toolbar(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mu
         }
     } else {
         let font = egui::FontId::monospace(theme.text.dense);
-        let galley = ui.painter().layout_no_wrap(tab.url.clone(), font, c.text_2);
+        let galley = ui.painter().layout_no_wrap(shown_url, font, c.text_2);
         let y = address_rect.center().y - galley.size().y / 2.0;
         ui.painter().galley(
             egui::pos2(address_rect.left() + theme.space.s12, y),
@@ -265,44 +276,4 @@ pub fn show_toolbar(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mu
     ui.add_space(theme.space.s10);
 
     device_segmented(ui, theme, tab.id, tab.device, out);
-    ui.add_space(theme.space.s10);
-    ui.label(
-        RichText::new(control_label(tab.control))
-            .font(font_regular(theme.text.dense))
-            .color(c.text_muted),
-    );
-    ui.add_space(theme.space.s10);
-
-    let buttons = control_buttons(tab.control);
-    if let Some((label, cmd)) = buttons.pause_resume
-        && button(ui, theme, label, false, false).clicked()
-    {
-        out.actions
-            .push(BrowserAction::Control { tab: tab.id, cmd });
-    }
-    if let Some((label, cmd)) = buttons.takeover_handback {
-        ui.add_space(theme.space.s6);
-        if button(ui, theme, label, true, false).clicked() {
-            out.actions
-                .push(BrowserAction::Control { tab: tab.id, cmd });
-        }
-    }
-    if buttons.stop {
-        ui.add_space(theme.space.s6);
-        if button(ui, theme, "Stop", false, true).clicked() {
-            out.actions.push(BrowserAction::Control {
-                tab: tab.id,
-                cmd: ControlCmd::Stop,
-            });
-        }
-    }
-    if buttons.restart {
-        ui.add_space(theme.space.s6);
-        if button(ui, theme, "Resume", true, false).clicked() {
-            out.actions.push(BrowserAction::Control {
-                tab: tab.id,
-                cmd: ControlCmd::Restart,
-            });
-        }
-    }
 }

@@ -9,31 +9,25 @@ use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::thread;
 use std::time::Duration;
 
-use forge_browser::install::install_chrome_archive;
-use forge_browser::pins::{CFT_VERSION, current_pin};
 use forge_browser::service::{BrowserService, BrowserServiceConfig};
-use forge_browser::{FakeCdp, NoSignIns};
+use forge_browser::{FakeCdp, FakeViews, NoSignIns};
 use forge_core::agent::{AgentMode, StartTurn, TurnRow};
 use forge_core::browser::{BrowserInput, Control, TabOwner};
 use forge_core::engine::{
     Capabilities, EngineEvent, EngineKind, EngineSessionId, ResumeToken, TokenUsage, TurnEnd,
 };
 use forge_core::ipc::EngineInfo;
-use forge_core::ipc_browser::{BrowserRequest, BrowserServiceReply};
+use forge_core::ipc_browser::{BrowserRequest, BrowserServiceReply, HistoryStep};
 use forge_core::{ProjectId, SessionId, Topic};
 use forge_daemon::browser_wire::BrowserFactory;
 use forge_daemon::client::{Client, ClientError};
 use forge_daemon::turns::{DrivenTurn, TurnDriver, TurnDriverError, TurnInterrupt};
 use forge_daemon::{DaemonConfig, DaemonError, serve};
 use forge_engines::backend::{BoxFuture, McpAttach, TurnRequest};
-use forge_install::{ArchiveKind, InstallOptions, InstallSource, PinnedArchive};
 use forge_paths::fence::ProcessFence;
-use forge_paths::install_map::InstalledBy;
 use forge_paths::{DataDir, os};
 use forge_store::{SqliteStore, Store};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -89,34 +83,34 @@ fn git(repo: &Path, args: &[&str]) {
     );
 }
 
-struct ConditionalBrowserFactory {
+struct ViewsBrowserFactory {
     fake: Arc<FakeCdp>,
+    views: Arc<FakeViews>,
 }
 
-impl std::fmt::Debug for ConditionalBrowserFactory {
+impl std::fmt::Debug for ViewsBrowserFactory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConditionalBrowserFactory")
+        f.debug_struct("ViewsBrowserFactory")
             .finish_non_exhaustive()
     }
 }
 
-impl BrowserFactory for ConditionalBrowserFactory {
+impl BrowserFactory for ViewsBrowserFactory {
     fn build(&self, config: BrowserServiceConfig) -> BrowserService {
-        if config.chrome_binary.is_some() {
-            BrowserService::with_cdp(config, self.fake.clone(), Arc::new(NoSignIns))
-        } else {
-            BrowserService::new(config, Arc::new(NoSignIns))
-        }
+        BrowserService::with_cdp(
+            config.with_view_host(self.views.clone()),
+            self.fake.clone(),
+            Arc::new(NoSignIns),
+        )
     }
 }
 
 struct Harness {
-    case: PathBuf,
-    root: PathBuf,
     client: Client,
     store: Arc<SqliteStore>,
     driver: Arc<FakeDriver>,
     browser_fake: Arc<FakeCdp>,
+    views: Arc<FakeViews>,
     project: ProjectId,
     session: SessionId,
     stop: oneshot::Sender<()>,
@@ -152,11 +146,13 @@ async fn start_daemon(case: PathBuf, root: PathBuf, session: Option<SessionId>) 
     let store = Arc::new(SqliteStore::open(&data.db_path()).expect("open store"));
     let driver = Arc::new(FakeDriver::new());
     let browser_fake = Arc::new(FakeCdp::new());
+    let views = FakeViews::new(browser_fake.clone());
     let mut config = DaemonConfig::new(data.clone());
     config.idle_exit = None;
     config.turn_driver = Some(driver.clone());
-    config.browser_factory = Some(Arc::new(ConditionalBrowserFactory {
+    config.browser_factory = Some(Arc::new(ViewsBrowserFactory {
         fake: browser_fake.clone(),
+        views: views.clone(),
     }));
     let (stop, stop_rx) = oneshot::channel();
     let serve_store: Arc<dyn Store> = store.clone();
@@ -180,12 +176,11 @@ async fn start_daemon(case: PathBuf, root: PathBuf, session: Option<SessionId>) 
         }
     };
     Harness {
-        case,
-        root,
         client,
         store,
         driver,
         browser_fake,
+        views,
         project: project.id,
         session,
         stop,
@@ -551,8 +546,8 @@ fn run_browser_script(
 ) -> Result<Vec<String>, String> {
     let mut mcp = McpClient::start(attach)?;
     mcp.initialize()?;
-    let result = if prompt.contains("E2E_BROWSER_PREINSTALL") {
-        preinstall_script(&mut mcp)
+    let result = if prompt.contains("E2E_BROWSER_NO_WINDOW") {
+        no_window_script(&mut mcp)
     } else if prompt.contains("E2E_BROWSER_ACCEPTANCE") {
         acceptance_script(&mut mcp, control)
     } else {
@@ -562,19 +557,17 @@ fn run_browser_script(
     result
 }
 
-fn preinstall_script(mcp: &mut McpClient) -> Result<Vec<String>, String> {
+fn no_window_script(mcp: &mut McpClient) -> Result<Vec<String>, String> {
     let err = browser_tool_text(
         mcp,
         "browser_navigate",
         json!({"url":"https://example.com/"}),
     )
-    .expect_err("browser_navigate must fail before install");
-    if !err.contains("Chrome for Testing is not installed")
-        || !err.contains("forge browser install --dest <dir>")
-    {
-        return Err(format!("unguided not-installed error: {err}"));
+    .expect_err("browser_navigate must fail while no Forge window is open");
+    if !err.contains("Open Forge to use the browser") || err.contains("Chrome") {
+        return Err(format!("unguided no-window error: {err}"));
     }
-    Ok(vec!["preinstall guided error observed".to_owned()])
+    Ok(vec!["no-window guided error observed".to_owned()])
 }
 
 fn acceptance_script(mcp: &mut McpClient, control: &ScriptControl) -> Result<Vec<String>, String> {
@@ -612,26 +605,6 @@ fn acceptance_script(mcp: &mut McpClient, control: &ScriptControl) -> Result<Vec
 }
 
 fn queue_acceptance_fixture(fake: &FakeCdp) {
-    fake.respond_for(
-        "Target.createBrowserContext",
-        json!({"browserContextId":"ctx-agent-acceptance"}),
-    );
-    fake.respond_for(
-        "Target.createTarget",
-        json!({"targetId":"target-user-acceptance"}),
-    );
-    fake.respond_for(
-        "Target.createTarget",
-        json!({"targetId":"target-agent-acceptance"}),
-    );
-    fake.respond_for(
-        "Target.attachToTarget",
-        json!({"sessionId":"cdp-user-acceptance"}),
-    );
-    fake.respond_for(
-        "Target.attachToTarget",
-        json!({"sessionId":"cdp-agent-acceptance"}),
-    );
     for _ in 0..2 {
         fake.respond_for(
             "Accessibility.getFullAXTree",
@@ -647,138 +620,6 @@ fn queue_acceptance_fixture(fake: &FakeCdp) {
         "DOM.getContentQuads",
         json!({"quads":[[10.0,20.0,110.0,20.0,110.0,60.0,10.0,60.0]]}),
     );
-}
-
-fn push_u16(out: &mut Vec<u8>, value: u16) {
-    out.extend_from_slice(&value.to_le_bytes());
-}
-
-fn push_u32(out: &mut Vec<u8>, value: u32) {
-    out.extend_from_slice(&value.to_le_bytes());
-}
-
-fn zip_bytes(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut central = Vec::new();
-    for (name, body, mode) in entries {
-        let offset = out.len() as u32;
-        push_u32(&mut out, 0x0403_4b50);
-        push_u16(&mut out, 20);
-        push_u16(&mut out, 0);
-        push_u16(&mut out, 0);
-        push_u16(&mut out, 0);
-        push_u16(&mut out, 0);
-        push_u32(&mut out, 0);
-        push_u32(&mut out, body.len() as u32);
-        push_u32(&mut out, body.len() as u32);
-        push_u16(&mut out, name.len() as u16);
-        push_u16(&mut out, 0);
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(body);
-
-        push_u32(&mut central, 0x0201_4b50);
-        push_u16(&mut central, 20);
-        push_u16(&mut central, 20);
-        push_u16(&mut central, 0);
-        push_u16(&mut central, 0);
-        push_u16(&mut central, 0);
-        push_u16(&mut central, 0);
-        push_u32(&mut central, 0);
-        push_u32(&mut central, body.len() as u32);
-        push_u32(&mut central, body.len() as u32);
-        push_u16(&mut central, name.len() as u16);
-        push_u16(&mut central, 0);
-        push_u16(&mut central, 0);
-        push_u16(&mut central, 0);
-        push_u16(&mut central, 0);
-        push_u32(&mut central, mode << 16);
-        push_u32(&mut central, offset);
-        central.extend_from_slice(name.as_bytes());
-    }
-    let cd_offset = out.len() as u32;
-    let cd_size = central.len() as u32;
-    out.extend_from_slice(&central);
-    push_u32(&mut out, 0x0605_4b50);
-    push_u16(&mut out, 0);
-    push_u16(&mut out, 0);
-    push_u16(&mut out, entries.len() as u16);
-    push_u16(&mut out, entries.len() as u16);
-    push_u32(&mut out, cd_size);
-    push_u32(&mut out, cd_offset);
-    push_u16(&mut out, 0);
-    out
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
-    let mut out = String::new();
-    for byte in digest.as_ref() {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    out
-}
-
-async fn byte_server(bytes: Arc<Vec<u8>>) -> String {
-    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .await
-        .expect("bind loopback");
-    let port = listener.local_addr().expect("addr").port();
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            let bytes = bytes.clone();
-            tokio::spawn(async move {
-                let mut request = vec![0_u8; 8192];
-                let _ = socket.read(&mut request).await;
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\ncontent-type: application/octet-stream\r\nconnection: close\r\n\r\n",
-                    bytes.len()
-                );
-                let _ = socket.write_all(head.as_bytes()).await;
-                let _ = socket.write_all(&bytes).await;
-            });
-        }
-    });
-    format!("http://127.0.0.1:{port}")
-}
-
-async fn install_fake_chrome(data: &DataDir, dest: &Path) -> PathBuf {
-    let pin = current_pin().expect("current platform pin");
-    let binary_rel = pin.binary_rel.replace('\\', "/");
-    let bytes = zip_bytes(&[(&binary_rel, b"fake chrome for testing", 0o100755)]);
-    let archive = PinnedArchive {
-        name: "chrome-for-testing".into(),
-        version: CFT_VERSION.into(),
-        file: pin.file.into(),
-        size: bytes.len() as u64,
-        sha256: Some(sha256_hex(&bytes)),
-        unpacked_max: 1024 * 1024,
-        kind: ArchiveKind::Zip,
-        binary_rel: PathBuf::from(pin.binary_rel),
-    };
-    let base = byte_server(Arc::new(bytes)).await;
-    let source = InstallSource::new(base).expect("loopback source");
-    let outcome = install_chrome_archive(
-        data,
-        &source,
-        &archive,
-        InstallOptions {
-            dest: dest.to_path_buf(),
-            version: CFT_VERSION.into(),
-            c_confirmed: false,
-            installed_by: InstalledBy::User,
-        },
-    )
-    .await
-    .expect("install fake pinned archive");
-    let forge_core::ipc_browser::BrowserAdminReply::Installed { binary, .. } = outcome else {
-        panic!("install returned a non-install reply");
-    };
-    binary
 }
 
 async fn browser_request(client: &Client, request: BrowserRequest) -> BrowserServiceReply {
@@ -809,61 +650,32 @@ fn assert_control(reply: BrowserServiceReply, wanted: Control) {
 }
 
 #[tokio::test]
-async fn browser_e2e_install_open_drive_takeover_stop() {
-    let first = new_harness("install-open-drive-takeover-stop").await;
-    let case = first.case.clone();
-    let root = first.root.clone();
-    let project = first.project;
-    let session = first.session;
-    let status = browser_request(&first.client, BrowserRequest::Status).await;
-    let BrowserServiceReply::Status {
-        installed_version,
-        binary,
-    } = status
-    else {
-        panic!("status request returned {status:?}");
-    };
-    assert_eq!(installed_version, None);
-    assert_eq!(binary, None);
+async fn browser_e2e_open_drive_takeover_stop() {
+    let second = new_harness("open-drive-takeover-stop").await;
+    let project = second.project;
+    let session = second.session;
+    second.views.set_attached(false);
 
-    let preinstall_turn = first
+    let no_window_turn = second
         .client
-        .start_turn(start_build(session, "E2E_BROWSER_PREINSTALL"))
+        .start_turn(start_build(session, "E2E_BROWSER_NO_WINDOW"))
         .await
-        .expect("start preinstall turn");
-    let turn = wait_turn_end(&first.store, session, preinstall_turn).await;
+        .expect("start no-window turn");
+    let turn = wait_turn_end(&second.store, session, no_window_turn).await;
     assert!(matches!(turn.outcome, Some(TurnEnd::Completed { .. })));
     assert!(
-        first
+        second
             .driver
             .control
             .logs()
             .iter()
-            .any(|line| line == "preinstall guided error observed"),
-        "preinstall script failed: {:?}",
-        first.driver.control.logs()
+            .any(|line| line == "no-window guided error observed"),
+        "no-window script failed: {:?}",
+        second.driver.control.logs()
     );
-    first.finish().await;
 
-    let data = DataDir::from_flag(&case.join("data")).expect("data dir");
-    let install_dest = case.join("chosen-tools");
-    let installed_binary = install_fake_chrome(&data, &install_dest).await;
-    assert!(installed_binary.is_file());
-    assert!(install_dest.starts_with(scratch_base()));
-
-    let second = start_daemon(case, root, Some(session)).await;
+    second.views.set_attached(true);
     queue_acceptance_fixture(&second.browser_fake);
-    let status = browser_request(&second.client, BrowserRequest::Status).await;
-    let BrowserServiceReply::Status {
-        installed_version,
-        binary,
-    } = status
-    else {
-        panic!("status request returned {status:?}");
-    };
-    assert_eq!(installed_version.as_deref(), Some(CFT_VERSION));
-    assert_eq!(binary, Some(installed_binary));
-
     let user_tab = browser_request(
         &second.client,
         BrowserRequest::OpenUserTab { project, url: None },
@@ -872,6 +684,26 @@ async fn browser_e2e_install_open_drive_takeover_stop() {
     let BrowserServiceReply::Tab { tab: user_tab } = user_tab else {
         panic!("open user tab returned {user_tab:?}");
     };
+    second.browser_fake.respond_for(
+        "Page.getNavigationHistory",
+        json!({"currentIndex":1,"entries":[{"id":21},{"id":22}]}),
+    );
+    browser_request(
+        &second.client,
+        BrowserRequest::History {
+            tab: user_tab,
+            step: HistoryStep::Back,
+        },
+    )
+    .await;
+    assert!(
+        second.browser_fake.calls().iter().any(|call| {
+            call.method == "Page.navigateToHistoryEntry"
+                && call.session.as_ref() == Some(&FakeViews::session(user_tab))
+                && call.params["entryId"] == 21
+        }),
+        "Back never reached the user's view"
+    );
 
     let acceptance_turn = second
         .client
@@ -973,6 +805,12 @@ async fn browser_e2e_install_open_drive_takeover_stop() {
             "durable step {tool} missing: {steps:?}"
         );
     }
+    assert!(
+        steps.iter().any(|payload| {
+            payload["step"]["tool"] == "browser_back" && payload["step"]["outcome"] == "user"
+        }),
+        "the user's Back is recorded as the user's step: {steps:?}"
+    );
     assert!(
         steps.iter().any(|payload| {
             payload["step"]["tool"] == "browser_snapshot" && payload["step"]["outcome"] == "failed"

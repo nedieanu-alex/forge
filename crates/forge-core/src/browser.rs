@@ -100,7 +100,7 @@ impl Control {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DevicePreset {
-    /// Desktop 1440×900 at DPR 1.
+    /// No emulation: the page fills the pane at the screen's own scale (D153).
     Desktop,
     /// Laptop 1280×800 at DPR 2.
     Laptop,
@@ -494,10 +494,6 @@ pub enum BrowserReply {
 // Adjacent tagging: an internally tagged enum cannot carry `Refused(String)` (D132).
 #[serde(tag = "browser_error", content = "detail", rename_all = "snake_case")]
 pub enum BrowserError {
-    #[error(
-        "Chrome for Testing is not installed. Ask the user where to install it, then run `forge browser install --dest <dir>`, or tell them to press Install in the Agent browser panel."
-    )]
-    NotInstalled,
     #[error("{0}")]
     Refused(String),
     /// The user paused or took over and the wait budget elapsed.
@@ -507,6 +503,8 @@ pub enum BrowserError {
     Stopped,
     #[error("browser backend: {0}")]
     Backend(String),
+    #[error("Open Forge to use the browser")]
+    NoWindow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,7 +523,6 @@ pub struct BrowserView {
     pub tabs: Vec<BrowserTabView>,
     /// Tail of recorded steps.
     pub steps: Vec<BrowserStep>,
-    pub installed_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -554,11 +551,6 @@ pub enum StepOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum BrowserPhase {
-    NotInstalled,
-    Installing {
-        pct: u8,
-    },
-    /// Installed but not running.
     Ready,
     Starting,
     Running {
@@ -666,6 +658,15 @@ pub enum BrowserPush {
     },
     /// Subscriber fell behind and must resubscribe.
     Dropped,
+    OpenView {
+        tab: TabId,
+        owner: TabOwner,
+        profile: PathBuf,
+        url: String,
+    },
+    CloseView {
+        tab: TabId,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -770,7 +771,7 @@ mod tests {
     #[test]
     fn browser_errors_and_device_calls_cross_the_wire() {
         let errors = [
-            BrowserError::NotInstalled,
+            BrowserError::NoWindow,
             BrowserError::Refused("no".into()),
             BrowserError::Paused,
             BrowserError::Stopped,

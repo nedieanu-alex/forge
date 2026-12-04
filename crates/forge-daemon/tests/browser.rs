@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 use common::{config, data_dir, scratch_base, start};
 use forge_browser::cdp::{CdpEvent, CdpSession};
 use forge_browser::service::{BrowserService, BrowserServiceConfig, Caller};
-use forge_browser::{FakeCdp, NoSignIns};
+use forge_browser::{FakeCdp, FakeViews, NoSignIns};
 use forge_core::browser::{BrowserAccess, BrowserCall, BrowserPush, DevicePreset, HttpUrl};
 use forge_core::hydra::McpScope;
-use forge_core::ipc_browser::{BrowserRequest, BrowserServiceReply, ViewportHint};
+use forge_core::ipc_browser::{BrowserRequest, BrowserServiceReply, HistoryStep, ViewportHint};
 use forge_core::{ProjectId, SessionId, Topic};
 use forge_daemon::browser_wire::{BrowserFactory, BrowserServices};
 use forge_daemon::client::Client;
@@ -32,7 +32,11 @@ impl std::fmt::Debug for Factory {
 
 impl BrowserFactory for Factory {
     fn build(&self, config: BrowserServiceConfig) -> BrowserService {
-        BrowserService::with_cdp(config, self.fake.clone(), Arc::new(NoSignIns))
+        BrowserService::with_cdp(
+            config.with_view_host(FakeViews::new(self.fake.clone())),
+            self.fake.clone(),
+            Arc::new(NoSignIns),
+        )
     }
 }
 
@@ -46,26 +50,6 @@ fn root(name: &str) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     root
-}
-
-fn queue_agent_tab(fake: &FakeCdp) {
-    fake.respond_for(
-        "Target.createBrowserContext",
-        json!({"browserContextId":"ctx-daemon"}),
-    );
-    fake.respond_for("Target.createTarget", json!({"targetId":"target-daemon"}));
-    fake.respond_for("Target.attachToTarget", json!({"sessionId":"cdp-daemon"}));
-}
-
-fn queue_user_tab(fake: &FakeCdp) {
-    fake.respond_for(
-        "Target.createTarget",
-        json!({"targetId":"user-target-daemon"}),
-    );
-    fake.respond_for(
-        "Target.attachToTarget",
-        json!({"sessionId":"cdp-user-daemon"}),
-    );
 }
 
 fn caller(access: BrowserAccess) -> Caller {
@@ -97,7 +81,8 @@ async fn agent_session_comes_from_cap_not_params() {
     let data = data_dir("cap-caller");
     let store: Arc<dyn Store> = Arc::new(SqliteStore::open(&data.db_path()).expect("store"));
     let hub = Arc::new(EventHub::new(store.clone(), 16));
-    let services = BrowserServices::new(data.clone(), store, hub, None);
+    drop(data);
+    let services = BrowserServices::new(store, hub, None);
     let caps = McpCaps::default();
     let cap = caps.mint(
         SessionId(42),
@@ -124,7 +109,6 @@ async fn user_navigate_and_device_requests_cross_ipc() {
         .upsert_project(&project_root, "user-navigate-ipc")
         .expect("project");
     let fake = Arc::new(FakeCdp::new());
-    queue_user_tab(&fake);
     let mut daemon_config = config(&data);
     daemon_config.browser_factory = Some(Arc::new(Factory { fake: fake.clone() }));
     let daemon = start(daemon_config, store.clone()).await;
@@ -169,6 +153,24 @@ async fn user_navigate_and_device_requests_cross_ipc() {
         .await
         .expect("device reply");
     assert!(matches!(device.result, Ok(BrowserServiceReply::Ok)));
+    let reloaded = client
+        .browser(
+            None,
+            BrowserRequest::History {
+                tab,
+                step: HistoryStep::Reload,
+            },
+        )
+        .await
+        .expect("history reply");
+    assert!(matches!(reloaded.result, Ok(BrowserServiceReply::Ok)));
+    assert_eq!(
+        fake.calls()
+            .iter()
+            .filter(|call| call.method == "Page.reload")
+            .count(),
+        1
+    );
 
     let navigations = fake
         .calls()
@@ -198,14 +200,8 @@ async fn browser_steps_replay_to_late_client() {
         .upsert_project(&project_root, "step-replay")
         .expect("project");
     let fake = Arc::new(FakeCdp::new());
-    queue_agent_tab(&fake);
     let hub = Arc::new(EventHub::new(store.clone(), 16));
-    let services = BrowserServices::new(
-        data.clone(),
-        store.clone(),
-        hub,
-        Some(Arc::new(Factory { fake })),
-    );
+    let services = BrowserServices::new(store.clone(), hub, Some(Arc::new(Factory { fake })));
     navigate(&services, project.id, BrowserAccess::Full).await;
 
     let daemon = start(config(&data), store.clone()).await;
@@ -235,10 +231,8 @@ async fn frames_never_reach_the_hub_store() {
         .upsert_project(&project_root, "frames-store")
         .expect("project");
     let fake = Arc::new(FakeCdp::live());
-    queue_agent_tab(&fake);
     let hub = Arc::new(EventHub::new(store.clone(), 16));
     let services = BrowserServices::new(
-        data.clone(),
         store.clone(),
         hub,
         Some(Arc::new(Factory { fake: fake.clone() })),
@@ -256,7 +250,7 @@ async fn frames_never_reach_the_hub_store() {
         .await
         .expect("subscribe");
     fake.push_event(CdpEvent {
-        session: Some(CdpSession("cdp-daemon".into())),
+        session: Some(FakeViews::session(tab)),
         method: "Page.screencastFrame".into(),
         params: json!({"data":"aGVsbG8=","sessionId":1,"metadata":{"deviceWidth":800,"deviceHeight":600}}),
     });
@@ -332,4 +326,274 @@ async fn browser_error_reply_arrives_and_the_connection_survives() {
         .await
         .expect("the same connection still answers");
     assert!(matches!(view.result, Ok(BrowserServiceReply::View { .. })));
+}
+
+struct ViewsFactory {
+    fake: Arc<FakeCdp>,
+}
+
+impl std::fmt::Debug for ViewsFactory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewsFactory").finish_non_exhaustive()
+    }
+}
+
+impl BrowserFactory for ViewsFactory {
+    fn build(&self, config: BrowserServiceConfig) -> BrowserService {
+        BrowserService::with_cdp(config, self.fake.clone(), Arc::new(NoSignIns))
+    }
+}
+
+fn answer_view(fake: &FakeCdp, push: &BrowserPush, target: &str, session: &str) {
+    let BrowserPush::OpenView { url, .. } = push else {
+        panic!("expected OpenView, got {push:?}");
+    };
+    fake.respond_for(
+        "Target.getTargets",
+        json!({"targetInfos": [{"targetId": target, "type": "page", "url": url}]}),
+    );
+    fake.respond_for("Target.attachToTarget", json!({"sessionId": session}));
+}
+
+fn views_harness(name: &str) -> (Arc<FakeCdp>, BrowserServices, ProjectId, std::path::PathBuf) {
+    let data = data_dir(name);
+    let store: Arc<dyn Store> = Arc::new(SqliteStore::open(&data.db_path()).expect("store"));
+    let project_root = root(name);
+    let project = store.upsert_project(&project_root, name).expect("project");
+    let fake = Arc::new(FakeCdp::new());
+    let hub = Arc::new(EventHub::new(store.clone(), 16));
+    let services = BrowserServices::new(
+        store,
+        hub,
+        Some(Arc::new(ViewsFactory { fake: fake.clone() })),
+    );
+    (fake, services, project.id, project_root)
+}
+
+#[tokio::test]
+async fn agent_tab_opens_a_window_view_in_its_own_profile_and_attaches_to_it() {
+    let (fake, services, project, project_root) = views_harness("agent-view");
+    let mut window = services.host_views();
+    let window_fake = fake.clone();
+    let opened = tokio::spawn(async move {
+        let push = window.recv().await.expect("OpenView push");
+        answer_view(&window_fake, &push, "view-target", "view-session");
+        (push, window)
+    });
+
+    navigate(&services, project, BrowserAccess::Full).await;
+
+    let (push, _window) = opened.await.expect("window task");
+    let BrowserPush::OpenView {
+        tab,
+        owner,
+        profile,
+        url,
+    } = push
+    else {
+        panic!("expected OpenView");
+    };
+    assert_eq!(
+        owner,
+        forge_core::browser::TabOwner::Agent {
+            session: SessionId(7)
+        }
+    );
+    assert_eq!(
+        profile,
+        project_root
+            .join(".forge")
+            .join("browser")
+            .join("agents")
+            .join("7")
+    );
+    assert_eq!(url, format!("about:blank#forge-tab-{}", tab.0));
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|call| matches!(
+            call.method,
+            "Target.createTarget" | "Target.createBrowserContext"
+        )),
+        "tabs come from the window, not from CDP: {calls:?}"
+    );
+    let attach = calls
+        .iter()
+        .find(|call| call.method == "Target.attachToTarget")
+        .expect("attach");
+    assert_eq!(attach.params["targetId"], "view-target");
+    let navigation = calls
+        .iter()
+        .find(|call| call.method == "Page.navigate")
+        .expect("navigate");
+    assert_eq!(navigation.session, Some(CdpSession("view-session".into())));
+    assert_eq!(navigation.params["url"], "https://example.com/");
+    let view = services.view(project).await.expect("view");
+    assert_eq!(view.tabs.len(), 1);
+    assert_eq!(view.tabs[0].id, tab);
+}
+
+#[tokio::test]
+async fn browser_tools_without_a_window_say_open_forge() {
+    let (fake, services, project, _root) = views_harness("no-window");
+    let call = || {
+        services.agent_call(
+            project,
+            caller(BrowserAccess::Full),
+            BrowserCall::Navigate {
+                url: url("https://example.com/"),
+            },
+        )
+    };
+    let error = call().await.expect_err("no window");
+    assert_eq!(error, forge_core::browser::BrowserError::NoWindow);
+    assert_eq!(error.to_string(), "Open Forge to use the browser");
+
+    let window = services.host_views();
+    drop(window);
+    assert_eq!(
+        call().await.expect_err("window closed"),
+        forge_core::browser::BrowserError::NoWindow
+    );
+    assert!(fake.calls().is_empty(), "no CDP traffic without a window");
+}
+
+#[tokio::test]
+async fn the_window_connection_hosts_views_and_reports_failures() {
+    let data = data_dir("view-host-ipc");
+    let store = Arc::new(SqliteStore::open(&data.db_path()).expect("store"));
+    let project_root = root("view-host-ipc");
+    let project = store
+        .upsert_project(&project_root, "view-host-ipc")
+        .expect("project");
+    let fake = Arc::new(FakeCdp::new());
+    let mut daemon_config = config(&data);
+    daemon_config.browser_factory = Some(Arc::new(ViewsFactory { fake: fake.clone() }));
+    let daemon = start(daemon_config, store.clone()).await;
+    let mut window = Client::connect(&data, "forge-ui-browser-views")
+        .await
+        .expect("window client");
+    let hosted = window
+        .browser(None, BrowserRequest::HostViews)
+        .await
+        .expect("host views");
+    let Ok(BrowserServiceReply::Subscribed { sub }) = hosted.result else {
+        panic!("unexpected host reply: {hosted:?}");
+    };
+    let ui = Arc::new(
+        Client::connect(&data, "forge-ui-browser")
+            .await
+            .expect("ui client"),
+    );
+    let open = |ui: Arc<Client>| {
+        tokio::spawn(async move {
+            ui.browser(
+                None,
+                BrowserRequest::OpenUserTab {
+                    project: project.id,
+                    url: None,
+                },
+            )
+            .await
+            .expect("open reply")
+        })
+    };
+
+    let opening = open(ui.clone());
+    let (from, tab, push) = window.next_browser_event().await.expect("OpenView");
+    assert_eq!(from, sub);
+    let BrowserPush::OpenView { owner, profile, .. } = &push else {
+        panic!("expected OpenView, got {push:?}");
+    };
+    assert_eq!(*owner, forge_core::browser::TabOwner::User);
+    assert_eq!(
+        *profile,
+        project_root.join(".forge").join("browser").join("profile")
+    );
+    answer_view(&fake, &push, "user-view-target", "user-view-session");
+    let opened = opening.await.expect("open task");
+    assert!(
+        matches!(opened.result, Ok(BrowserServiceReply::Tab { tab: got }) if got == tab),
+        "{opened:?}"
+    );
+
+    fake.respond_for("Page.captureScreenshot", json!({"data": "aGVsbG8="}));
+    let still = ui
+        .browser(None, BrowserRequest::Still { tab })
+        .await
+        .expect("still");
+    match still.result {
+        Ok(BrowserServiceReply::Still { jpeg }) => assert_eq!(jpeg.as_slice(), b"hello"),
+        other => panic!("unexpected still reply: {other:?}"),
+    }
+
+    let closed = ui
+        .browser(
+            None,
+            BrowserRequest::Admin(forge_core::ipc_browser::BrowserAdmin::CloseTab { tab }),
+        )
+        .await
+        .expect("close");
+    assert!(closed.result.is_ok(), "{closed:?}");
+    let (_, closed_tab, push) = window.next_browser_event().await.expect("CloseView");
+    assert_eq!((closed_tab, push), (tab, BrowserPush::CloseView { tab }));
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|call| call.method == "Target.closeTarget"),
+        "the window closes its own view"
+    );
+
+    let opening = open(ui.clone());
+    let (_, failed_tab, push) = window.next_browser_event().await.expect("second OpenView");
+    assert!(matches!(push, BrowserPush::OpenView { .. }));
+    let reported = window
+        .browser(
+            None,
+            BrowserRequest::ViewFailed {
+                tab: failed_tab,
+                message: "WebView2 is missing".into(),
+            },
+        )
+        .await
+        .expect("report");
+    assert!(reported.result.is_ok());
+    let failed = opening.await.expect("open task");
+    assert_eq!(
+        failed.result,
+        Err(forge_core::browser::BrowserError::Backend(
+            "WebView2 is missing".into()
+        ))
+    );
+    let (_, _, push) = window
+        .next_browser_event()
+        .await
+        .expect("cleanup CloseView");
+    assert_eq!(push, BrowserPush::CloseView { tab: failed_tab });
+    drop(window);
+    drop(ui);
+    daemon.stop().await.expect("stop daemon");
+}
+
+#[tokio::test]
+async fn a_deleted_session_takes_its_browser_profile_with_it() {
+    let data = data_dir("end-session");
+    let store: Arc<dyn Store> = Arc::new(SqliteStore::open(&data.db_path()).expect("store"));
+    let project_root = root("end-session");
+    let project = store
+        .upsert_project(&project_root, "end-session")
+        .expect("project");
+    let fake = Arc::new(FakeCdp::new());
+    let hub = Arc::new(EventHub::new(store.clone(), 16));
+    let services = BrowserServices::new(store, hub, Some(Arc::new(Factory { fake })));
+    navigate(&services, project.id, BrowserAccess::Full).await;
+    let agents = project_root.join(".forge").join("browser").join("agents");
+    std::fs::create_dir_all(agents.join("7").join("EBWebView")).unwrap();
+    std::fs::create_dir_all(agents.join("8")).unwrap();
+
+    services.end_session(project.id, SessionId(7)).await;
+
+    assert!(services.view(project.id).await.unwrap().tabs.is_empty());
+    assert!(!agents.join("7").exists());
+    assert!(agents.join("8").exists());
 }

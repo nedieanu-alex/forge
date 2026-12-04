@@ -478,16 +478,8 @@ impl Client {
         cap: Option<McpCap>,
         request: BrowserRequest,
     ) -> Result<BrowserResponse, ClientError> {
-        let timeout = if matches!(
-            request,
-            BrowserRequest::Admin(forge_core::ipc_browser::BrowserAdmin::Install { .. })
-        ) {
-            Duration::from_secs(10 * 60)
-        } else {
-            REQUEST_TIMEOUT
-        };
         match self
-            .request_with_timeout(Request::Browser { cap, request }, timeout)
+            .request_with_timeout(Request::Browser { cap, request }, REQUEST_TIMEOUT)
             .await?
         {
             Reply::Browser { reply } => Ok(reply),

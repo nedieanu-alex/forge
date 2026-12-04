@@ -657,6 +657,7 @@ async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, que
         }
         let commands = Arc::new(commands);
         let term_input = spawn_term_writer(Arc::clone(&commands), Arc::clone(&queue));
+        let session_saves = spawn_session_writer(Arc::clone(&commands), Arc::clone(&queue));
         loop {
             tokio::select! {
                 command = rx.recv() => {
@@ -665,6 +666,10 @@ async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, que
                     if let LinkCommand::TermInput { id, terminal, data } = command {
                         // Keystrokes go through one ordered writer, never one task per key.
                         let _ = term_input.send((id, terminal, data));
+                        continue;
+                    }
+                    if matches!(command, LinkCommand::UpdateSession { .. }) {
+                        let _ = session_saves.send(command);
                         continue;
                     }
                     if let LinkCommand::LoadTranscript { id, session } = &command {
@@ -802,9 +807,26 @@ fn spawn_term_subscribe(data: DataDir, id: PortCommandId, terminal: TermId, queu
 }
 
 fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
+    tokio::spawn(run_command(client, command, queue));
+}
+
+fn spawn_session_writer(
+    client: Arc<Client>,
+    queue: EventQueue,
+) -> mpsc::UnboundedSender<LinkCommand> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<LinkCommand>();
+    tokio::spawn(async move {
+        while let Some(command) = rx.recv().await {
+            run_command(Arc::clone(&client), command, Arc::clone(&queue)).await;
+        }
+    });
+    tx
+}
+
+async fn run_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
     let id = command.id();
     let operation = command.operation();
-    tokio::spawn(async move {
+    {
         let started = std::time::Instant::now();
         let result = match command {
             LinkCommand::Stop => unreachable!("stop is handled by the worker"),
@@ -947,7 +969,7 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
             tracing::warn!(?operation, %error, "daemon request failed");
         }
         outcome(&queue, id, operation, result);
-    });
+    }
 }
 
 #[cfg(test)]
@@ -1233,6 +1255,78 @@ mod tests {
         });
         let started = wait_for_outcome(&mut port, PortOperation::StartTurn);
         assert!(matches!(started, PortOutcome::TurnStarted { turn } if turn.0 > 0));
+    }
+
+    #[test]
+    fn quick_session_saves_land_in_the_order_they_were_made() {
+        use forge_core::agent::SessionPatch;
+
+        let data = scratch("agent_link_save_order");
+        let _daemon = InProcessDaemon::start(&data);
+        let project_root = data.root().join("project");
+        std::fs::create_dir_all(&project_root).expect("project dir");
+        let mut port = AgentLink::connect(&data);
+        port.open_project(project_root);
+        let PortOutcome::ProjectOpened { project, .. } =
+            wait_for_outcome(&mut port, PortOperation::OpenProject)
+        else {
+            panic!("wrong open outcome");
+        };
+        port.create_session(project.id);
+        let PortOutcome::SessionCreated { session } =
+            wait_for_outcome(&mut port, PortOperation::CreateSession)
+        else {
+            panic!("wrong create outcome");
+        };
+        let session = session.session.id;
+
+        let saves = 40;
+        for n in 0..saves {
+            port.update_session(
+                session,
+                SessionPatch {
+                    title: Some(format!("t{n}")),
+                    settings: None,
+                },
+            );
+        }
+        let mut answered = 0;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while answered < saves && Instant::now() < deadline {
+            answered += port
+                .drain_events(Duration::from_millis(2))
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        PortEvent::Command {
+                            operation: PortOperation::UpdateSession,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(answered, saves, "every save answered");
+
+        port.update_session(
+            session,
+            SessionPatch {
+                title: None,
+                settings: None,
+            },
+        );
+        let PortOutcome::SessionUpdated { session: row } =
+            wait_for_outcome(&mut port, PortOperation::UpdateSession)
+        else {
+            panic!("wrong update outcome");
+        };
+        assert_eq!(
+            row.session.title,
+            format!("t{}", saves - 1),
+            "the newest save wins"
+        );
     }
 
     #[test]

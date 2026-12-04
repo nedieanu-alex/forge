@@ -44,7 +44,7 @@ impl FakeBackend {
             calls: Arc::new(Mutex::new(Vec::new())),
             index_reply: Arc::new(Mutex::new(Ok(Err(IndexError::NotInstalled)))),
             index_calls: Arc::new(Mutex::new(Vec::new())),
-            browser_reply: Arc::new(Mutex::new(Ok(Err(BrowserError::NotInstalled)))),
+            browser_reply: Arc::new(Mutex::new(Ok(Err(BrowserError::NoWindow)))),
             browser_calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -522,10 +522,10 @@ async fn tools_list_full_vs_readonly_access() {
 }
 
 #[tokio::test]
-async fn not_installed_error_guides_install() {
+async fn closed_window_error_asks_to_open_forge() {
     let backend =
         FakeBackend::listing().with_scope(McpScope::index_only().with_browser(BrowserAccess::Full));
-    backend.set_browser_reply(Err(BrowserError::NotInstalled));
+    backend.set_browser_reply(Err(BrowserError::NoWindow));
     let mut harness = Harness::start(backend);
     let called = harness
         .rpc(tool_call(
@@ -538,18 +538,8 @@ async fn not_installed_error_guides_install() {
     let text = called["result"]["content"][0]["text"]
         .as_str()
         .expect("error text");
-    assert!(
-        text.contains("Chrome for Testing is not installed"),
-        "{text}"
-    );
-    assert!(
-        text.contains("forge browser install --dest <dir>"),
-        "{text}"
-    );
-    assert!(
-        text.contains("Install in the Agent browser panel"),
-        "{text}"
-    );
+    assert!(text.contains("Open Forge to use the browser"), "{text}");
+    assert!(!text.contains("Chrome"), "{text}");
     assert_eq!(harness.finish().await, "");
 }
 

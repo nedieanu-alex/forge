@@ -19,7 +19,7 @@ use crate::ipc_term::{TermBytes, TermId, TermReply, TermRequest};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 14;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -787,6 +787,23 @@ mod tests {
                     device: crate::browser::DevicePreset::Desktop,
                     steer_read_at: None,
                 },
+            },
+            ServerMsg::Browser {
+                sub: 9,
+                tab: TabId(5),
+                push: BrowserPush::OpenView {
+                    tab: TabId(5),
+                    owner: crate::browser::TabOwner::Agent {
+                        session: SessionId(3),
+                    },
+                    profile: PathBuf::from("project/.forge/browser/agents/3"),
+                    url: "about:blank#forge-tab-5".into(),
+                },
+            },
+            ServerMsg::Browser {
+                sub: 9,
+                tab: TabId(5),
+                push: BrowserPush::CloseView { tab: TabId(5) },
             },
             ServerMsg::Bye {
                 reason: IpcError {

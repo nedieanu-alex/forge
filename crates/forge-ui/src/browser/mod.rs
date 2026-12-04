@@ -1,10 +1,4 @@
-//! Agent-browser view state, UI-side port and canvas panels.
-//!
-//! The port is deliberately separate from `agent::AgentPort`: browser frames are high-volume
-//! ephemeral data and must never share the agent event drain's ordering or budget.
-
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::PathBuf;
 use std::time::Duration;
 
 use egui::ColorImage;
@@ -12,21 +6,21 @@ use forge_core::browser::{
     BrowserStep, BrowserTabView, BrowserView, ConsoleLine, Control, ControlCmd, DevicePreset,
     HttpUrl, NetworkRow, StepOutcome, TabId, TabOwner,
 };
-use forge_core::ipc_browser::{BrowserAdminReply, BrowserServiceReply, ViewportHint};
+use forge_core::ipc_browser::{BrowserServiceReply, HistoryStep, ViewportHint};
 use forge_core::{ProjectId, SessionId, UnixMs};
 
+pub mod banner;
 pub mod devtools;
-pub mod install;
-pub mod page;
+pub mod native;
 pub mod side;
 pub mod tab_strip;
 pub mod toolbar;
 
-pub use install::{
-    BrowserInstallDialog, BrowserInstallPlan, install_ready, phase_to_install_state,
-};
-pub use page::{ViewportHintDebouncer, device_letterbox, map_to_page};
-pub use toolbar::{ControlButtons, control_buttons, control_label, may_forward_input};
+pub use banner::{ControlButtons, control_buttons, control_label};
+pub use native::{NativePage, StillTimer, WEBVIEW2_DOWNLOAD_URL, overlay_covers, rect_covered};
+pub use side::{StepAuthor, current_agent_step, step_author};
+pub use tab_strip::tab_label;
+pub use toolbar::{display_url, typed_address};
 
 /// Correlates a browser command with its later outcome.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -36,21 +30,24 @@ pub struct BrowserCommandId(pub u64);
 pub enum BrowserPortOperation {
     View,
     Control,
-    Input,
     Steer,
     OpenUserTab,
     CloseTab,
     Navigate,
+    History,
     SetDevice,
-    InstallPlan,
-    Install,
 }
 
 /// Something the browser UI can apply after a frame-bounded drain.
 #[derive(Clone, Debug)]
 pub enum BrowserPortEvent {
     View(BrowserView),
-    /// The newest decoded frame for one tab. Older frames never reach the UI.
+    Page {
+        tab: TabId,
+        url: String,
+        title: String,
+        can_back: bool,
+    },
     Frame {
         tab: TabId,
         seq: u64,
@@ -75,26 +72,18 @@ pub enum BrowserPortEvent {
     },
 }
 
-/// What the browser UI needs from the app-side browser link. Every method is fire-and-forget;
-/// replies and pushes arrive through `drain_events` so the UI thread never waits on IPC.
 pub trait BrowserPort: Send + 'static {
     fn view(&mut self, project: ProjectId) -> BrowserCommandId;
     fn control(&mut self, tab: TabId, cmd: ControlCmd) -> BrowserCommandId;
-    /// Forward user input. The UI sends this only while the tab is user-controlled.
-    fn input(&mut self, tab: TabId, input: forge_core::browser::BrowserInput);
-    /// Steer the owning agent before its next browser result.
     fn steer(&mut self, session: SessionId, text: String) -> BrowserCommandId;
     fn open_user_tab(&mut self, project: ProjectId, url: Option<HttpUrl>) -> BrowserCommandId;
     fn close_tab(&mut self, tab: TabId) -> BrowserCommandId;
-    /// Navigate one user-controlled tab.
     fn navigate(&mut self, tab: TabId, url: HttpUrl) -> BrowserCommandId;
+    fn history(&mut self, tab: TabId, step: HistoryStep) -> BrowserCommandId;
     fn set_device(&mut self, tab: TabId, preset: DevicePreset) -> BrowserCommandId;
-    /// Plan an install into a user-chosen folder. No network or disk write happens here.
-    fn install_plan(&mut self, dest: PathBuf) -> BrowserCommandId;
-    fn install(&mut self, dest: PathBuf, version: String, c_confirmed: bool) -> BrowserCommandId;
-    /// Subscribe to one tab's page state and frames at a desired physical pixel size.
     fn subscribe(&mut self, tab: TabId, hint: ViewportHint);
     fn unsubscribe(&mut self, tab: TabId);
+    fn still(&mut self, _tab: TabId) {}
     /// Drain at most one frame's worth of events.
     fn drain_events(&mut self, budget: Duration) -> Vec<BrowserPortEvent>;
 }
@@ -107,10 +96,6 @@ pub enum RecordedBrowserCommand {
     Control {
         tab: TabId,
         cmd: ControlCmd,
-    },
-    Input {
-        tab: TabId,
-        input: forge_core::browser::BrowserInput,
     },
     Steer {
         session: SessionId,
@@ -127,17 +112,13 @@ pub enum RecordedBrowserCommand {
         tab: TabId,
         url: HttpUrl,
     },
+    History {
+        tab: TabId,
+        step: HistoryStep,
+    },
     SetDevice {
         tab: TabId,
         preset: DevicePreset,
-    },
-    InstallPlan {
-        dest: PathBuf,
-    },
-    Install {
-        dest: PathBuf,
-        version: String,
-        c_confirmed: bool,
     },
     Subscribe {
         tab: TabId,
@@ -161,10 +142,9 @@ impl FakeBrowserPort {
     pub fn new() -> Self {
         Self {
             view: BrowserView {
-                phase: forge_core::browser::BrowserPhase::NotInstalled,
+                phase: forge_core::browser::BrowserPhase::Ready,
                 tabs: Vec::new(),
                 steps: Vec::new(),
-                installed_version: None,
             },
             events: VecDeque::new(),
             recorded: Vec::new(),
@@ -240,7 +220,6 @@ impl FakeBrowserPort {
                 ),
                 step(7, 20_000, "click", "\"Next →\"", StepOutcome::Failed),
             ],
-            installed_version: Some("158.0.8127.107".to_owned()),
         };
         fake
     }
@@ -294,11 +273,6 @@ impl BrowserPort for FakeBrowserPort {
         self.id()
     }
 
-    fn input(&mut self, tab: TabId, input: forge_core::browser::BrowserInput) {
-        self.recorded
-            .push(RecordedBrowserCommand::Input { tab, input });
-    }
-
     fn steer(&mut self, session: SessionId, text: String) -> BrowserCommandId {
         self.recorded
             .push(RecordedBrowserCommand::Steer { session, text });
@@ -326,27 +300,18 @@ impl BrowserPort for FakeBrowserPort {
         self.id()
     }
 
+    fn history(&mut self, tab: TabId, step: HistoryStep) -> BrowserCommandId {
+        self.recorded
+            .push(RecordedBrowserCommand::History { tab, step });
+        self.id()
+    }
+
     fn set_device(&mut self, tab: TabId, preset: DevicePreset) -> BrowserCommandId {
         if let Some(row) = self.view.tabs.iter_mut().find(|row| row.id == tab) {
             row.device = preset;
         }
         self.recorded
             .push(RecordedBrowserCommand::SetDevice { tab, preset });
-        self.id()
-    }
-
-    fn install_plan(&mut self, dest: PathBuf) -> BrowserCommandId {
-        self.recorded
-            .push(RecordedBrowserCommand::InstallPlan { dest });
-        self.id()
-    }
-
-    fn install(&mut self, dest: PathBuf, version: String, c_confirmed: bool) -> BrowserCommandId {
-        self.recorded.push(RecordedBrowserCommand::Install {
-            dest,
-            version,
-            c_confirmed,
-        });
         self.id()
     }
 
@@ -458,56 +423,6 @@ impl FrameInbox {
     }
 }
 
-/// Mouse-move coalescing. The first move goes out immediately, later moves inside a 16 ms
-/// window collapse to the newest position, and the next due flush emits only that position.
-#[derive(Default)]
-pub struct MoveCoalescer {
-    pending: Option<(i32, i32)>,
-    last_emit_ms: Option<u64>,
-    last_position: Option<(i32, i32)>,
-}
-
-impl MoveCoalescer {
-    /// Offer one move at `now_ms`; returns a move only when the 16 ms window allows it.
-    pub fn push(
-        &mut self,
-        x: i32,
-        y: i32,
-        now_ms: u64,
-    ) -> Option<forge_core::browser::BrowserInput> {
-        let position = (x, y);
-        if self.pending == Some(position)
-            || (self.pending.is_none() && self.last_position == Some(position))
-        {
-            return None;
-        }
-        self.pending = Some(position);
-        let due = self
-            .last_emit_ms
-            .is_none_or(|last| now_ms.saturating_sub(last) >= 16);
-        if !due {
-            return None;
-        }
-        self.flush(now_ms)
-    }
-
-    /// Emit the newest pending move now.
-    pub fn flush(&mut self, now_ms: u64) -> Option<forge_core::browser::BrowserInput> {
-        let (x, y) = self.pending.take()?;
-        self.last_emit_ms = Some(now_ms);
-        self.last_position = Some((x, y));
-        Some(forge_core::browser::BrowserInput::Move { x, y })
-    }
-
-    /// Flush a pending move when its 16 ms window has elapsed, even if no new move arrived.
-    pub fn tick(&mut self, now_ms: u64) -> Option<forge_core::browser::BrowserInput> {
-        let due = self
-            .last_emit_ms
-            .is_none_or(|last| now_ms.saturating_sub(last) >= 16);
-        if due { self.flush(now_ms) } else { None }
-    }
-}
-
 /// Local UI state of the main-area browser view. The daemon/browser service stays the truth;
 /// this is render state, newest frames, drafts and ephemeral panes.
 pub struct BrowserPane {
@@ -521,16 +436,17 @@ pub struct BrowserPane {
     pub devtools: DevtoolsTab,
     pub steer_draft: String,
     pub steer_reads: HashMap<SessionId, UnixMs>,
-    pub install: BrowserInstallDialog,
-    pub install_open: bool,
     pub address_draft: String,
     pub address_tab: Option<TabId>,
+    pub address_url: String,
+    pub can_back: HashMap<TabId, bool>,
     pub blocked_notice: Option<String>,
-    pub coalescer: MoveCoalescer,
-    pub viewport_hints: ViewportHintDebouncer,
     pub subscribed_tab: Option<TabId>,
-    /// Whether a project is open; without one there is no browser to reach. Set by the shell.
     pub project_open: bool,
+    pub native_page: Option<NativePage>,
+    pub native_covered: bool,
+    pub native_problem: Option<String>,
+    pub still_timer: StillTimer,
     view_requested: bool,
     view_received: bool,
     /// Why the last view request failed, shown with Retry instead of a spinner.
@@ -546,10 +462,9 @@ impl BrowserPane {
     pub fn new() -> Self {
         Self {
             view: BrowserView {
-                phase: forge_core::browser::BrowserPhase::NotInstalled,
+                phase: forge_core::browser::BrowserPhase::Ready,
                 tabs: Vec::new(),
                 steps: Vec::new(),
-                installed_version: None,
             },
             segment: BrowserTabSegment::Agent,
             selected: None,
@@ -560,15 +475,17 @@ impl BrowserPane {
             devtools: DevtoolsTab::Console,
             steer_draft: String::new(),
             steer_reads: HashMap::new(),
-            install: BrowserInstallDialog::default(),
-            install_open: false,
             address_draft: String::new(),
             address_tab: None,
+            address_url: String::new(),
+            can_back: HashMap::new(),
             blocked_notice: None,
-            coalescer: MoveCoalescer::default(),
-            viewport_hints: ViewportHintDebouncer::default(),
             subscribed_tab: None,
             project_open: true,
+            native_page: None,
+            native_covered: false,
+            native_problem: None,
+            still_timer: StillTimer::default(),
             view_requested: false,
             view_received: false,
             view_error: None,
@@ -647,6 +564,18 @@ impl BrowserPane {
                     self.view_error = None;
                     self.view_wait_since = None;
                 }
+                BrowserPortEvent::Page {
+                    tab,
+                    url,
+                    title,
+                    can_back,
+                } => {
+                    if let Some(row) = self.view.tabs.iter_mut().find(|row| row.id == tab) {
+                        row.url = url;
+                        row.title = title;
+                    }
+                    self.can_back.insert(tab, can_back);
+                }
                 BrowserPortEvent::Frame { tab, seq, image } => {
                     self.frames.insert(tab, seq, image);
                 }
@@ -678,52 +607,12 @@ impl BrowserPane {
                 BrowserPortEvent::Command {
                     operation, result, ..
                 } => match (operation, result) {
-                    (
-                        BrowserPortOperation::InstallPlan,
-                        Ok(BrowserServiceReply::Admin {
-                            reply:
-                                BrowserAdminReply::Plan {
-                                    version,
-                                    url,
-                                    size,
-                                    dest,
-                                    sha256,
-                                },
-                        }),
-                    ) => {
-                        self.install.plan = Some(BrowserInstallPlan {
-                            version,
-                            url,
-                            size,
-                            dest,
-                            sha256,
-                        });
-                        self.install.error = None;
-                    }
-                    (
-                        BrowserPortOperation::Install,
-                        Ok(BrowserServiceReply::Admin {
-                            reply: BrowserAdminReply::Installed { .. },
-                        }),
-                    ) => {
-                        self.install.installing = false;
-                        self.install.error = None;
-                        self.install_open = false;
-                    }
-                    (
-                        BrowserPortOperation::InstallPlan | BrowserPortOperation::Install,
-                        Err(error),
-                    ) => {
-                        self.install.installing = false;
-                        self.install.error = Some(error);
-                    }
                     (BrowserPortOperation::View, Err(error)) => {
                         if !self.view_received {
                             self.view_error = Some(error);
                         }
                     }
                     (BrowserPortOperation::OpenUserTab, Ok(BrowserServiceReply::Tab { tab })) => {
-                        // Show the tab `+` just opened.
                         self.segment = BrowserTabSegment::User;
                         self.selected = Some(tab);
                         self.blocked_notice = None;
@@ -764,46 +653,16 @@ impl Default for BrowserPane {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrowserAction {
-    Control {
-        tab: TabId,
-        cmd: ControlCmd,
-    },
-    Input {
-        tab: TabId,
-        input: forge_core::browser::BrowserInput,
-    },
-    Steer {
-        session: SessionId,
-        text: String,
-    },
+    Control { tab: TabId, cmd: ControlCmd },
+    Steer { session: SessionId, text: String },
     OpenUserTab,
-    CloseTab {
-        tab: TabId,
-    },
-    Navigate {
-        tab: TabId,
-        url: HttpUrl,
-    },
-    SetDevice {
-        tab: TabId,
-        preset: DevicePreset,
-    },
-    Subscribe {
-        tab: TabId,
-        hint: ViewportHint,
-    },
-    Unsubscribe {
-        tab: TabId,
-    },
-    PickInstallFolder,
-    InstallPlan {
-        dest: PathBuf,
-    },
-    Install {
-        dest: PathBuf,
-        version: String,
-        c_confirmed: bool,
-    },
+    CloseTab { tab: TabId },
+    Navigate { tab: TabId, url: HttpUrl },
+    History { tab: TabId, step: HistoryStep },
+    SetDevice { tab: TabId, preset: DevicePreset },
+    Subscribe { tab: TabId, hint: ViewportHint },
+    Unsubscribe { tab: TabId },
+    Still { tab: TabId },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -834,19 +693,9 @@ pub fn show_browser(
     pane: &mut BrowserPane,
 ) -> BrowserOutput {
     let mut out = BrowserOutput::default();
-    if !pane.view_received {
+    pane.native_page = None;
+    if !pane.view_received || !pane.project_open {
         show_waiting(ui, theme, pane);
-        return out;
-    }
-    if matches!(
-        pane.view.phase,
-        forge_core::browser::BrowserPhase::NotInstalled
-    ) {
-        install::show_not_installed(ui, theme, pane, &mut out);
-        return out;
-    }
-    if let forge_core::browser::BrowserPhase::Installing { pct } = pane.view.phase {
-        install::show_installing(ui, theme, pct);
         return out;
     }
 
@@ -955,7 +804,7 @@ fn show_waiting(ui: &mut egui::Ui, theme: &crate::theme::Theme, pane: &mut Brows
             }
             if retry {
                 ui.add_space(theme.space.s16);
-                if install::small_button(ui, theme, "Retry", true, true).clicked() {
+                if banner::button(ui, theme, "Retry", true, false).clicked() {
                     pane.refresh_view();
                 }
             }
@@ -968,12 +817,11 @@ pub fn command_failure_text(operation: BrowserPortOperation, error: &str) -> Str
         BrowserPortOperation::OpenUserTab => "Couldn't open a tab",
         BrowserPortOperation::CloseTab => "Couldn't close the tab",
         BrowserPortOperation::Navigate => "Couldn't open that address",
+        BrowserPortOperation::History => "Couldn't move the page",
         BrowserPortOperation::SetDevice => "Couldn't switch the device",
         BrowserPortOperation::Steer => "Couldn't send the note to the agent",
-        BrowserPortOperation::Control | BrowserPortOperation::Input => return error.to_owned(),
-        BrowserPortOperation::View
-        | BrowserPortOperation::InstallPlan
-        | BrowserPortOperation::Install => "Browser request failed",
+        BrowserPortOperation::Control => return error.to_owned(),
+        BrowserPortOperation::View => "Browser request failed",
     };
     format!("{what}: {error}")
 }
@@ -985,19 +833,31 @@ fn show_browser_main(
     out: &mut BrowserOutput,
 ) {
     let rect = ui.max_rect();
+    let selected = pane.selected_tab();
+    sync_subscription(pane, selected.as_ref().map(|tab| tab.id), ui, out);
     let tab_h = theme.sizes.tab_bar + theme.space.s8;
     let toolbar_h = theme.sizes.title_bar + theme.space.s10;
+    let banner_h = if banner::banner_shown(selected.as_ref(), pane.blocked_notice.as_deref()) {
+        theme.sizes.button + theme.space.s12
+    } else {
+        0.0
+    };
     let dev_h = theme.sizes.browser_devtools.min(rect.height() / 3.0);
-    let page_top = rect.top() + tab_h + toolbar_h;
+    let toolbar_bottom = rect.top() + tab_h + toolbar_h;
+    let page_top = toolbar_bottom + banner_h;
     let page_bottom = rect.bottom() - dev_h;
     let tab_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + tab_h));
     let toolbar_rect = egui::Rect::from_min_max(
         egui::pos2(rect.left(), tab_rect.bottom()),
+        egui::pos2(rect.right(), toolbar_bottom),
+    );
+    let banner_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), toolbar_bottom),
         egui::pos2(rect.right(), page_top),
     );
     let page_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.left(), toolbar_rect.bottom()),
-        egui::pos2(rect.right(), page_bottom),
+        egui::pos2(rect.left(), page_top),
+        egui::pos2(rect.right(), page_bottom.max(page_top)),
     );
     let dev_rect = egui::Rect::from_min_max(egui::pos2(rect.left(), page_rect.bottom()), rect.max);
 
@@ -1017,13 +877,30 @@ fn show_browser_main(
     toolbar_ui.shrink_clip_rect(toolbar_rect);
     toolbar::show_toolbar(&mut toolbar_ui, theme, pane, out);
 
+    if banner_h > 0.0 {
+        ui.painter()
+            .rect_filled(banner_rect, 0.0, theme.colors.panel);
+        let mut banner_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(banner_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        banner_ui.shrink_clip_rect(banner_rect);
+        banner::show_banner(&mut banner_ui, theme, pane, selected.as_ref(), out);
+        ui.painter().hline(
+            rect.x_range(),
+            banner_rect.bottom(),
+            egui::Stroke::new(1.0, theme.colors.border),
+        );
+    }
+
     let mut page_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(page_rect)
             .layout(egui::Layout::top_down(egui::Align::LEFT)),
     );
     page_ui.shrink_clip_rect(page_rect);
-    page::show_page(&mut page_ui, theme, pane, out);
+    native::show_native_page(&mut page_ui, theme, pane, out);
 
     let mut dev_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1048,4 +925,29 @@ fn show_browser_main(
         dev_rect.top(),
         egui::Stroke::new(1.0, theme.colors.border),
     );
+}
+
+fn sync_subscription(
+    pane: &mut BrowserPane,
+    selected: Option<TabId>,
+    ui: &egui::Ui,
+    out: &mut BrowserOutput,
+) {
+    if pane.subscribed_tab == selected {
+        return;
+    }
+    if let Some(old) = pane.subscribed_tab.take() {
+        out.actions.push(BrowserAction::Unsubscribe { tab: old });
+    }
+    if let Some(tab) = selected {
+        let size = ui.max_rect().size() * ui.ctx().pixels_per_point();
+        out.actions.push(BrowserAction::Subscribe {
+            tab,
+            hint: ViewportHint {
+                width: size.x.max(1.0) as u32,
+                height: size.y.max(1.0) as u32,
+            },
+        });
+        pane.subscribed_tab = Some(tab);
+    }
 }

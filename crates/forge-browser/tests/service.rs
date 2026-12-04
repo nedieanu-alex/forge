@@ -5,30 +5,41 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use forge_browser::cdp::{BoxFuture, CdpError, CdpEvent, CdpLink, CdpSession};
+use forge_browser::fake_cdp::FakeViewEvent;
 use forge_browser::service::{BrowserService, BrowserServiceConfig, Caller};
-use forge_browser::{FakeCdp, SignIns};
+use forge_browser::{FakeCdp, FakeViews, SignIns};
 use forge_core::browser::{
     Assertion, BrowserAccess, BrowserCall, BrowserError, BrowserInput, BrowserReply, ControlCmd,
-    DevicePreset, HttpUrl, MouseButton,
+    DevicePreset, HttpUrl, MouseButton, StepOutcome, TabId, TabOwner,
 };
+use forge_core::ipc_browser::HistoryStep;
 use forge_core::{ProjectId, SessionId};
-use forge_paths::fence::ProcessFence;
-use forge_paths::os::spawn_in_process_tree;
-use forge_paths::project::ProjectDirs;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 const SESSION: SessionId = SessionId(7);
 
-fn config(root: &Path) -> BrowserServiceConfig {
-    BrowserServiceConfig::new(ProjectId(3), root, None)
+fn config(root: &Path, views: Arc<FakeViews>) -> BrowserServiceConfig {
+    BrowserServiceConfig::new(ProjectId(3), root, views)
         .with_pause_budget(Duration::from_millis(500))
         .with_settle_quiet(Duration::from_millis(1))
         .with_idle_timeout(Duration::from_secs(60))
 }
 
 fn fake_service(live: bool) -> (tempfile::TempDir, Arc<FakeCdp>, BrowserService) {
+    let (temp, fake, service, _views) = fake_service_with_views(live);
+    (temp, fake, service)
+}
+
+fn fake_service_with_views(
+    live: bool,
+) -> (
+    tempfile::TempDir,
+    Arc<FakeCdp>,
+    BrowserService,
+    Arc<FakeViews>,
+) {
     let temp = tempfile::tempdir().expect("temp");
     let root = temp.path().join("project");
     std::fs::create_dir_all(&root).expect("project");
@@ -37,38 +48,24 @@ fn fake_service(live: bool) -> (tempfile::TempDir, Arc<FakeCdp>, BrowserService)
     } else {
         FakeCdp::new()
     });
+    let views = FakeViews::new(fake.clone());
     let service = BrowserService::with_cdp(
-        config(&root),
+        config(&root, views.clone()),
         fake.clone(),
         Arc::new(forge_browser::NoSignIns),
     );
-    (temp, fake, service)
+    (temp, fake, service, views)
 }
 
-fn queue_agent_tab(fake: &FakeCdp, n: u32) {
-    fake.respond_for(
-        "Target.createBrowserContext",
-        json!({"browserContextId":format!("ctx-{n}")}),
-    );
-    fake.respond_for(
-        "Target.createTarget",
-        json!({"targetId":format!("target-{n}")}),
-    );
-    fake.respond_for(
-        "Target.attachToTarget",
-        json!({"sessionId":format!("cdp-tab-{n}")}),
-    );
-}
-
-fn queue_user_tab(fake: &FakeCdp, n: u32) {
-    fake.respond_for(
-        "Target.createTarget",
-        json!({"targetId":format!("user-target-{n}")}),
-    );
-    fake.respond_for(
-        "Target.attachToTarget",
-        json!({"sessionId":format!("cdp-user-{n}")}),
-    );
+fn opened_profiles(views: &FakeViews) -> Vec<(TabOwner, std::path::PathBuf)> {
+    views
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            FakeViewEvent::Opened { owner, profile, .. } => Some((owner, profile)),
+            FakeViewEvent::Closed { .. } => None,
+        })
+        .collect()
 }
 
 fn caller() -> Caller {
@@ -146,9 +143,7 @@ async fn fixture_server() -> String {
 
 #[tokio::test]
 async fn agent_gets_own_clean_tab() {
-    let (_temp, fake, service) = fake_service(false);
-    queue_agent_tab(&fake, 1);
-    queue_agent_tab(&fake, 2);
+    let (temp, fake, service, views) = fake_service_with_views(false);
     fake.respond_for("Accessibility.getFullAXTree", snapshot_nodes());
     service
         .call(
@@ -176,36 +171,56 @@ async fn agent_gets_own_clean_tab() {
         .await
         .expect("second agent navigate");
 
-    let contexts = method_calls(&fake, "Target.createBrowserContext");
+    let agents = temp
+        .path()
+        .join("project")
+        .join(".forge")
+        .join("browser")
+        .join("agents");
     assert_eq!(
-        contexts.len(),
-        2,
-        "one disposable context per agent session"
+        opened_profiles(&views),
+        vec![
+            (TabOwner::Agent { session: SESSION }, agents.join("7")),
+            (
+                TabOwner::Agent {
+                    session: SessionId(8)
+                },
+                agents.join("8")
+            ),
+        ],
+        "one profile of its own per agent session"
     );
-    let targets = method_calls(&fake, "Target.createTarget");
-    assert_eq!(targets[0].params["browserContextId"], "ctx-1");
-    assert_eq!(targets[1].params["browserContextId"], "ctx-2");
+    assert!(method_calls(&fake, "Target.createBrowserContext").is_empty());
+    assert!(method_calls(&fake, "Target.createTarget").is_empty());
 }
 
 #[tokio::test]
 async fn my_tabs_use_project_profile() {
-    let (_temp, fake, service) = fake_service(false);
-    queue_user_tab(&fake, 1);
-    service
+    let (temp, fake, service, views) = fake_service_with_views(false);
+    let tab = service
         .open_user_tab(ProjectId(3), Some(url("https://user.example")))
         .await
         .expect("open user tab");
-    assert!(method_calls(&fake, "Target.createBrowserContext").is_empty());
-    let targets = method_calls(&fake, "Target.createTarget");
-    assert_eq!(targets.len(), 1);
-    assert!(targets[0].params.get("browserContextId").is_none());
-    assert_eq!(targets[0].params["url"], "https://user.example");
+    assert_eq!(
+        opened_profiles(&views),
+        vec![(
+            TabOwner::User,
+            temp.path()
+                .join("project")
+                .join(".forge")
+                .join("browser")
+                .join("profile")
+        )]
+    );
+    let navigation = method_calls(&fake, "Page.navigate");
+    assert_eq!(navigation.len(), 1);
+    assert_eq!(navigation[0].session, Some(FakeViews::session(tab)));
+    assert_eq!(navigation[0].params["url"], "https://user.example");
 }
 
 #[tokio::test]
 async fn user_navigation_requires_user_control_then_reaches_cdp() {
     let (_temp, fake, service) = fake_service(false);
-    queue_agent_tab(&fake, 1);
     service
         .call(
             caller(),
@@ -242,7 +257,6 @@ async fn user_navigation_requires_user_control_then_reaches_cdp() {
 #[tokio::test]
 async fn user_device_switch_updates_the_tab_row() {
     let (_temp, fake, service) = fake_service(false);
-    queue_agent_tab(&fake, 1);
     service
         .call(
             caller(),
@@ -263,9 +277,40 @@ async fn user_device_switch_updates_the_tab_row() {
 }
 
 #[tokio::test]
+async fn desktop_preset_lets_the_page_fill_the_pane() {
+    let (_temp, fake, service) = fake_service(false);
+    service
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com"),
+            },
+        )
+        .await
+        .expect("open tab");
+    assert!(
+        method_calls(&fake, "Emulation.setDeviceMetricsOverride").is_empty(),
+        "a new Desktop tab must not pin the page to a fixed size"
+    );
+    let tab = service.view().tabs[0].id;
+    service
+        .set_device(tab, DevicePreset::Tablet)
+        .await
+        .expect("tablet");
+    service
+        .set_device(tab, DevicePreset::Desktop)
+        .await
+        .expect("desktop");
+    assert_eq!(
+        method_calls(&fake, "Emulation.setDeviceMetricsOverride").len(),
+        1
+    );
+    assert!(!method_calls(&fake, "Emulation.clearDeviceMetricsOverride").is_empty());
+}
+
+#[tokio::test]
 async fn click_by_snapshot_ref() {
     let (_temp, fake, service) = fake_service(false);
-    queue_agent_tab(&fake, 1);
     fake.respond_for("Accessibility.getFullAXTree", snapshot_nodes());
     fake.respond_for(
         "DOM.getContentQuads",
@@ -308,7 +353,6 @@ async fn click_by_snapshot_ref() {
 #[tokio::test]
 async fn device_preset_switch_applies_metrics() {
     let (_temp, fake, service) = fake_service(false);
-    queue_agent_tab(&fake, 1);
     service
         .call(
             caller(),
@@ -355,7 +399,6 @@ async fn device_preset_switch_applies_metrics() {
 #[tokio::test]
 async fn screencast_drops_old_frames_without_blocking() {
     let (_temp, fake, service) = fake_service(true);
-    queue_agent_tab(&fake, 1);
     service
         .call(
             caller(),
@@ -378,7 +421,7 @@ async fn screencast_drops_old_frames_without_blocking() {
         .expect("subscribe");
     for seq in 1..=20_u64 {
         fake.push_event(CdpEvent {
-            session: Some(CdpSession("cdp-tab-1".into())),
+            session: Some(CdpSession("view-1".into())),
             method: "Page.screencastFrame".into(),
             params: json!({"data":"aGVsbG8=","sessionId":seq,"metadata":{"deviceWidth":800,"deviceHeight":600}}),
         });
@@ -399,18 +442,11 @@ async fn screencast_drops_old_frames_without_blocking() {
     }
     let acks = method_calls(&fake, "Page.screencastFrameAck");
     assert_eq!(acks.len(), 20, "every frame is acked immediately");
-    drop(sub);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while method_calls(&fake, "Page.stopScreencast").is_empty() {
-        assert!(Instant::now() < deadline, "screencast did not stop");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
 }
 
 #[tokio::test]
 async fn stop_revokes_browser_but_not_turn() {
-    let (_temp, fake, service) = fake_service(false);
-    queue_agent_tab(&fake, 1);
+    let (_temp, _fake, service) = fake_service(false);
     service
         .call(
             caller(),
@@ -437,7 +473,6 @@ async fn stop_revokes_browser_but_not_turn() {
 #[tokio::test]
 async fn take_over_forwards_input_and_pauses_agent() {
     let (_temp, fake, service) = fake_service(false);
-    queue_agent_tab(&fake, 1);
     fake.respond_for("Accessibility.getFullAXTree", snapshot_nodes());
     service
         .call(
@@ -492,7 +527,6 @@ async fn take_over_forwards_input_and_pauses_agent() {
 #[tokio::test]
 async fn steer_note_delivered_with_next_result() {
     let (_temp, fake, service) = fake_service(false);
-    queue_agent_tab(&fake, 1);
     fake.respond_for("Accessibility.getFullAXTree", snapshot_nodes());
     fake.respond_for("Accessibility.getFullAXTree", snapshot_nodes());
     service.steer(SESSION, "use the second page".into());
@@ -520,7 +554,6 @@ async fn steer_note_delivered_with_next_result() {
 #[tokio::test]
 async fn steer_survives_screenshot_and_assert_reply() {
     let (_temp, fake, service) = fake_service(false);
-    queue_agent_tab(&fake, 1);
     fake.respond_for("Page.captureScreenshot", json!({"data":"aGVsbG8="}));
     fake.respond_for(
         "Runtime.evaluate",
@@ -568,7 +601,6 @@ async fn steer_survives_screenshot_and_assert_reply() {
 #[tokio::test]
 async fn steer_read_state_survives_dropped_event() {
     let (_temp, fake, service) = fake_service(false);
-    queue_agent_tab(&fake, 1);
     fake.respond_for("Accessibility.getFullAXTree", snapshot_nodes());
     service
         .call(
@@ -605,49 +637,8 @@ async fn steer_read_state_survives_dropped_event() {
 }
 
 #[tokio::test]
-async fn failed_screencast_start_leaves_no_subscriber() {
-    let (_temp, fake, service) = fake_service(false);
-    queue_agent_tab(&fake, 1);
-    service
-        .call(
-            caller(),
-            BrowserCall::Navigate {
-                url: url("https://example.com"),
-            },
-        )
-        .await
-        .expect("open tab");
-    let tab = service.view().tabs[0].id;
-    let hint = forge_core::ipc_browser::ViewportHint {
-        width: 800,
-        height: 600,
-    };
-    fake.fail_for(
-        "Page.startScreencast",
-        CdpError::Chrome("screencast unavailable".into()),
-    );
-    assert!(
-        service.subscribe(tab, hint).await.is_err(),
-        "screencast start fails"
-    );
-    fake.respond_for("Page.startScreencast", json!({}));
-    let sub = service.subscribe(tab, hint).await.expect("subscribe");
-    drop(sub);
-
-    let deadline = Instant::now() + Duration::from_millis(500);
-    while method_calls(&fake, "Page.stopScreencast").is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "failed subscribe leaked a subscriber and kept screencast running"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
-#[tokio::test]
 async fn loading_failed_clears_pending_and_emits_row() {
     let (_temp, fake, service) = fake_service(true);
-    queue_agent_tab(&fake, 1);
     service
         .call(
             caller(),
@@ -658,12 +649,12 @@ async fn loading_failed_clears_pending_and_emits_row() {
         .await
         .expect("open tab");
     fake.push_event(CdpEvent {
-        session: Some(CdpSession("cdp-tab-1".into())),
+        session: Some(CdpSession("view-1".into())),
         method: "Network.requestWillBeSent".into(),
         params: json!({"requestId":"r1","type":"XHR","request":{"url":"https://example.com/api","method":"POST"}}),
     });
     fake.push_event(CdpEvent {
-        session: Some(CdpSession("cdp-tab-1".into())),
+        session: Some(CdpSession("view-1".into())),
         method: "Network.loadingFailed".into(),
         params: json!({"requestId":"r1","errorText":"net::ERR_CONNECTION_RESET"}),
     });
@@ -683,7 +674,6 @@ async fn loading_failed_clears_pending_and_emits_row() {
 #[tokio::test]
 async fn can_back_true_after_second_navigation() {
     let (_temp, fake, service) = fake_service(true);
-    queue_agent_tab(&fake, 1);
     for target in ["https://example.com/one", "https://example.com/two"] {
         service
             .call(caller(), BrowserCall::Navigate { url: url(target) })
@@ -706,7 +696,7 @@ async fn can_back_true_after_second_navigation() {
         .await
         .expect("subscribe");
     fake.push_event(CdpEvent {
-        session: Some(CdpSession("cdp-tab-1".into())),
+        session: Some(CdpSession("view-1".into())),
         method: "Page.frameNavigated".into(),
         params: json!({"frame":{"url":"https://example.com/two"}}),
     });
@@ -722,6 +712,115 @@ async fn can_back_true_after_second_navigation() {
             break;
         }
         assert!(Instant::now() < deadline, "no page push arrived");
+    }
+}
+
+#[tokio::test]
+async fn back_turns_on_once_the_page_loads_even_if_history_lagged_the_navigation() {
+    let (_temp, fake, service) = fake_service(true);
+    service
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com/one"),
+            },
+        )
+        .await
+        .expect("navigate");
+    let tab = service.view().tabs[0].id;
+    fake.respond_for(
+        "Page.getNavigationHistory",
+        json!({"currentIndex":0,"entries":[{"id":1,"url":"https://example.com/one"}]}),
+    );
+    fake.respond_for(
+        "Page.getNavigationHistory",
+        json!({"currentIndex":1,"entries":[{"id":1,"url":"https://example.com/one"},{"id":2,"url":"https://example.com/two"}]}),
+    );
+    let mut sub = service
+        .subscribe(
+            tab,
+            forge_core::ipc_browser::ViewportHint {
+                width: 800,
+                height: 600,
+            },
+        )
+        .await
+        .expect("subscribe");
+    for (method, params) in [
+        (
+            "Page.frameNavigated",
+            json!({"frame":{"url":"https://example.com/two"}}),
+        ),
+        ("Page.loadEventFired", json!({"timestamp": 1.0})),
+    ] {
+        fake.push_event(CdpEvent {
+            session: Some(CdpSession("view-1".into())),
+            method: method.into(),
+            params,
+        });
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let push = tokio::time::timeout(Duration::from_millis(20), sub.events.recv())
+            .await
+            .ok()
+            .flatten();
+        if let Some(forge_core::browser::BrowserPush::Page { can_back: true, .. }) = push {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Back stayed off after the page loaded"
+        );
+    }
+}
+
+#[tokio::test]
+async fn take_over_is_announced_to_the_pane() {
+    let (_temp, _fake, service) = fake_service(true);
+    service
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com"),
+            },
+        )
+        .await
+        .expect("navigate");
+    let tab = service.view().tabs[0].id;
+    let mut sub = service
+        .subscribe(
+            tab,
+            forge_core::ipc_browser::ViewportHint {
+                width: 800,
+                height: 600,
+            },
+        )
+        .await
+        .expect("subscribe");
+    while tokio::time::timeout(Duration::from_millis(20), sub.events.recv())
+        .await
+        .is_ok_and(|push| push.is_some())
+    {}
+
+    service
+        .control(tab, forge_core::browser::ControlCmd::TakeOver)
+        .expect("take over");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let push = tokio::time::timeout(Duration::from_millis(20), sub.events.recv())
+            .await
+            .ok()
+            .flatten();
+        if let Some(forge_core::browser::BrowserPush::Page { control, .. }) = push {
+            assert_eq!(control, forge_core::browser::Control::User);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the pane never heard of the take over"
+        );
     }
 }
 
@@ -760,8 +859,11 @@ async fn signin_secrets_are_redacted() {
     let root = temp.path().join("project");
     std::fs::create_dir_all(&root).expect("project");
     let fake = Arc::new(FakeCdp::live());
-    queue_agent_tab(&fake, 1);
-    let service = BrowserService::with_cdp(config(&root), fake.clone(), Arc::new(SecretSignIns));
+    let service = BrowserService::with_cdp(
+        config(&root, FakeViews::new(fake.clone())),
+        fake.clone(),
+        Arc::new(SecretSignIns),
+    );
     service
         .call(
             caller(),
@@ -781,7 +883,7 @@ async fn signin_secrets_are_redacted() {
         .await
         .expect("sign in");
     fake.push_event(CdpEvent {
-        session: Some(CdpSession("cdp-tab-1".into())),
+        session: Some(CdpSession("view-1".into())),
         method: "Runtime.consoleAPICalled".into(),
         params: json!({"type":"log","args":[{"value":"echo vault-secret-123"}]}),
     });
@@ -798,33 +900,20 @@ async fn signin_secrets_are_redacted() {
 }
 
 #[tokio::test]
-async fn shutdown_kills_chrome_tree() {
-    let temp = tempfile::tempdir().expect("temp");
-    let root = temp.path().join("project");
-    std::fs::create_dir_all(&root).expect("project");
-    let project = ProjectDirs::open(&root).expect("project dirs");
-    let fence = ProcessFence::for_project(&project).expect("fence");
-    let binary = Path::new(env!("CARGO_BIN_EXE_forge-fake-chrome"));
-    let mut spec = fence.process_spec(binary, Vec::<String>::new());
-    spec.env_overrides.push((
-        std::ffi::OsString::from("FORGE_FAKE_CHROME_STAY"),
-        std::ffi::OsString::from("1"),
-    ));
-    let out = temp.path().join("fake-chrome-out.txt");
-    spec.env_overrides.push((
-        std::ffi::OsString::from("FORGE_FAKE_CHROME_OUT"),
-        out.as_os_str().to_os_string(),
-    ));
-    let child = spawn_in_process_tree(&spec).expect("spawn staying fake chrome");
-    let pid = child.pid();
-    let fake = Arc::new(FakeCdp::new());
-    queue_agent_tab(&fake, 1);
-    let service = BrowserService::with_cdp_and_child(
-        config(&root),
-        fake,
-        Arc::new(forge_browser::NoSignIns),
-        child,
-    );
+async fn fixture_site_is_served_and_used_for_navigation() {
+    let (_temp, fake, service) = fake_service(false);
+    let base = fixture_server().await;
+    service
+        .call(caller(), BrowserCall::Navigate { url: url(&base) })
+        .await
+        .expect("navigate fixture");
+    let navigations = method_calls(&fake, "Page.navigate");
+    assert_eq!(navigations.last().expect("navigate").params["url"], base);
+}
+
+#[tokio::test]
+async fn subscribing_reads_page_state_without_a_screencast() {
+    let (_temp, fake, service) = fake_service(false);
     service
         .call(
             caller(),
@@ -834,36 +923,150 @@ async fn shutdown_kills_chrome_tree() {
         )
         .await
         .expect("open tab");
-    service.shutdown().await.expect("shutdown");
-    assert!(
-        !process_is_alive(pid),
-        "fake chrome process {pid} survived shutdown"
-    );
-}
-
-#[cfg(windows)]
-fn process_is_alive(pid: u32) -> bool {
-    let output = std::process::Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .output()
-        .expect("tasklist");
-    String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())
-}
-
-#[cfg(unix)]
-fn process_is_alive(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
+    let tab = service.view().tabs[0].id;
+    let sub = service
+        .subscribe(
+            tab,
+            forge_core::ipc_browser::ViewportHint {
+                width: 800,
+                height: 600,
+            },
+        )
+        .await
+        .expect("subscribe");
+    assert!(matches!(
+        sub.snapshot,
+        forge_core::browser::BrowserPush::Page { .. }
+    ));
+    assert!(method_calls(&fake, "Page.startScreencast").is_empty());
 }
 
 #[tokio::test]
-async fn fixture_site_is_served_and_used_for_navigation() {
-    let (_temp, fake, service) = fake_service(false);
-    queue_agent_tab(&fake, 1);
-    let base = fixture_server().await;
+async fn a_popup_from_a_view_opens_in_its_opener_tab() {
+    let (_temp, fake, service) = fake_service(true);
     service
-        .call(caller(), BrowserCall::Navigate { url: url(&base) })
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com"),
+            },
+        )
         .await
-        .expect("navigate fixture");
-    let navigations = method_calls(&fake, "Page.navigate");
-    assert_eq!(navigations.last().expect("navigate").params["url"], base);
+        .expect("open tab");
+    let tab = service.view().tabs[0].id;
+    fake.push_event(CdpEvent {
+        session: None,
+        method: "Target.targetCreated".into(),
+        params: json!({"targetInfo": {
+            "targetId": "popup-1",
+            "type": "page",
+            "url": "https://example.com/popup",
+            "openerId": FakeViews::target(tab),
+        }}),
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while service.view().tabs[0].url != "https://example.com/popup" {
+        assert!(
+            Instant::now() < deadline,
+            "the popup never reached its opener"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let closed = method_calls(&fake, "Target.closeTarget");
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].params["targetId"], "popup-1");
+    let navigation = method_calls(&fake, "Page.navigate");
+    let last = navigation.last().expect("popup navigation");
+    assert_eq!(last.session, Some(FakeViews::session(tab)));
+    assert_eq!(last.params["url"], "https://example.com/popup");
+    assert_eq!(service.view().tabs.len(), 1, "the popup is not a tab");
+}
+
+#[tokio::test]
+async fn history_buttons_need_user_control_and_are_the_users_steps() {
+    let (_temp, fake, service) = fake_service(false);
+    let tab = service
+        .open_user_tab(ProjectId(3), None)
+        .await
+        .expect("user tab");
+    let history = json!({"currentIndex":1,"entries":[{"id":11},{"id":12},{"id":13}]});
+    fake.respond_for("Page.getNavigationHistory", history.clone());
+    fake.respond_for("Page.getNavigationHistory", history);
+    for step in [HistoryStep::Back, HistoryStep::Forward, HistoryStep::Reload] {
+        service.history(tab, step).await.expect("history step");
+    }
+    let entries = method_calls(&fake, "Page.navigateToHistoryEntry")
+        .into_iter()
+        .map(|call| call.params["entryId"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(entries, vec![json!(11), json!(13)]);
+    assert_eq!(method_calls(&fake, "Page.reload").len(), 1);
+    let steps = service.view().steps;
+    assert_eq!(
+        steps
+            .iter()
+            .map(|step| (step.tool.as_str(), step.outcome))
+            .collect::<Vec<_>>(),
+        vec![
+            ("browser_back", StepOutcome::User),
+            ("browser_forward", StepOutcome::User),
+            ("browser_reload", StepOutcome::User),
+        ]
+    );
+
+    service
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com"),
+            },
+        )
+        .await
+        .expect("agent tab");
+    let agent_tab = service
+        .view()
+        .tabs
+        .iter()
+        .find(|row| matches!(row.owner, TabOwner::Agent { .. }))
+        .map(|row| row.id)
+        .expect("agent tab row");
+    assert!(
+        service
+            .history(agent_tab, HistoryStep::Reload)
+            .await
+            .is_err(),
+        "the agent's tab refuses history until Take over"
+    );
+}
+
+#[tokio::test]
+async fn an_ended_session_loses_its_tab_and_only_its_own_profile_folder() {
+    let (temp, _fake, service, views) = fake_service_with_views(false);
+    let browser = temp.path().join("project").join(".forge").join("browser");
+    let mine = browser.join("agents").join("7");
+    let other = browser.join("agents").join("8");
+    for dir in [&mine, &other, &browser.join("profile")] {
+        std::fs::create_dir_all(dir.join("EBWebView")).expect("profile dir");
+        std::fs::write(dir.join("EBWebView").join("Local State"), "{}").expect("file");
+    }
+    service
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com"),
+            },
+        )
+        .await
+        .expect("agent tab");
+    let tab: TabId = service.view().tabs[0].id;
+
+    service.end_session(SESSION).await;
+
+    assert!(service.view().tabs.is_empty());
+    assert!(views.events().contains(&FakeViewEvent::Closed { tab }));
+    assert!(!mine.exists(), "the ended session's profile is removed");
+    assert!(other.exists(), "another session's profile stays");
+    assert!(browser.join("profile").exists(), "the user's profile stays");
+    service.end_session(SessionId(99)).await;
+    assert!(other.exists());
 }

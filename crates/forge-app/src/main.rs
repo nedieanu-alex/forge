@@ -3,7 +3,6 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod agent_link;
-mod browser_cli;
 mod browser_link;
 mod cli;
 mod daemon_link;
@@ -14,6 +13,7 @@ mod logging;
 mod mcp_serve;
 mod perf;
 mod screenshot;
+mod webviews;
 
 use std::ffi::OsStr;
 use std::process::ExitCode;
@@ -49,6 +49,9 @@ struct ForgeApp {
     screenshot: Option<ScreenshotDriver>,
     picker: Option<std::sync::mpsc::Receiver<PickerResult>>,
     perf: perf::PerfMeter,
+    webviews: webviews::WebViews,
+    views: Option<browser_link::ViewChannel>,
+    native_state: (bool, bool),
 }
 
 /// What a background native picker thread resolved to. `None` means cancelled.
@@ -56,7 +59,6 @@ enum PickerResult {
     Folder(Option<std::path::PathBuf>),
     File(Option<std::path::PathBuf>),
     IndexDest(Option<std::path::PathBuf>),
-    BrowserDest(Option<std::path::PathBuf>),
 }
 
 /// A native dialog owned by the Forge window, so Windows and macOS keep it in front of the
@@ -78,7 +80,6 @@ enum PickerKind {
     ProjectFolder,
     AttachFile,
     IndexDest,
-    BrowserDest,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,7 +121,6 @@ fn spawn_picker(
                 PickerKind::ProjectFolder => PickerResult::Folder(picked),
                 PickerKind::AttachFile => PickerResult::File(picked),
                 PickerKind::IndexDest => PickerResult::IndexDest(picked),
-                PickerKind::BrowserDest => PickerResult::BrowserDest(picked),
             };
             let _ = tx.send(result);
         });
@@ -128,6 +128,40 @@ fn spawn_picker(
         tracing::warn!(?kind, %error, "could not start the native picker thread");
     }
     rx
+}
+
+impl ForgeApp {
+    fn sync_webviews(&mut self, ui: &egui::Ui, frame: &eframe::Frame) {
+        let Some(views) = &self.views else {
+            return;
+        };
+        for (tab, message) in self.webviews.apply(frame, views.take()) {
+            views.report_failure(tab, message);
+        }
+        let ctx = ui.ctx();
+        let page = self.shell.browser_native_page();
+        let covered = page.is_some_and(|page| forge_ui::browser::overlay_covers(ctx, page.rect));
+        let press = ui.input(|input| {
+            input
+                .pointer
+                .any_pressed()
+                .then(|| input.pointer.press_origin())
+                .flatten()
+        });
+        self.webviews.sync(
+            page.filter(|_| !covered).map(|page| (page.tab, page.rect)),
+            ctx.pixels_per_point(),
+            press,
+        );
+        let problem = self.webviews.problem();
+        let state = (covered, problem.is_some());
+        if state != self.native_state {
+            ctx.request_repaint();
+        }
+        self.native_state = state;
+        self.shell.set_browser_native_state(covered, problem);
+        webviews::open_requested_download(ctx);
+    }
 }
 
 impl eframe::App for ForgeApp {
@@ -151,6 +185,7 @@ impl eframe::App for ForgeApp {
         self.frames = self.frames.saturating_add(1);
         self.perf.begin(ui.ctx());
         self.shell.show(ui);
+        self.sync_webviews(ui, frame);
         // Native pickers never run on the UI thread: kicks and results go through channels.
         let requests = [
             (
@@ -159,10 +194,6 @@ impl eframe::App for ForgeApp {
             ),
             (self.shell.take_attach_click(), PickerKind::AttachFile),
             (self.shell.take_index_dest_click(), PickerKind::IndexDest),
-            (
-                self.shell.take_browser_dest_click(),
-                PickerKind::BrowserDest,
-            ),
         ];
         for (clicked, kind) in requests {
             if !clicked {
@@ -176,7 +207,6 @@ impl eframe::App for ForgeApp {
             }
             let start = match kind {
                 PickerKind::IndexDest => self.shell.index_picker_start(),
-                PickerKind::BrowserDest => self.shell.browser_picker_start(),
                 PickerKind::ProjectFolder | PickerKind::AttachFile => None,
             };
             self.picker = Some(spawn_picker(owned_dialog(frame, start), kind));
@@ -200,15 +230,9 @@ impl eframe::App for ForgeApp {
                     self.picker = None;
                     ui.ctx().request_repaint();
                 }
-                Ok(PickerResult::BrowserDest(Some(dest))) => {
-                    self.shell.set_browser_dest(dest);
-                    self.picker = None;
-                    ui.ctx().request_repaint();
-                }
                 Ok(PickerResult::Folder(None))
                 | Ok(PickerResult::File(None))
-                | Ok(PickerResult::IndexDest(None))
-                | Ok(PickerResult::BrowserDest(None)) => {
+                | Ok(PickerResult::IndexDest(None)) => {
                     self.picker = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -447,8 +471,10 @@ fn run() -> anyhow::Result<ExitCode> {
                 link.set_repaint_context(cc.egui_ctx.clone());
                 shell.set_port(Box::new(link));
             }
+            let mut views = None;
             if let Some(link) = browser_link.take() {
                 link.set_repaint_context(cc.egui_ctx.clone());
+                views = Some(link.view_channel());
                 shell.set_browser_port(Box::new(link));
             }
             tracing::info!(ms = started.elapsed().as_millis() as u64, "shell created");
@@ -462,6 +488,9 @@ fn run() -> anyhow::Result<ExitCode> {
                 screenshot: screenshot.take(),
                 picker: None,
                 perf: perf::PerfMeter::default(),
+                webviews: webviews::WebViews::default(),
+                views,
+                native_state: (false, false),
             }))
         }),
     )
@@ -513,11 +542,6 @@ fn run_command(cli: &Cli, command: &Command, level: LevelFilter) -> anyhow::Resu
             forge_paths::os::attach_parent_console_for_cli();
             let _log = logging::init(None, level, "forge")?;
             index_cli::run_index(&headless_data(cli)?, command)
-        }
-        Command::Browser { command } => {
-            forge_paths::os::attach_parent_console_for_cli();
-            let _log = logging::init(None, level, "forge")?;
-            browser_cli::run_browser(&headless_data(cli)?, command)
         }
         Command::McpServe {
             cap,

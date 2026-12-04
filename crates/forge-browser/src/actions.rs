@@ -59,19 +59,53 @@ pub(crate) async fn back(
     session: &CdpSession,
     quiet: Duration,
 ) -> Result<String, BrowserError> {
+    move_in_history(cdp, session, -1, quiet).await
+}
+
+pub(crate) async fn forward(
+    cdp: &dyn CdpLink,
+    session: &CdpSession,
+    quiet: Duration,
+) -> Result<String, BrowserError> {
+    move_in_history(cdp, session, 1, quiet).await
+}
+
+pub(crate) async fn reload(
+    cdp: &dyn CdpLink,
+    session: &CdpSession,
+    quiet: Duration,
+) -> Result<String, BrowserError> {
+    send(cdp, session, "Page.reload", json!({})).await?;
+    settle(quiet).await;
+    Ok("Reloaded".into())
+}
+
+async fn move_in_history(
+    cdp: &dyn CdpLink,
+    session: &CdpSession,
+    delta: i64,
+    quiet: Duration,
+) -> Result<String, BrowserError> {
     let history = send(cdp, session, "Page.getNavigationHistory", json!({})).await?;
     let current = history
         .get("currentIndex")
         .and_then(Value::as_i64)
         .unwrap_or(0);
-    if current <= 0 {
-        return Ok("Already at the first history entry".into());
-    }
     let entries = history
         .get("entries")
         .and_then(Value::as_array)
         .ok_or_else(|| BrowserError::Backend("navigation history had no entries".into()))?;
-    let index = usize::try_from(current - 1).unwrap_or(0);
+    let wanted = current + delta;
+    let Some(index) = usize::try_from(wanted)
+        .ok()
+        .filter(|index| *index < entries.len())
+    else {
+        return Ok(if delta < 0 {
+            "Already at the first history entry".into()
+        } else {
+            "Already at the last history entry".into()
+        });
+    };
     let id = entries
         .get(index)
         .and_then(|entry| entry.get("id"))
@@ -85,7 +119,11 @@ pub(crate) async fn back(
     )
     .await?;
     settle(quiet).await;
-    Ok("Went back".into())
+    Ok(if delta < 0 {
+        "Went back".into()
+    } else {
+        "Went forward".into()
+    })
 }
 
 pub(crate) async fn snapshot(
@@ -256,18 +294,28 @@ pub(crate) async fn set_device(
     preset: DevicePreset,
 ) -> Result<(), BrowserError> {
     let spec = preset.spec();
-    send(
-        cdp,
-        session,
-        "Emulation.setDeviceMetricsOverride",
-        json!({
-            "width": spec.width,
-            "height": spec.height,
-            "deviceScaleFactor": spec.dpr,
-            "mobile": spec.touch,
-        }),
-    )
-    .await?;
+    if preset == DevicePreset::Desktop {
+        send(
+            cdp,
+            session,
+            "Emulation.clearDeviceMetricsOverride",
+            json!({}),
+        )
+        .await?;
+    } else {
+        send(
+            cdp,
+            session,
+            "Emulation.setDeviceMetricsOverride",
+            json!({
+                "width": spec.width,
+                "height": spec.height,
+                "deviceScaleFactor": spec.dpr,
+                "mobile": spec.touch,
+            }),
+        )
+        .await?;
+    }
     // Chrome rejects maxTouchPoints outside 1..=16, so a non-touch device sends no count.
     let touch = if spec.touch {
         json!({"enabled": true, "maxTouchPoints": 5})

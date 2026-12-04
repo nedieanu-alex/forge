@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use forge_browser::service::{BrowserService, BrowserServiceConfig};
-use forge_browser::{FakeCdp, NoSignIns};
+use forge_browser::{FakeCdp, FakeViews, NoSignIns};
 use forge_core::agent::{AgentMode, SessionPatch, SessionSettings, StartTurn, TurnRow};
 use forge_core::engine::{
     Capabilities, EngineEvent, EngineKind, EngineSessionId, ResumeToken, TokenUsage, TurnEnd,
@@ -100,6 +100,7 @@ fn git_success(repo: &Path, args: &[&str]) -> bool {
 
 struct FakeBrowserFactory {
     fake: Arc<FakeCdp>,
+    views: Arc<FakeViews>,
 }
 
 impl std::fmt::Debug for FakeBrowserFactory {
@@ -110,7 +111,11 @@ impl std::fmt::Debug for FakeBrowserFactory {
 
 impl BrowserFactory for FakeBrowserFactory {
     fn build(&self, config: BrowserServiceConfig) -> BrowserService {
-        BrowserService::with_cdp(config, self.fake.clone(), Arc::new(NoSignIns))
+        BrowserService::with_cdp(
+            config.with_view_host(self.views.clone()),
+            self.fake.clone(),
+            Arc::new(NoSignIns),
+        )
     }
 }
 
@@ -175,6 +180,7 @@ async fn harness(name: &str, recipe: &str) -> Harness {
     config.turn_driver = Some(driver.clone());
     config.browser_factory = Some(Arc::new(FakeBrowserFactory {
         fake: browser_fake.clone(),
+        views: FakeViews::new(browser_fake.clone()),
     }));
     let (stop, stop_rx) = oneshot::channel();
     let serve_store: Arc<dyn Store> = store.clone();

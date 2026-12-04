@@ -9,8 +9,13 @@ expression: calls
   },
   {
     "browser_op": "admin",
-    "admin": "install_plan",
-    "dest": "tools"
+    "admin": "close_tab",
+    "tab": 4
+  },
+  {
+    "browser_op": "history",
+    "tab": 4,
+    "step": "back"
   },
   {
     "browser_op": "agent_call",
@@ -35,5 +40,17 @@ expression: calls
     "browser_op": "open_user_tab",
     "project": 3,
     "url": "https://example.com"
+  },
+  {
+    "browser_op": "host_views"
+  },
+  {
+    "browser_op": "view_failed",
+    "tab": 5,
+    "message": "WebView2 is missing"
+  },
+  {
+    "browser_op": "still",
+    "tab": 5
   }
 ]

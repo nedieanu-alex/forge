@@ -30,7 +30,6 @@ pub trait ToolBackend: Send {
         call: IndexCall,
     ) -> BoxFuture<'a, Result<Result<IndexReply, IndexError>, ToolError>>;
 
-    /// Forward one browser call. Domain errors stay typed so install guidance survives.
     fn browser<'a>(
         &'a self,
         call: BrowserCall,

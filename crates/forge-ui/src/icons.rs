@@ -71,4 +71,7 @@ activity_icon! {
     DOCS => "docs",
     EVIDENCE => "evidence",
     SETTINGS => "settings",
+    BACK => "back",
+    FORWARD => "forward",
+    RELOAD => "reload",
 }

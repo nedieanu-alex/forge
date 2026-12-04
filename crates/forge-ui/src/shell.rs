@@ -94,13 +94,14 @@ pub struct Shell {
     /// The browser pane while it is closed: reopening keeps its tabs, notices and frames and
     /// asks for a fresh view instead of starting from "Connecting…".
     browser_hidden: Option<BrowserPane>,
+    native_covered: bool,
+    native_problem: Option<String>,
     filter: String,
     open_folder_clicked: bool,
     attach_clicked: bool,
     /// A turn approval that should go out once: (session, plan turn n).
     pending_approve: Option<(SessionId, u32)>,
     index_dest_clicked: bool,
-    browser_dest_clicked: bool,
     /// Sample-screenshot hook: keep the index chip popup open every frame.
     sample_index_popup: bool,
     /// The composer shown while a project is open and no session is selected. Sending from it
@@ -162,12 +163,13 @@ impl Shell {
             browser_port: None,
             browser: None,
             browser_hidden: None,
+            native_covered: false,
+            native_problem: None,
             filter: String::new(),
             open_folder_clicked: false,
             attach_clicked: false,
             pending_approve: None,
             index_dest_clicked: false,
-            browser_dest_clicked: false,
             sample_index_popup: false,
             draft: DraftSession::default(),
         }
@@ -183,6 +185,15 @@ impl Shell {
     /// agent bridge so a screencast cannot starve session events.
     pub fn set_browser_port(&mut self, port: Box<dyn BrowserPort>) {
         self.browser_port = Some(port);
+    }
+
+    pub fn browser_native_page(&self) -> Option<crate::browser::NativePage> {
+        self.browser.as_ref().and_then(|pane| pane.native_page)
+    }
+
+    pub fn set_browser_native_state(&mut self, covered: bool, problem: Option<String>) {
+        self.native_covered = covered;
+        self.native_problem = problem;
     }
 
     /// Open the sample browser view. Used only by the hidden screenshot path and tests.
@@ -375,37 +386,6 @@ impl Shell {
         std::mem::take(&mut self.index_dest_clicked)
     }
 
-    /// Was the browser install dialog's "Choose folder…" clicked since the last `take`?
-    pub fn take_browser_dest_click(&mut self) -> bool {
-        std::mem::take(&mut self.browser_dest_clicked)
-    }
-
-    /// The start folder for the browser install destination picker.
-    pub fn browser_picker_start(&self) -> Option<PathBuf> {
-        self.browser
-            .as_ref()
-            .and_then(|pane| pane.install.dest.clone())
-            .or_else(|| {
-                self.state
-                    .project
-                    .as_ref()
-                    .and_then(|project| project_drive_tools(&project.root))
-            })
-    }
-
-    /// The native browser-install picker resolved: remember the folder and ask for a plan.
-    pub fn set_browser_dest(&mut self, dest: PathBuf) {
-        if let Some(pane) = &mut self.browser {
-            pane.install.dest = Some(dest.clone());
-            pane.install.plan = None;
-            pane.install.error = None;
-            pane.install.c_confirmed = false;
-        }
-        if let Some(port) = &mut self.browser_port {
-            port.install_plan(dest);
-        }
-    }
-
     pub fn index_picker_start(&self) -> Option<PathBuf> {
         self.state
             .index
@@ -480,6 +460,9 @@ impl Shell {
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> ShellOutput {
+        if let Some(pane) = &mut self.browser {
+            pane.native_page = None;
+        }
         self.drain_port();
         self.drain_browser_port(ui.ctx());
         self.sync_project_layout();
@@ -797,11 +780,6 @@ impl Shell {
                         port.control(tab, cmd);
                     }
                 }
-                BrowserAction::Input { tab, input } => {
-                    if let Some(port) = &mut self.browser_port {
-                        port.input(tab, input);
-                    }
-                }
                 BrowserAction::Steer { session, text } => {
                     if let Some(port) = &mut self.browser_port {
                         port.steer(session, text);
@@ -855,19 +833,14 @@ impl Shell {
                         port.unsubscribe(tab);
                     }
                 }
-                BrowserAction::PickInstallFolder => self.browser_dest_clicked = true,
-                BrowserAction::InstallPlan { dest } => {
+                BrowserAction::Still { tab } => {
                     if let Some(port) = &mut self.browser_port {
-                        port.install_plan(dest);
+                        port.still(tab);
                     }
                 }
-                BrowserAction::Install {
-                    dest,
-                    version,
-                    c_confirmed,
-                } => {
+                BrowserAction::History { tab, step } => {
                     if let Some(port) = &mut self.browser_port {
-                        port.install(dest, version, c_confirmed);
+                        port.history(tab, step);
                     }
                 }
             }
@@ -1187,6 +1160,8 @@ impl Shell {
             let output = match self.browser.as_mut() {
                 Some(pane) => {
                     pane.project_open = project_open;
+                    pane.native_covered = self.native_covered;
+                    pane.native_problem.clone_from(&self.native_problem);
                     show_browser(ui, &theme, pane)
                 }
                 None => BrowserOutput::default(),

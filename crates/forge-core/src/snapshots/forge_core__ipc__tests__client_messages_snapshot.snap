@@ -1,13 +1,12 @@
 ---
 source: crates/forge-core/src/ipc.rs
-assertion_line: 630
 expression: msgs
 ---
 [
   {
     "t": "hello",
     "token": "sample-token",
-    "protocol": 12,
+    "protocol": 14,
     "client": "test"
   },
   {
