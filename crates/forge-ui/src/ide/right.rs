@@ -6,6 +6,7 @@ use forge_core::{ProjectId, SessionId, now_ms};
 
 use crate::agent::state::AgentState;
 use crate::composer::{ComposerOutput, show_composer};
+use crate::drive::AgentControl;
 use crate::heads_panel::{HeadsAction, show_heads_panel};
 use crate::theme::{Theme, font_medium, font_regular};
 use crate::transcript::{TranscriptAction, show_transcript};
@@ -238,11 +239,14 @@ pub fn show_right_panel(
         if let Some(selected) = state.selected
             && let Some(row) = state.sessions.iter().find(|row| row.session.id == selected)
         {
-            ui.label(
+            let response = ui.label(
                 RichText::new(format!("{} ⌄", row.session.title))
                     .font(font_regular(theme.text.meta))
                     .color(c.text_muted),
             );
+            AgentControl::button("ide.session.title", row.session.title.as_str())
+                .disabled("The session switcher is not built yet; use Sessions in the activity bar")
+                .attach(ui, &response);
         }
     });
     ui.painter().hline(
