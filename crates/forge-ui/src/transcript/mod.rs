@@ -41,7 +41,9 @@ pub fn show_transcript(
         .max(1.0)
         .min(transcript_column_width(theme));
     let gap = block_gap(theme);
-    let sticky = list.stick_to_bottom();
+    let wheel_up =
+        ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.smooth_scroll_delta.y > 0.0);
+    let sticky = list.stick_to_bottom() && !wheel_up;
     let previous_scroll = if sticky {
         list.max_scroll(width, viewport_height)
     } else {
@@ -91,6 +93,7 @@ pub fn show_transcript(
             (anchored_scroll + user_delta).clamp(0.0, list.max_scroll(width, viewport_height));
     }
     list.set_scroll_offset(final_scroll);
-    list.update_stickiness(width, viewport_height);
+    let drawn_max = (scroll.content_size.y - scroll.inner_rect.height()).max(0.0);
+    list.set_stick_to_bottom(final_scroll >= drawn_max - 1.0);
     output
 }

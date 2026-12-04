@@ -621,3 +621,105 @@ fn a_tool_call_that_has_not_ended_reads_running() {
         "an open call reads done: {painted:?}"
     );
 }
+
+fn long_session_state() -> forge_ui::agent::state::AgentState {
+    use forge_core::agent::{SessionRow, SessionSettings, SessionStatus};
+    use forge_core::{ProjectId, Session, SessionId};
+
+    let now = forge_core::now_ms();
+    let id = SessionId(1);
+    let mut state = forge_ui::agent::state::AgentState {
+        sessions: vec![SessionRow {
+            session: Session {
+                id,
+                project: ProjectId(1),
+                title: "s1".to_owned(),
+                created_at_ms: now,
+            },
+            status: SessionStatus::Idle,
+            last_active_ms: now,
+            checkpoint: None,
+            settings: SessionSettings::default(),
+        }],
+        selected: Some(id),
+        ..Default::default()
+    };
+    let listing = (0..40)
+        .map(|line| format!("crates/forge-ui/src/file_{line}.rs"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let model = &mut state.ui_for(id).model;
+    for turn in 1..=6 {
+        model.apply_agent(&turn_started(turn, turn as u32, AgentMode::Build));
+        model.apply_engine_at(
+            &EngineEvent::TextFinal {
+                text: format!("Here is the listing:\n\n```text\n{listing}\n```\n\nDone."),
+            },
+            turn * 100,
+        );
+        model.apply_agent(&completed(turn));
+        model.apply_agent(&AgentEvent::CheckpointCreated {
+            n: turn as u32,
+            tracked: true,
+        });
+    }
+    state
+}
+
+#[test]
+fn ide_agent_transcript_scrolls_up_with_the_wheel() {
+    use egui::{Event, MouseWheelUnit, TouchPhase};
+    use forge_core::SessionId;
+    use forge_ui::agent::state::AgentState;
+    use forge_ui::drive::{FnUi, HeadlessWindow};
+    use forge_ui::ide::right::{RightTab, show_right_panel};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let theme = Theme::forge_dark();
+    let ctx = Context::default();
+    Theme::install_fonts(&ctx);
+    theme.apply(&ctx);
+    let state = Rc::new(RefCell::new(long_session_state()));
+    let shown = state.clone();
+    let mut window = HeadlessWindow::new(
+        ctx,
+        FnUi::new(move |ui| {
+            let rect = ui.max_rect();
+            let mut tab = RightTab::Agent;
+            show_right_panel(ui, &theme, rect, &mut tab, &mut shown.borrow_mut(), false);
+        }),
+        vec2(430.0, 800.0),
+    );
+    let offset = |state: &Rc<RefCell<AgentState>>| {
+        state.borrow_mut().ui_for(SessionId(1)).list.scroll_offset()
+    };
+    window.frame(Vec::new());
+    state
+        .borrow_mut()
+        .ui_for(SessionId(1))
+        .list
+        .set_stick_to_bottom(true);
+    for _ in 0..8 {
+        window.frame(Vec::new());
+    }
+    let bottom = offset(&state);
+    assert!(bottom > 500.0, "the transcript must overflow, got {bottom}");
+
+    window.frame(vec![Event::PointerMoved(egui::pos2(215.0, 300.0))]);
+    window.frame(vec![Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0.0, 1.0),
+        phase: TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    for _ in 0..30 {
+        window.frame(Vec::new());
+    }
+    let after = offset(&state);
+    assert!(
+        after < bottom - 20.0,
+        "one wheel notch up did not scroll: {bottom} -> {after}"
+    );
+}
