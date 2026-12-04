@@ -1,0 +1,28 @@
+---
+source: crates/forge-ui/tests/drive_acceptance.rs
+expression: report
+---
+ActReport {
+    hit: Target,
+    focus: None,
+    changes: [
+        "~ tab \"Agent tabs · 2\" [title.browser.agent] (was: tab \"Agent tabs · 2\" selected [title.browser.agent])",
+        "~ tab \"My tabs · 1\" selected [title.browser.mine] (was: tab \"My tabs · 1\" [title.browser.mine])",
+        "~ text_input \"Type an address\" = \"https://example.com\" (was: button \"Stop\")",
+        "- button \"Take over\"",
+        "- button \"❚❚ Pause\"",
+        "- text \"Agent is driving\"",
+        "- text \"· 'Next →'\"",
+        "~ text \"No console lines yet\" (was: text \"17:42:08\")",
+        "- text \"GET /blog?page=2 → 200 · 182 ms\"",
+        "- text \"17:42:08\"",
+        "- text \"No console errors\"",
+        "- text \"17:42:09\"",
+    ],
+    more_changes: 1,
+    notices: [],
+    declared: None,
+    ran: [],
+    settled: true,
+    settled_ms: 0,
+}

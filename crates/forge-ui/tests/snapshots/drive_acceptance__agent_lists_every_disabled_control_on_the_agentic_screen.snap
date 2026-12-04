@@ -1,0 +1,11 @@
+---
+source: crates/forge-ui/tests/drive_acceptance.rs
+expression: "disabled.join(\"\\n\")"
+---
+switch "SEO" disabled: "arrives in M11" [title.app.seo]
+switch "Automations" disabled: "arrives in M12" [title.app.automations]
+button "Settings" disabled: "arrives in M8" [title.settings]
+button "3 agents running" disabled: "status only, nothing to click" [title.agents]
+button "Search (Ctrl+K)" disabled: "arrives in S5" [title.search]
+button "Agent: default" disabled: "agent presets are not built yet" [composer.agent.default]
+button "Send" disabled: "type a message first" [composer.send]
