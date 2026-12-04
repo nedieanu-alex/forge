@@ -31,6 +31,13 @@ const VIEW_STEPS: usize = 200;
 const SUB_EVENTS_CAP: usize = 256;
 const VIEW_WAIT: Duration = Duration::from_secs(20);
 const VIEW_POLL: Duration = Duration::from_millis(50);
+const USER_CLOSED_TAB: &str =
+    "The user closed your browser tab. Open a new one with browser_navigate.";
+const AGENT_CLOSED_TAB: &str =
+    "Your browser tab was closed by browser_close. Open a new one with browser_navigate.";
+const SESSION_ENDED: &str = "This session was deleted, and its browser tab with it.";
+const TURN_ENDED: &str =
+    "The turn ended, so its browser tab was closed. Open a new one with browser_navigate.";
 
 /// Who invokes a browser action. The daemon mints this from the turn capability; agent calls
 /// never carry a tab id.
@@ -110,6 +117,8 @@ struct ServiceState {
     view_failures: HashMap<TabId, String>,
     injected_cdp: Option<Arc<dyn CdpLink>>,
     ended_sessions: HashSet<SessionId>,
+    user_closed: HashSet<SessionId>,
+    revoked: HashSet<SessionId>,
     tabs: HashMap<TabId, Arc<TabHandle>>,
     next_tab: u64,
     next_subscriber: u64,
@@ -128,6 +137,8 @@ impl ServiceState {
             view_failures: HashMap::new(),
             injected_cdp,
             ended_sessions: HashSet::new(),
+            user_closed: HashSet::new(),
+            revoked: HashSet::new(),
             tabs: HashMap::new(),
             next_tab: tab_base.saturating_add(1),
             next_subscriber: 1,
@@ -320,12 +331,39 @@ impl BrowserService {
             .find(|tab| matches!(tab.owner, TabOwner::Agent { session: owner } if owner == session))
             .map(|tab| tab.id);
         if let Some(tab) = tab {
-            let _ = self.close_tab(tab).await;
+            let _ = self.inner.remove_tab(tab, SESSION_ENDED);
+        }
+        {
+            let mut state = lock(&self.inner.state);
+            state.user_closed.remove(&session);
+            state.revoked.remove(&session);
         }
         let profile = views::agent_profile_dir(&self.inner.config.project_root, session);
         if profile.exists() {
             lock(&self.inner.state).ended_sessions.insert(session);
             self.inner.remove_ended_profiles();
+        }
+    }
+
+    pub fn end_turn(&self, session: SessionId) {
+        let tab = {
+            let mut state = lock(&self.inner.state);
+            state.user_closed.remove(&session);
+            state
+                .tabs
+                .values()
+                .find(|tab| matches!(tab.owner, TabOwner::Agent { session: owner } if owner == session))
+                .cloned()
+        };
+        let Some(tab) = tab else {
+            return;
+        };
+        let keep = {
+            let state = lock(&tab.state);
+            state.control == Control::User || !state.subscribers.is_empty()
+        };
+        if !keep {
+            let _ = self.inner.remove_tab(tab.id, TURN_ENDED);
         }
     }
 
@@ -433,17 +471,10 @@ impl BrowserService {
     }
 
     pub async fn close_tab(&self, tab_id: TabId) -> Result<(), BrowserError> {
-        {
-            let mut state = lock(&self.inner.state);
-            state
-                .tabs
-                .remove(&tab_id)
-                .ok_or_else(|| BrowserError::Refused("browser tab not found".into()))?;
-            if state.tabs.is_empty() {
-                state.empty_since = Some(Instant::now());
-            }
+        let tab = self.inner.remove_tab(tab_id, USER_CLOSED_TAB)?;
+        if let TabOwner::Agent { session } = tab.owner {
+            lock(&self.inner.state).user_closed.insert(session);
         }
-        self.inner.config.view_host.close_view(tab_id);
         Ok(())
     }
 
@@ -518,6 +549,9 @@ impl BrowserService {
     pub async fn call(&self, who: Caller, call: BrowserCall) -> Result<BrowserReply, BrowserError> {
         self.inner.check_running()?;
         let Caller::Agent { session, access } = who;
+        if call == BrowserCall::Close && access.allows(&call) {
+            return Ok(self.inner.close_agent_tab(session));
+        }
         if !self.inner.config.view_host.attached() {
             return Err(BrowserError::NoWindow);
         }
@@ -531,14 +565,19 @@ impl BrowserService {
                 "browser access does not permit this call".into(),
             ));
         }
+        self.inner.check_reopen(session, &call)?;
         let tab = self.inner.ensure_agent_tab(session).await?;
         let _action = tab.action_lock.lock().await;
         let (tool, what) = describe(&call);
-        let result = async {
+        let work = async {
             self.inner.wait_for_agent_control(&tab).await?;
             self.inner.perform_call(&tab, call).await
-        }
-        .await;
+        };
+        let result = tokio::select! {
+            biased;
+            why = tab.closed() => Err(BrowserError::Refused(why.into())),
+            result = work => result,
+        };
         let outcome = if result.is_ok() {
             StepOutcome::Ok
         } else {
@@ -618,6 +657,72 @@ impl ServiceInner {
             .get(&tab_id)
             .cloned()
             .ok_or_else(|| BrowserError::Refused("browser tab not found".into()))
+    }
+
+    fn remove_tab(&self, tab_id: TabId, why: &'static str) -> Result<Arc<TabHandle>, BrowserError> {
+        let tab = {
+            let mut state = lock(&self.state);
+            let tab = state
+                .tabs
+                .remove(&tab_id)
+                .ok_or_else(|| BrowserError::Refused("browser tab not found".into()))?;
+            if state.tabs.is_empty() {
+                state.empty_since = Some(Instant::now());
+            }
+            if let TabOwner::Agent { session } = tab.owner
+                && lock(&tab.state).control == Control::Stopped
+            {
+                state.revoked.insert(session);
+            }
+            tab
+        };
+        tab.mark_closed(why);
+        self.config.view_host.close_view(tab_id);
+        Ok(tab)
+    }
+
+    fn close_agent_tab(&self, session: SessionId) -> BrowserReply {
+        let tab = {
+            let mut state = lock(&self.state);
+            state.user_closed.remove(&session);
+            state
+                .tabs
+                .values()
+                .find(|tab| matches!(tab.owner, TabOwner::Agent { session: owner } if owner == session))
+                .map(|tab| tab.id)
+        };
+        let closed = tab.and_then(|tab| self.remove_tab(tab, AGENT_CLOSED_TAB).ok());
+        let text = match closed {
+            Some(tab) => {
+                lock(&self.state).steps.record(
+                    session,
+                    tab.id,
+                    "browser_close",
+                    "Close the tab",
+                    StepOutcome::Ok,
+                );
+                "Closed this session's browser tab."
+            }
+            None => "This session has no open browser tab.",
+        };
+        BrowserReply::Text {
+            text: text.into(),
+            note: None,
+        }
+    }
+
+    fn check_reopen(&self, session: SessionId, call: &BrowserCall) -> Result<(), BrowserError> {
+        let mut state = lock(&self.state);
+        if state.revoked.contains(&session) {
+            return Err(BrowserError::Stopped);
+        }
+        if state.user_closed.contains(&session) {
+            if !matches!(call, BrowserCall::Navigate { .. }) {
+                return Err(BrowserError::Refused(USER_CLOSED_TAB.into()));
+            }
+            state.user_closed.remove(&session);
+        }
+        Ok(())
     }
 
     fn record_user_step(&self, tab: TabId, tool: &str, what: String) {
@@ -1204,6 +1309,9 @@ impl ServiceInner {
                     note: None,
                 })
             }
+            BrowserCall::Close => Err(BrowserError::Refused(
+                "browser_close is not a page action".into(),
+            )),
         }
     }
 

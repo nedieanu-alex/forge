@@ -513,6 +513,7 @@ async fn tools_list_full_vs_readonly_access() {
             "browser_console",
             "browser_network",
             "browser_set_device",
+            "browser_close",
         ] {
             assert!(names.contains(&read_only), "{access:?} lacks {read_only}");
         }
@@ -546,6 +547,28 @@ async fn closed_window_error_asks_to_open_forge() {
         .expect("error text");
     assert!(text.contains("Open Forge to use the browser"), "{text}");
     assert!(!text.contains("Chrome"), "{text}");
+    assert_eq!(harness.finish().await, "");
+}
+
+#[tokio::test]
+async fn browser_close_takes_no_arguments_and_reaches_the_backend() {
+    let backend = FakeBackend::listing()
+        .with_scope(McpScope::index_only().with_browser(BrowserAccess::ReadOnly));
+    backend.set_browser_reply(Ok(BrowserReply::Text {
+        text: "Closed this session's browser tab.".into(),
+        note: None,
+    }));
+    let mut harness = Harness::start(backend.clone());
+    let refused = harness
+        .rpc(tool_call(1, "browser_close", json!({"tab": 4})))
+        .await;
+    assert!(
+        refused.get("error").is_some() || refused["result"]["isError"] == true,
+        "no tab id is accepted: {refused}"
+    );
+    let called = harness.rpc(tool_call(2, "browser_close", json!({}))).await;
+    assert_eq!(called["result"]["isError"], false, "{called}");
+    assert_eq!(backend.browser_calls(), vec![BrowserCall::Close]);
     assert_eq!(harness.finish().await, "");
 }
 

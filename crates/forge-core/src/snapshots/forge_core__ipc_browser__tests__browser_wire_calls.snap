@@ -32,6 +32,12 @@ expression: calls
     }
   },
   {
+    "browser_op": "agent_call",
+    "call": {
+      "browser_call": "close"
+    }
+  },
+  {
     "browser_op": "control",
     "tab": 4,
     "cmd": "take_over"

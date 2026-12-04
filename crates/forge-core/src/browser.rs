@@ -190,6 +190,7 @@ impl BrowserAccess {
                     | BrowserCall::Console { .. }
                     | BrowserCall::Network { .. }
                     | BrowserCall::SetDevice { .. }
+                    | BrowserCall::Close
             ),
         }
     }
@@ -206,6 +207,7 @@ impl BrowserAccess {
             "browser_console",
             "browser_network",
             "browser_set_device",
+            "browser_close",
         ];
         match self {
             BrowserAccess::None => Vec::new(),
@@ -464,6 +466,7 @@ pub enum BrowserCall {
         /// User-visible Vault label.
         label: String,
     },
+    Close,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -760,6 +763,7 @@ pub fn describe(call: &BrowserCall) -> (&'static str, String) {
             ("browser_set_device", format!("Switch to {preset:?}"))
         }
         BrowserCall::SignIn { label } => ("browser_sign_in", format!("Use saved sign-in {label}")),
+        BrowserCall::Close => ("browser_close", "Close the tab".into()),
     }
 }
 
@@ -938,6 +942,11 @@ mod tests {
         let target = Ref::new("e1").unwrap_or_else(|err| panic!("{err}"));
         assert!(!BrowserAccess::ReadOnly.allows(&BrowserCall::Click { target }));
         assert!(!BrowserAccess::None.allows(&BrowserCall::Snapshot));
+        assert!(BrowserAccess::ReadOnly.allows(&BrowserCall::Close));
+        assert!(!BrowserAccess::None.allows(&BrowserCall::Close));
+        for access in [BrowserAccess::ReadOnly, BrowserAccess::Full] {
+            assert!(access.tool_names().contains(&"browser_close"), "{access:?}");
+        }
         assert!(BrowserAccess::Full.allows(&BrowserCall::SignIn {
             label: "example".into(),
         }));

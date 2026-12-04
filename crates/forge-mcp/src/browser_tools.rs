@@ -103,6 +103,11 @@ pub fn browser_tool_schema(name: &str) -> Option<Value> {
                 "preset": {"type":"string","enum":["desktop","laptop","tablet","phone"]}
             }))
         }),
+        "browser_close" => json!({
+            "name": name,
+            "description": "Close this session's browser tab when done.",
+            "inputSchema": object_schema(&[], json!({}))
+        }),
         "browser_sign_in" => json!({
             "name": name,
             "description": "Use a labelled saved sign-in. Secret values never reach the model.",
@@ -191,6 +196,10 @@ pub fn browser_call_from_tool(name: &str, arguments: Value) -> Result<BrowserCal
             let preset = serde_json::from_value::<DevicePreset>(Value::String(args.preset))
                 .map_err(|err| ToolError::new(format!("invalid device preset: {err}")))?;
             Ok(BrowserCall::SetDevice { preset })
+        }
+        "browser_close" => {
+            let _: EmptyArgs = parse_args(arguments)?;
+            Ok(BrowserCall::Close)
         }
         "browser_sign_in" => {
             let args: SignInArgs = parse_args(arguments)?;

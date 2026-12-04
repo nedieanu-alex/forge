@@ -325,6 +325,36 @@ impl BrowserServices {
         self.publish_diff(project, &before, &after).await;
     }
 
+    pub async fn end_turn(&self, session: SessionId) {
+        let Ok(row) = blocking(&self.inner.store, move |store| store.session_row(session)).await
+        else {
+            return;
+        };
+        let project = row.session.project;
+        let Some(service) = self.inner.services.lock().await.get(&project).cloned() else {
+            return;
+        };
+        let before = service.view();
+        service.end_turn(session);
+        let after = service.view();
+        self.publish_diff(project, &before, &after).await;
+    }
+
+    pub fn close_tabs_after_turns(&self, mut endings: tokio::sync::broadcast::Receiver<SessionId>) {
+        let services = self.clone();
+        tokio::spawn(async move {
+            loop {
+                match endings.recv().await {
+                    Ok(session) => services.end_turn(session).await,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                        tracing::warn!(target: "forge::browser", missed, "missed turn endings; their tabs stay until closed");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
     pub async fn set_device(
         &self,
         tab: TabId,

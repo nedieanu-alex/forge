@@ -379,10 +379,15 @@ fn tab_strip_plus_stays_close_to_the_last_tab() {
         .iter()
         .find(|(text, pos, _)| text == "+" && pos.y < 90.0)
         .expect("tab strip plus");
-    let gap = plus.1.x - (last_tab.1.x + last_tab.2.x);
+    let close = texts
+        .iter()
+        .filter(|(text, pos, _)| text == "×" && pos.x > last_tab.1.x && pos.x < plus.1.x)
+        .min_by(|a, b| a.1.x.total_cmp(&b.1.x))
+        .expect("the last tab's close control");
+    let gap = plus.1.x - (close.1.x + close.2.x);
     assert!(
         gap < 32.0,
-        "plus is {gap}px after the tab label; canvas geometry expects about 29px"
+        "plus is {gap}px after the last tab's ×; canvas geometry expects about 29px"
     );
 }
 
@@ -969,4 +974,81 @@ fn my_tabs_segment_switches_on_click() {
         full.textures_delta.clear();
     }
     assert_eq!(segment, BrowserTabSegment::User);
+}
+
+#[test]
+fn a_person_can_close_the_agents_tab_in_every_control_state() {
+    use egui::{Context, Event, PointerButton, RawInput};
+    use forge_core::browser::TabOwner;
+    use forge_ui::browser::show_browser;
+    use forge_ui::theme::Theme;
+
+    for control in [
+        Control::Agent,
+        Control::Paused,
+        Control::User,
+        Control::Stopped,
+    ] {
+        let mut pane = pane_with(
+            vec![view_tab(
+                4,
+                TabOwner::Agent {
+                    session: SessionId(1),
+                },
+                "https://example.com",
+                "Example",
+                control,
+            )],
+            Vec::new(),
+        );
+        let ctx = Context::default();
+        let theme = Theme::forge_dark();
+        let mut time = 0.0;
+        let mut frame = |pane: &mut BrowserPane, events: Vec<Event>| {
+            time += 0.05;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let mut full = ctx.run_ui(input, |ui| {
+                actions = show_browser(ui, &theme, pane).actions;
+            });
+            full.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &full.shapes {
+                collect_text_positions(&clipped.shape, &mut texts);
+            }
+            (actions, texts)
+        };
+        let (_, texts) = frame(&mut pane, Vec::new());
+        let (_, pos, size) = texts
+            .iter()
+            .find(|(text, _, _)| text == "×")
+            .cloned()
+            .unwrap_or_else(|| panic!("{control:?}: the agent's tab has no close control"));
+        let at = pos + size / 2.0;
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let mut actions = Vec::new();
+        for events in [
+            vec![Event::PointerMoved(at)],
+            vec![press(true)],
+            vec![press(false)],
+        ] {
+            actions.extend(frame(&mut pane, events).0);
+        }
+        assert!(
+            actions.iter().any(
+                |action| matches!(action, BrowserAction::CloseTab { tab } if *tab == TabId(4))
+            ),
+            "{control:?}: clicking × closes the agent's tab: {actions:?}"
+        );
+    }
 }
