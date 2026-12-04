@@ -6,6 +6,61 @@ Paste everything below the line into a new Claude Code session opened in `G:\For
 
 You are the **Lead** for Forge (see `CLAUDE.md`). Continue from where the last Lead stopped.
 
+## Current state (2026-12-04 evening). Read this first; the sections below it are history
+
+**Goal (D155, `docs/PRODUCT.md` §0):** Forge is built for AI agents first. Every feature has an agent surface as complete as its screen (readable state with stable IDs, typed tools, patches, cheap checking, discovery), and "done" includes a test that an agent drives it through tools alone. A Rust 3D engine for agents follows later as its own project. The planning brief is `docs/plans/agent-native-brief.md`; its plan goes to `docs/plans/agent-native.md`. If that plan exists, it overrides the order below.
+
+**Commits:** `main` at `8df3d00`, nothing pushed. **Uncommitted, all tested on the touched crates (fmt, clippy on those crates, comment ratchet green); commit only when the owner says so:**
+- WebView2 browser, slices 1–5 (D133, D153, protocol 14). Chrome for Testing is removed. New: `forge-app/src/webviews.rs`, `forge-browser/src/{attach,views}.rs`, `forge-ui/src/browser/{banner,native}.rs`, back/forward/reload icons, `THIRD-PARTY-NOTICES.md`.
+- Fixes found in the real exe on 2026-12-04, each with a test that failed before:
+
+  | Fix | Code | Test |
+  |---|---|---|
+  | Desktop preset sets no emulation, so the page fills the pane | `actions.rs` | `desktop_preset_lets_the_page_fill_the_pane` |
+  | A typed address without a scheme opens | `toolbar.rs` `typed_address` | `a_typed_address_without_a_scheme_still_opens` |
+  | Back is re-read on page load | `service.rs` `history_has_back` | `back_turns_on_once_the_page_loads_even_if_history_lagged_the_navigation` |
+  | Hiding a view returns the keyboard to Forge | `webviews.rs` | `hiding_the_page_gives_the_keyboard_back_to_forge` |
+  | Control changes are pushed to the pane | `service.rs` `control` | `take_over_is_announced_to_the_pane` |
+  | Session saves are sent in order (D154; a Devin session came back as Claude after restart) | `agent_link.rs` `spawn_session_writer` | `quick_session_saves_land_in_the_order_they_were_made` |
+
+- Docs: D153 (updated), D154, D155, PRODUCT §0, ARCHITECTURE and LOCAL-FIRST for WebView2, the build order in `docs/plans/M7.5-stabilize.md` ("Build Forge in Forge"), `docs/research/kirocrew.md`, the brief.
+
+**Seen working in the release exe (2026-12-04):**
+- Page fills the pane; typed `example.com` opens.
+- Reload; Back right after a link click.
+- Typing reaches the composer after the browser pane closes.
+- Claude drove the agent browser over MCP (`browser_navigate` + `browser_snapshot`, answered "Example Domain").
+- The agent banner (LIVE, Pause, Take over, Stop) shows above a full-size page.
+- Picking Devin, then Claude, saves to the store.
+
+**Open, in this order:**
+1. **"My tabs" in the title bar ignores clicks in the real window.** The headless test `my_tabs_segment_switches_on_click` (crates/forge-ui/tests/browser.rs) passes, and nothing in the code resets the segment. Next step: add a `tracing` line at the segment click and at `shell.rs` where `pane.segment` is set, then check once in the exe. Don't guess. `+` still reaches the user's tabs.
+2. **Take over** is fixed with a test but not yet seen in the exe.
+3. **Pop-ups** opening in the same tab, and **session delete removing `.forge\browser\agents\<id>`**: not checked in the exe.
+4. **Product question for the owner:** with live native views, the user can click inside an agent's page before Take over; only the toolbar waits.
+5. **Needs the owner's OK:** CLAUDE.md hard rule 4 wording (Chrome for Testing → system web view). Before release, check the WebView2 loader licence text in `THIRD-PARTY-NOTICES.md`.
+6. **Leftovers:** the `BrowserRequest::Input` path; recording still uses the screencast internally; the git-ignored `chrome for testing` folder at the repo root.
+7. **ACP open checks** (`docs/plans/M7.5-acp-agents.md`): R4 (Forge MCP tool labels in Plan/Ask) and a real Devin resume.
+
+**Next work, in order** (`docs/plans/M7.5-stabilize.md`, "Build Forge in Forge"):
+- (a) the agent-native plan, if not written yet;
+- (b) bug 1 above;
+- (c) **Forge controls itself:** `forge_ui_snapshot` / `forge_ui_click(ref)` from egui's AccessKit tree, served through `forge mcp-serve`. No canvas needed (no new screen). It replaces screenshot-driven checks;
+- (d) S5 palette + S6 source control canvases, one review, no code before approval;
+- (e) Hydra from KiroCrew;
+- (f) session ledger and memory;
+- (g) speed measured;
+- (h) S8, S10 sign-off.
+
+**How to work here (owner's standing rules, also in memory):**
+- **Build environment:** in Bash, first run `cd /g/Forge && . scripts/forge-env.sh 'G:\Forge\target\lead'`. The release exe is `target\lead\release\forge.exe`.
+- **Tests:** run only the touched tests (`cargo nextest run -p <crate> -E 'test(name)'`), never the full suite. Also run `cargo fmt --check`, clippy on the touched crates, and the comment ratchet (`cargo nextest run -p forge-paths -E 'binary(comment_ratchet)'`). New comments usually tip the ratchet: put decisions in DECISIONS.md instead.
+- **The owner's own Forge:** the owner runs `G:\Forge\.app\forge.exe`. Never close it or its service. Close only processes you launched: check `ExecutablePath` and start time, close the window with `taskkill /PID <id>` (no `/F`), then stop its service with `target\lead\release\forge.exe daemon --stop`. A running exe blocks the rebuild.
+- **Real launches:** announce each one and keep them few (no window spam). Use computer-use only for the clicks of a check: grant `G:\Forge\target\lead\release\forge.exe` by full path, maximise the window first, and treat the title bar as y ≈ 12 in the 1456×819 frame.
+- **Data and logs:** the data folder is `%LocalAppData%\Forge` (`forge.db`, `logs\forge.*.log`, `logs\daemon.*.log`). Read the store read-only (`sqlite3` URI `mode=ro` via `python`).
+- **Locations:** never touch `G:\rust`; scratch goes in `G:\Forge\.tmp`; nothing written outside `G:\Forge`; no console windows ever.
+- **Process:** every bug fix gets a test that fails first. New UI gets a canvas with two proposals first. Commit only when asked; never push or tag. Ask before spawning Forge Hydra heads.
+
 ## Start here (handover 2026-12-03 ~13:45, previous Lead's context was full)
 The user is away and wants you to **continue autonomously through the roadmap (M7 → M16) until they say they're back**, with a real-`forge.exe` checkpoint test at milestone bundles (next: after M7; then e.g. M8+M9, …). Never push or tag.
 

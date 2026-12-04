@@ -4,6 +4,17 @@ Forge runs a team of AI coding agents on the user's own PC, using the CLIs they 
 
 The approved designs are in `design/canvases/` (source) and on the live canvas: https://claude.ai/artifact/DfEBHYh7qq8A6qHYGe45Lw (owner-only; the files in `design/canvases/` are the same screens). When this spec and a canvas disagree, ask the user.
 
+## 0. Agents first (D155)
+
+Forge is built for AI agents to use as fully as people do, and with fewer tokens. Every feature has an **agent surface** as complete as its screen:
+- **Readable state:** what the screen shows is available to agents as compact text with stable IDs, never only as pixels.
+- **Typed actions:** every user action is also a named tool with typed inputs and clear errors.
+- **Small changes:** agents patch what changed instead of re-sending whole files, pages or scenes.
+- **Cheap checking:** undo or checkpoints, and a fast way to confirm the result.
+- **Discoverable:** an agent can list what exists and what it can do in one call.
+
+A feature is done only when an agent can drive it through tools alone (with a test), as well as when the owner has used it. Forge's own window is part of this: its controls are exposed to agents the same way the browser's are. The detailed plan comes from `docs/plans/agent-native-brief.md`.
+
 ## 1. App shell
 
 **Title bar (left → right):** Forge logo · app switch **Code | SEO | Automations** · project switcher (Strux-style menu: recent projects, No project, Open folder…, Clone repository…, New project… (website/app/game), Link an SEO site…) · branch chip · **Agentic | IDE** switch (Code app only) · command search (Ctrl/Cmd+K) · **Agent browser** button · layout toggles (left sidebar, bottom panel, right panel) · Settings.
@@ -42,7 +53,7 @@ Explorer with git badges · editor tabs (syntax highlighting, change gutter show
 - **Design** (project design system: colours, type, components that artifacts and agents build from) — suggested, confirm with the user before building.
 
 ## 6. Agent browser (`Browser`)
-- A real Chrome (Chrome for Testing, pinned, installed only when the user asks) driven over CDP by our own thin client over `tokio-tungstenite` (D124). Streamed live into the panel (screencast); input forwarded on **Take over**.
+- The system web view (WebView2 on Windows) embedded in the panel, driven over CDP by our own thin client over `tokio-tungstenite` (D124, D153). Nothing to install; the user sees the real page and types into it directly, and **Take over** hands control to the user.
 - One tab per agent, plus **My tabs** for the user. Address bar, **LIVE** badge, **Pause / Take over / Stop**.
 - Device presets: desktop 1440, laptop 1280, tablet 820, phone 390 (width, height, DPR, touch), switchable instantly.
 - Side panel: the agent's steps (navigate, click, assert, screenshot…) with times; "Steer the agent" box read before its next step; console, network and elements panels; recording.

@@ -6,7 +6,7 @@
 forge-app (egui window) ──IPC──▶ forged (daemon, tokio)
                                    ├─ spawns engines: claude -p … / codex exec … / <agent> acp (inside the ProcessFence)
                                    │     └─ MCP stdio ─▶ forge mcp-serve ──IPC──▶ forged   (subagent_*, artifacts_*, evidence_*, browser_*)
-                                   ├─ Chrome for Testing (CDP) — agent browser
+                                   ├─ WebView2 child views of the Forge window (CDP on loopback) — agent browser (D133, D153)
                                    ├─ wry web view host — artifacts canvas, previews
                                    ├─ CodeGraph / REA / other MCP servers (on demand)
                                    ├─ HTTP+WebSocket listener for the phone (off by default)
@@ -30,8 +30,8 @@ forge-app (egui window) ──IPC──▶ forged (daemon, tokio)
 | `forge-git` | git via `gix` where possible, `git` CLI (argv only, never a shell) for the rest; checkpoints in hidden refs. |
 | `forge-mcp` | MCP server (`forge mcp-serve`, stdio) and MCP client registry for user servers; install-from-list and manual JSON. |
 | `forge-index` | `Index` trait; `codegraph` backend (external binary, on-demand install, auto-sync via `notify`); later `index3d`. Bench harness hook. |
-| `forge-install` | Generic pinned-archive installer shared by CodeGraph and Chrome for Testing: streamed download with running SHA-256, size check, zip-slip-safe extract, atomic rename, `InstallMap` record. Only runs on request, into a user-chosen folder. |
-| `forge-browser` | `BrowserService` (the daemon's only CDP client): Chrome for Testing pins and install (on request), launch through the fence, our own thin CDP client over `tokio-tungstenite` behind a `CdpLink` trait (D124; `chromey` was not used), per-project headless Chrome and profile, one disposable context per agent tab, screencast stream, input forwarding, device presets, URL/download policy, steps, steer, a `SignIns` seam (Vault sign-ins are not built). |
+| `forge-install` | Generic pinned-archive installer used by CodeGraph: streamed download with running SHA-256, size check, zip-slip-safe extract, atomic rename, `InstallMap` record. Only runs on request, into a user-chosen folder. |
+| `forge-browser` | `BrowserService` (the daemon's only CDP client): attaches to the WebView2 views the Forge window hosts (D133, D153: `OpenView`/`CloseView` pushes, marker-URL handshake, one profile and CDP link per owner — the user's `.forge\browser\profile`, each agent session's `.forge\browser\agents\<session>`, removed when the session is deleted), our own thin CDP client over `tokio-tungstenite` behind a `CdpLink` trait (D124; `chromey` was not used), no browser launched or downloaded, `NoWindow` when the window is closed, history (back/forward/reload), screencast only for recordings, device presets, URL/download policy, steps, steer, a `SignIns` seam (Vault sign-ins are not built). |
 | `forge-canvas` | Artifacts format (index JSON + HTML artboards), MCP tools for token-light edits, `wry` host, live reload, export. |
 | `forge-evidence` | Investigations, captures, findings, REA MCP wiring, readiness checks. |
 | `forge-seo` | Sites, crawler, audits, PageSpeed, rank tracking, optional Google connectors (OAuth by the user). |

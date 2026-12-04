@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-04: Agent-native plan accepted (D156–D161)
+- The owner accepted `docs/plans/agent-native.md` with all eight section-10 defaults. Its six decision rows are in `docs/DECISIONS.md` (D156 one door, D157 discovery, D158 classes and grants, D159 self-managing sessions, D160 `forge_ui_*`, D161 benchmark).
+- `docs/ROADMAP.md` M7.5 gains the agents-first bullet (AN0–AN5 before S5); the M7.5 plan's step 2 now reads "Accepted plan". Docs only; no code changed, nothing built yet.
+
 ## 2026-12-04: Agents are discovered through ACP, daemon side (M7.5 Phase 2.1 S4, D145, protocol 12)
 - The daemon lists every Agent Client Protocol agent it can find: the ACP registry (the copy built into Forge, or a newer one fetched at most once a day while **Update model lists** is on) matched against PATH, plus agents you add by name, command and args. Agents that only run through npx or uvx are listed as not installed, with the runner named.
 - Each agent's models, effort levels and modes come from the agent itself. Forge reads them once by starting a session with no prompt, keeps them in `<data>/acp/options/`, and every real turn refreshes them. A list older than a day is re-read in the background; a signed-out agent or a failed read shows on its row with the reason.

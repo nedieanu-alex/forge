@@ -11,7 +11,7 @@ Everything the build needs lives inside `G:\Forge`:
 | Rust toolchain (rustup + cargo) | `G:\Forge\.toolchain\rustup`, `G:\Forge\.toolchain\cargo` |
 | Cargo registry, git deps, build cache | inside `.toolchain\cargo` and `target\` |
 | Temp files | `G:\Forge\.tmp` |
-| Downloaded tools (Chrome for Testing, CodeGraph, ripgrep, REA…) for tests | `G:\Forge\.tools` |
+| Downloaded tools (CodeGraph, ripgrep, REA…) for tests | `G:\Forge\.tools` |
 | Node/npm (only if a dev tool truly needs it) | `G:\Forge\.tools\node`, npm cache in `.tools\npm-cache` |
 
 `.claude/settings.json` sets these environment variables for every command Claude Code runs: `CARGO_HOME`, `RUSTUP_HOME`, `TEMP`, `TMP`, `npm_config_cache`, `npm_config_prefix`, `PIP_CACHE_DIR`, `PLAYWRIGHT_BROWSERS_PATH`. Claude Code does not override variables the PC already sets, so `scripts/forge-env.ps1` (PowerShell) and `scripts/forge-env.sh` (Git Bash) are how the env is actually set: dot-source one before any cargo or rustup command. Milestone M0 installs Rust there with `rustup-init --no-modify-path` (it must not edit the user's PATH or profile).
@@ -32,7 +32,7 @@ Each project gets a git-ignored `.forge/` folder:
   tools/        project-local CLIs and toolchains
   cache/        npm, pip, cargo, gradle caches
   tmp/          TEMP for agents in this project
-  browser/      agent-browser profiles (per project)
+  browser/      WebView2 profiles (per project): profile\ for the user's tabs, agents\<session>\ per agent session, removed with the session (D153)
   android/      AVD images and SDK pieces if the project uses them
   index/        code index (CodeGraph keeps .codegraph/ at the root)
 ```
@@ -42,7 +42,7 @@ When Forge starts an engine (Claude Code, Codex…) or any tool for a project, i
 `CARGO_HOME`, `RUSTUP_HOME`, `npm_config_cache`, `npm_config_prefix`, `PIP_CACHE_DIR`, `PIPX_HOME`, `UV_CACHE_DIR`, `GRADLE_USER_HOME`, `ANDROID_SDK_ROOT`, `ANDROID_AVD_HOME`, `PLAYWRIGHT_BROWSERS_PATH`, `TEMP`, `TMP`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME` (macOS/Linux), plus the engine-specific config-dir variables where the CLI supports one. If the parent already sets `CARGO_HOME`, `RUSTUP_HOME`, `ANDROID_SDK_ROOT` or `ANDROID_AVD_HOME`, the fence keeps that value (D40). This lives in one place: `crates/forge-paths` → `ProcessFence`.
 
 ### Shared tools
-Anything used beyond one project (Node, Git, Ghidra, apktool, Android SDK, Chrome for Testing) is installed only after Forge asks "Install where?" and shows the default it suggests. That suggestion is never under `%LocalAppData%` (or the macOS application-support data folder): on Windows Forge suggests a folder on the current project's drive when it knows one, and otherwise the user chooses. Settings › Tools lists them.
+Anything used beyond one project (Node, Git, Ghidra, apktool, Android SDK) is installed only after Forge asks "Install where?" and shows the default it suggests. That suggestion is never under `%LocalAppData%` (or the macOS application-support data folder): on Windows Forge suggests a folder on the current project's drive when it knows one, and otherwise the user chooses. Settings › Tools lists them.
 
 ### Install map
 A table of everything Forge or its agents installed: name, version, path, size, installed by (user/agent/session), date, with **Move** and **Remove** buttons. Every install path goes through `forge-paths::InstallMap::record` — no exceptions.
@@ -63,3 +63,5 @@ After each agent turn Forge scans the usual system locations (`%AppData%`, `%Loc
 - Model lists (models.dev) and the ACP agent registry (`https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`) are fetched over HTTPS only while **Update model lists** is on, each at most once a day; a failed fetch keeps the last copy, and with the switch off Forge uses the copy compiled into the app (D134, D145). Forge never runs an agent through npx or uvx.
 - Downloads only from Settings or when the user asks the agent; each shows source, size and destination first.
 - Remote access is off by default (see `docs/PRODUCT.md` › Remote access).
+
+The agent browser uses the system web view (WebView2, part of Windows; WKWebView on macOS) inside the Forge window (D133). Forge downloads no browser; if WebView2 is missing the pane says so and links to Microsoft's page. WebView2 is started with SmartScreen URL checks turned off, so browsing in the pane sends no URLs to Microsoft's reputation service.

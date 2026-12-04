@@ -184,6 +184,7 @@ Dogfooding: from M4 on, use Forge to build Forge where it helps.
 
 ### M7.5 — Stabilize what exists (plan `docs/plans/M7.5-stabilize.md`, D131)
 - No new features: finish and fix what is on screen. S0 measure in the real exe; S1 instant project open; S2 a real terminal; S3 every failure visible (banner, log line, timeout + Retry), browser reopen and `+`; S4 agent picker v2 with real model names and IDs (canvas first); S5 Ctrl+K command palette (canvas first); S6 source control at IDE level (canvas first); S7 lightness pass; S8 dead-control sweep; S9 canvas match; S10 user acceptance.
+- Agents first (D155–D161, plan `docs/plans/agent-native.md`): slices AN0–AN5 go before S5 — catalogue and entry tools, `forge_ui_*`, existing features in the catalogue, session ledger / hand-off / compact and the project settings store, benchmark baseline.
 **Accept:** every budget in the plan met in the release exe (open project < 150 ms, keystroke echo < 30 ms, frame p95 < 8 ms, idle CPU ~0%); every visible control works or says why not; the user signs off each area in the real exe.
 
 ### M8 — Settings, themes, MCP manager, Planner
