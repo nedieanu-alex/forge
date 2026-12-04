@@ -1396,3 +1396,25 @@ async fn model_updates_switch_is_kept_and_reported() {
     assert!(on);
     h.daemon.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn build_flag_follows_turn_mode() {
+    for (mode, build) in [
+        (AgentMode::Build, true),
+        (AgentMode::Plan, false),
+        (AgentMode::Ask, false),
+    ] {
+        let driver = Arc::new(FakeDriver::new(Behavior::Complete));
+        let h = harness(&format!("build-flag-{mode:?}"), driver.clone()).await;
+        h.client
+            .start_turn(start_turn(h.session.session.id, mode, EngineKind::Claude))
+            .await
+            .unwrap();
+
+        let requests = driver.requests();
+        let (_, request) = requests.first().expect("turn request");
+        let mcp = request.mcp.as_ref().expect("turn has MCP attach");
+        assert_eq!(mcp.scope.allows_build(), build, "{mode:?}");
+        h.daemon.stop().await.unwrap();
+    }
+}

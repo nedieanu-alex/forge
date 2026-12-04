@@ -778,33 +778,88 @@ pub fn derive_phase(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiAccess {
+    None,
+    Read,
+    Drive,
+}
+
+impl UiAccess {
+    pub fn tool_names(self) -> Vec<&'static str> {
+        let read = [
+            "forge_ui_snapshot",
+            "forge_ui_wait_for",
+            "forge_ui_assert",
+            "forge_ui_screenshot",
+        ];
+        match self {
+            UiAccess::None => Vec::new(),
+            UiAccess::Read => read.to_vec(),
+            UiAccess::Drive => {
+                let mut names = read.to_vec();
+                names.extend([
+                    "forge_ui_click",
+                    "forge_ui_type",
+                    "forge_ui_key",
+                    "forge_ui_scroll",
+                ]);
+                names
+            }
+        }
+    }
+}
+
+pub const ENTRY_TOOLS: [&str; 5] = [
+    "forge_find",
+    "forge_read",
+    "forge_do",
+    "forge_wait",
+    "forge_batch",
+];
+
 /// Which tool groups one turn-scoped MCP capability may use. Every turn with an MCP
 /// attachment has the read-only index tool; pair-lead Build turns also have Hydra tools.
-/// Browser access is part of the scope so the MCP tool list, the service access check and
-/// every engine's allow-list always come from one value.
+/// Browser and window access are part of the scope so the MCP tool list, the service
+/// access check and every engine's allow-list always come from one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct McpScope {
     heads: bool,
+    build: bool,
     browser: BrowserAccess,
+    ui: UiAccess,
 }
 
 impl McpScope {
     pub const fn index_only() -> Self {
         Self {
             heads: false,
+            build: false,
             browser: BrowserAccess::None,
+            ui: UiAccess::None,
         }
     }
 
     pub const fn heads_and_index() -> Self {
         Self {
             heads: true,
-            browser: BrowserAccess::None,
+            ..Self::index_only()
         }
     }
 
     pub const fn with_browser(mut self, browser: BrowserAccess) -> Self {
         self.browser = browser;
+        self
+    }
+
+    pub const fn with_build(mut self, on: bool) -> Self {
+        self.build = on;
+        self
+    }
+
+    pub const fn with_ui(mut self, ui: UiAccess) -> Self {
+        self.ui = ui;
         self
     }
 
@@ -816,8 +871,16 @@ impl McpScope {
         true
     }
 
+    pub fn allows_build(self) -> bool {
+        self.build
+    }
+
     pub fn browser_access(self) -> BrowserAccess {
         self.browser
+    }
+
+    pub fn ui_access(self) -> UiAccess {
+        self.ui
     }
 
     pub fn tool_names(self) -> Vec<&'static str> {
@@ -837,6 +900,7 @@ impl McpScope {
             names.push("codegraph_explore");
         }
         names.extend(self.browser.tool_names());
+        names.extend(self.ui.tool_names());
         names
     }
 
@@ -848,33 +912,66 @@ impl McpScope {
     }
 
     /// The stable value passed to `forge mcp-serve --tool-groups`.
-    pub fn as_tool_groups(self) -> &'static str {
-        match (self.heads, self.browser) {
-            (false, BrowserAccess::None) => "index",
-            (true, BrowserAccess::None) => "heads,index",
-            (false, BrowserAccess::ReadOnly) => "index,browser_readonly",
-            (true, BrowserAccess::ReadOnly) => "heads,index,browser_readonly",
-            (false, BrowserAccess::Full) => "index,browser_full",
-            (true, BrowserAccess::Full) => "heads,index,browser_full",
+    pub fn as_tool_groups(self) -> String {
+        let mut groups = Vec::new();
+        if self.heads {
+            groups.push("heads");
         }
+        groups.push("index");
+        if self.build {
+            groups.push("build");
+        }
+        match self.browser {
+            BrowserAccess::None => {}
+            BrowserAccess::ReadOnly => groups.push("browser_readonly"),
+            BrowserAccess::Full => groups.push("browser_full"),
+        }
+        match self.ui {
+            UiAccess::None => {}
+            UiAccess::Read => groups.push("ui_read"),
+            UiAccess::Drive => groups.push("ui_drive"),
+        }
+        groups.join(",")
     }
 
     pub fn from_tool_groups(raw: &str) -> Option<Self> {
-        match raw {
-            "index" => Some(Self::index_only()),
-            "heads,index" => Some(Self::heads_and_index()),
-            "index,browser_readonly" => {
-                Some(Self::index_only().with_browser(BrowserAccess::ReadOnly))
+        let mut scope = Self::index_only();
+        let mut seen_heads = false;
+        let mut seen_index = false;
+        let mut seen_build = false;
+        let mut seen_browser = false;
+        let mut seen_ui = false;
+        for group in raw.split(',') {
+            match group {
+                "heads" if !seen_heads => {
+                    seen_heads = true;
+                    scope.heads = true;
+                }
+                "index" if !seen_index => seen_index = true,
+                "build" if !seen_build => {
+                    seen_build = true;
+                    scope.build = true;
+                }
+                "browser_readonly" | "browser_full" if !seen_browser => {
+                    seen_browser = true;
+                    scope.browser = if group == "browser_full" {
+                        BrowserAccess::Full
+                    } else {
+                        BrowserAccess::ReadOnly
+                    };
+                }
+                "ui_read" | "ui_drive" if !seen_ui => {
+                    seen_ui = true;
+                    scope.ui = if group == "ui_drive" {
+                        UiAccess::Drive
+                    } else {
+                        UiAccess::Read
+                    };
+                }
+                _ => return None,
             }
-            "heads,index,browser_readonly" => {
-                Some(Self::heads_and_index().with_browser(BrowserAccess::ReadOnly))
-            }
-            "index,browser_full" => Some(Self::index_only().with_browser(BrowserAccess::Full)),
-            "heads,index,browser_full" => {
-                Some(Self::heads_and_index().with_browser(BrowserAccess::Full))
-            }
-            _ => None,
         }
+        seen_index.then_some(scope)
     }
 }
 
@@ -982,5 +1079,80 @@ impl HeadEvent {
             kind: self.store_kind().to_owned(),
             payload: serde_json::to_value(self).unwrap_or(serde_json::Value::Null),
         }
+    }
+}
+
+#[cfg(test)]
+mod tool_group_tests {
+    use super::*;
+
+    #[test]
+    fn tool_groups_parse_in_any_order_and_round_trip() {
+        let scope = McpScope::from_tool_groups("ui_drive,build,browser_full,index,heads")
+            .expect("any order parses");
+        assert!(scope.allows_heads() && scope.allows_build());
+        assert_eq!(scope.browser_access(), BrowserAccess::Full);
+        assert_eq!(scope.ui_access(), UiAccess::Drive);
+        assert_eq!(
+            scope.as_tool_groups(),
+            "heads,index,build,browser_full,ui_drive"
+        );
+        assert_eq!(
+            McpScope::from_tool_groups(&scope.as_tool_groups()),
+            Some(scope)
+        );
+        let built = McpScope::index_only().with_build(true);
+        assert_eq!(built.as_tool_groups(), "index,build");
+    }
+
+    #[test]
+    fn tool_groups_reject_unknown_duplicate_or_missing_index() {
+        for bad in [
+            "",
+            "heads",
+            "heads,",
+            ",index",
+            "index,index",
+            "index,heads,heads",
+            "index,build,build",
+            "index,browser_readonly,browser_full",
+            "index,ui_read,ui_drive",
+            "index,teleport",
+            "index, heads",
+            "INDEX",
+        ] {
+            assert_eq!(McpScope::from_tool_groups(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn legacy_tool_group_strings_still_parse() {
+        for legacy in [
+            "index",
+            "heads,index",
+            "index,browser_readonly",
+            "heads,index,browser_readonly",
+            "index,browser_full",
+            "heads,index,browser_full",
+        ] {
+            let scope = McpScope::from_tool_groups(legacy).expect(legacy);
+            assert_eq!(scope.as_tool_groups(), legacy);
+            assert!(!scope.allows_build());
+            assert_eq!(scope.ui_access(), UiAccess::None);
+        }
+    }
+
+    #[test]
+    fn ui_tools_follow_ui_access() {
+        let none = McpScope::index_only();
+        assert!(
+            none.tool_names()
+                .iter()
+                .all(|n| !n.starts_with("forge_ui_"))
+        );
+        let read = none.with_ui(UiAccess::Read).tool_names();
+        assert!(read.contains(&"forge_ui_snapshot") && !read.contains(&"forge_ui_click"));
+        let drive = none.with_ui(UiAccess::Drive).tool_names();
+        assert!(drive.contains(&"forge_ui_click"));
     }
 }
