@@ -9,6 +9,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+dev-ui-drive = ["forge-daemon/dev-ui-drive"]
+
 [dependencies]
 forge-paths.workspace = true
 forge-core.workspace = true

@@ -13,6 +13,8 @@ mod logging;
 mod mcp_serve;
 mod perf;
 mod screenshot;
+#[cfg(feature = "dev-ui-drive")]
+mod ui_link;
 mod webviews;
 
 use std::ffi::OsStr;
@@ -52,6 +54,8 @@ struct ForgeApp {
     webviews: webviews::WebViews,
     views: Option<browser_link::ViewChannel>,
     native_state: (bool, bool),
+    #[cfg(feature = "dev-ui-drive")]
+    ui_drive: Option<(ui_link::UiLink, ui_link::UiPump)>,
 }
 
 /// What a background native picker thread resolved to. `None` means cancelled.
@@ -165,6 +169,20 @@ impl ForgeApp {
 }
 
 impl eframe::App for ForgeApp {
+    #[cfg(feature = "dev-ui-drive")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some((_, pump)) = &mut self.ui_drive {
+            pump.before_pass(ctx, raw);
+        }
+    }
+
+    #[cfg(feature = "dev-ui-drive")]
+    fn output_hook(&mut self, ctx: &egui::Context, out: &mut egui::FullOutput) {
+        if let Some((_, pump)) = &mut self.ui_drive {
+            pump.after_pass(ctx, out, &self.shell.drive_context());
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         frame.set_traffic_lights_position(ui.ctx(), egui::Rangef::new(0.0, 40.0), 9.0);
         if self.frames == 0 {
@@ -491,6 +509,11 @@ fn run() -> anyhow::Result<ExitCode> {
                 webviews: webviews::WebViews::default(),
                 views,
                 native_state: (false, false),
+                #[cfg(feature = "dev-ui-drive")]
+                ui_drive: match (&data, screenshot_run, forge_daemon::ui_wire::env_value()) {
+                    (Some(data), false, Some(_)) => Some(ui_link::start(data, cc.egui_ctx.clone())),
+                    _ => None,
+                },
             }))
         }),
     )
