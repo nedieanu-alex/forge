@@ -142,7 +142,12 @@ pub fn exposure(req: &Request) -> Exposure {
         Request::Heads { call, .. } => heads_exposure(call),
         Request::Term { request } => term_exposure(request),
         Request::Browser { request, .. } => browser_exposure(request),
-        Request::Act { .. } | Request::Read { .. } | Request::Wait { .. } => Door,
+        Request::Act { .. } | Request::Read { .. } | Request::Wait { .. } | Request::Ui { .. } => {
+            Door
+        }
+        Request::UiHost | Request::UiAnswer { .. } => {
+            Exposure::NotForAgents(NotForAgents::WindowHost)
+        }
     }
 }
 
@@ -157,7 +162,8 @@ pub fn request_cap(req: &Request) -> Option<&McpCap> {
         | Request::Browser { cap, .. }
         | Request::Act { cap, .. }
         | Request::Read { cap, .. }
-        | Request::Wait { cap, .. } => cap.as_ref(),
+        | Request::Wait { cap, .. }
+        | Request::Ui { cap, .. } => cap.as_ref(),
         Request::Ping
         | Request::Status
         | Request::Publish { .. }
@@ -179,7 +185,9 @@ pub fn request_cap(req: &Request) -> Option<&McpCap> {
         | Request::Rewind { .. }
         | Request::Repo(_)
         | Request::Shutdown
-        | Request::Term { .. } => None,
+        | Request::Term { .. }
+        | Request::UiHost
+        | Request::UiAnswer { .. } => None,
     }
 }
 
@@ -493,6 +501,26 @@ mod tests {
                 budget_s: 1,
             },
             Exposure::Door,
+        );
+        check(
+            &Request::Ui {
+                cap: None,
+                request: crate::ui_drive::UiRequest::Assert {
+                    condition: crate::ui_drive::UiCondition::TextVisible("x".into()),
+                },
+            },
+            Exposure::Door,
+        );
+        check(
+            &Request::UiHost,
+            Exposure::NotForAgents(NotForAgents::WindowHost),
+        );
+        check(
+            &Request::UiAnswer {
+                call: 1,
+                result: Err(crate::ui_drive::UiError::Busy),
+            },
+            Exposure::NotForAgents(NotForAgents::WindowHost),
         );
     }
 

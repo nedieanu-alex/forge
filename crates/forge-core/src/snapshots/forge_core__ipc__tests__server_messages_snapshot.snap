@@ -5,7 +5,7 @@ expression: msgs
 [
   {
     "t": "welcome",
-    "protocol": 15,
+    "protocol": 16,
     "daemon_pid": 42
   },
   {
@@ -468,6 +468,57 @@ expression: msgs
             "rev": 12
           }
         }
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 23,
+    "result": {
+      "Ok": {
+        "r": "ui",
+        "result": {
+          "Ok": {
+            "ui_reply": "shot",
+            "png": "iVBORw==",
+            "width": 2,
+            "height": 1
+          }
+        }
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 24,
+    "result": {
+      "Ok": {
+        "r": "ui_hosting",
+        "sub": 4
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 25,
+    "result": {
+      "Ok": {
+        "r": "ui_answered"
+      }
+    }
+  },
+  {
+    "t": "ui_call",
+    "sub": 4,
+    "call": 5,
+    "request": {
+      "project": 1,
+      "request": {
+        "ui": "wait_for",
+        "condition": {
+          "gone": "n3"
+        },
+        "timeout_s": 10
       }
     }
   }
