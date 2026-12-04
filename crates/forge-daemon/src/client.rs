@@ -19,6 +19,7 @@ use forge_core::ipc_browser::{BrowserRequest, BrowserResponse, BrowserServiceRep
 use forge_core::ipc_index::IndexResponse;
 use forge_core::ipc_term::{TermId, TermInfo, TermReply, TermRequest, TermSize, TermSpec};
 use forge_core::surface::{ActOutcome, ReadOutcome, SurfaceError, WaitOutcome};
+use forge_core::ui_drive::{UiCall, UiError, UiReply, UiRequest};
 use forge_core::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic};
 use forge_paths::{DataDir, PathsError};
 use tokio::io::{BufReader, ReadHalf, WriteHalf, split};
@@ -34,6 +35,7 @@ const WELCOME_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Daemon-side default when a head wait carries no explicit budget.
 const HEADS_DEFAULT_WAIT_S: u32 = 45;
+const UI_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const SPAWN_POLL: Duration = Duration::from_millis(50);
 /// Least time between two daemon starts by one `connect_or_spawn`.
 const RESPAWN_GAP: Duration = Duration::from_millis(300);
@@ -82,6 +84,7 @@ pub struct Client {
     events: mpsc::UnboundedReceiver<(SubId, Event)>,
     term_events: mpsc::UnboundedReceiver<(SubId, TermStream)>,
     browser_events: mpsc::UnboundedReceiver<(SubId, TabId, BrowserPush)>,
+    ui_calls: mpsc::UnboundedReceiver<(SubId, u64, UiCall)>,
     next_id: AtomicU64,
     pid: u32,
     reader: JoinHandle<()>,
@@ -158,6 +161,7 @@ impl Client {
         let (events_tx, events) = mpsc::unbounded_channel();
         let (term_events_tx, term_events) = mpsc::unbounded_channel();
         let (browser_events_tx, browser_events) = mpsc::unbounded_channel();
+        let (ui_calls_tx, ui_calls) = mpsc::unbounded_channel();
         let (closed_tx, closed) = watch::channel(false);
         let loop_pending = Arc::clone(&pending);
         let reader_task = tokio::spawn(async move {
@@ -167,6 +171,7 @@ impl Client {
                 events_tx,
                 term_events_tx,
                 browser_events_tx,
+                ui_calls_tx,
             )
             .await;
             closed_tx.send_replace(true);
@@ -177,6 +182,7 @@ impl Client {
             events,
             term_events,
             browser_events,
+            ui_calls,
             next_id: AtomicU64::new(1),
             pid,
             reader: reader_task,
@@ -571,6 +577,45 @@ impl Client {
         }
     }
 
+    pub async fn ui(
+        &self,
+        cap: Option<McpCap>,
+        request: UiRequest,
+    ) -> Result<Result<UiReply, UiError>, ClientError> {
+        match self
+            .request_with_timeout(Request::Ui { cap, request }, UI_REQUEST_TIMEOUT)
+            .await?
+        {
+            Reply::Ui { result } => Ok(result),
+            other => unexpected(other),
+        }
+    }
+
+    pub async fn ui_host(&self) -> Result<SubId, ClientError> {
+        match self.request(Request::UiHost).await? {
+            Reply::UiHosting { sub } => Ok(sub),
+            other => unexpected(other),
+        }
+    }
+
+    pub async fn ui_answer(
+        &self,
+        call: u64,
+        result: Result<UiReply, UiError>,
+    ) -> Result<(), ClientError> {
+        match self.request(Request::UiAnswer { call, result }).await? {
+            Reply::UiAnswered => Ok(()),
+            other => unexpected(other),
+        }
+    }
+
+    pub async fn next_ui_call(&mut self) -> Result<(SubId, u64, UiCall), ClientError> {
+        self.ui_calls
+            .recv()
+            .await
+            .ok_or_else(|| ClientError::Protocol("connection closed".into()))
+    }
+
     /// The next ephemeral browser push of any browser subscription.
     pub async fn next_browser_event(&mut self) -> Result<(SubId, TabId, BrowserPush), ClientError> {
         self.browser_events
@@ -736,6 +781,7 @@ async fn read_loop(
     events: mpsc::UnboundedSender<(SubId, Event)>,
     term_events: mpsc::UnboundedSender<(SubId, TermStream)>,
     browser_events: mpsc::UnboundedSender<(SubId, TabId, BrowserPush)>,
+    ui_calls: mpsc::UnboundedSender<(SubId, u64, UiCall)>,
 ) {
     let mut buf = Vec::new();
     loop {
@@ -788,7 +834,12 @@ async fn read_loop(
                     break;
                 }
             }
-            Ok(ServerMsg::UiCall { .. } | ServerMsg::Welcome { .. }) => {}
+            Ok(ServerMsg::UiCall { sub, call, request }) => {
+                if ui_calls.send((sub, call, request)).is_err() {
+                    break;
+                }
+            }
+            Ok(ServerMsg::Welcome { .. }) => {}
         }
     }
     // Dropping the senders wakes every waiting request with "connection closed".

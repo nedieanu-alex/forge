@@ -27,6 +27,7 @@ pub mod terminals;
 mod token;
 mod transport;
 pub mod turns;
+pub mod ui_wire;
 
 pub use lock::InstanceLock;
 #[cfg(debug_assertions)]
@@ -105,6 +106,7 @@ pub struct DaemonConfig {
     /// Fetch the models.dev catalogue while "Update model lists" is on (D134). Only the real
     /// daemon sets this; tests never reach the network.
     pub model_lists_online: bool,
+    pub ui_access_env: Option<String>,
 }
 
 impl DaemonConfig {
@@ -119,6 +121,7 @@ impl DaemonConfig {
             turn_driver: None,
             browser_factory: None,
             model_lists_online: false,
+            ui_access_env: ui_wire::env_value(),
         }
     }
 }

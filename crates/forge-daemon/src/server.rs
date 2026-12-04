@@ -52,6 +52,7 @@ pub(crate) struct Shared {
     terminals: Terminals,
     index: forge_index::IndexService,
     browser: BrowserServices,
+    pub(crate) ui: Arc<crate::ui_wire::UiHosts>,
     pub(crate) store: Arc<dyn Store>,
     data: forge_paths::DataDir,
     /// Whether the model catalogue may be fetched (the real daemon only).
@@ -173,6 +174,7 @@ pub async fn serve_locked(
         data_dir: config.data.root().to_path_buf(),
         max_wait_s: 55,
     });
+    turns.configure_ui_access_env(config.ui_access_env.clone());
     turns.close_open_turns().await?;
     let head_fence = ProcessFence::for_data(&config.data)?;
     let worktrees = Worktrees::new(head_fence, config.data.tmp_dir()?.join("head-git"))?;
@@ -219,6 +221,7 @@ pub async fn serve_locked(
         terminals,
         index,
         browser,
+        ui: Arc::default(),
         data: config.data.clone(),
         model_lists_online: config.model_lists_online,
         store,
@@ -512,7 +515,11 @@ async fn handle_one_request(
     out: mpsc::Sender<ServerMsg>,
 ) {
     let stop_after = matches!(req, Request::Shutdown);
+    let user_action = user_action_id(&req);
     let result = handle_request(&shared, &connection, req).await;
+    if let (Some(id), Ok(_)) = (user_action, &result) {
+        shared.ui.note_user_action(id);
+    }
     let (result, pending_sub) = match result {
         Ok((reply, sub)) => (Ok(reply), sub),
         Err(err) => (Err(err), None),
@@ -561,6 +568,19 @@ async fn handle_one_request(
                 });
                 (sub, task)
             }
+            PendingStream::Ui {
+                sub,
+                receiver,
+                guard,
+            } => {
+                let task = tokio::spawn(async move {
+                    if wait.await.is_ok() {
+                        forward_ui(sub, receiver, forward_out).await;
+                    }
+                    drop(guard);
+                });
+                (sub, task)
+            }
         };
         let mut subs = connection.subs.lock().await;
         if subs.closed {
@@ -584,6 +604,17 @@ async fn handle_one_request(
     }
 }
 
+fn user_action_id(req: &Request) -> Option<&'static str> {
+    use forge_core::surface::{Exposure, exposure, request_cap};
+    if request_cap(req).is_some() {
+        return None;
+    }
+    match exposure(req) {
+        Exposure::Action(id) | Exposure::LaterAction(id) => Some(id),
+        _ => None,
+    }
+}
+
 pub(crate) enum PendingStream {
     Events {
         sub: SubId,
@@ -602,6 +633,11 @@ pub(crate) enum PendingStream {
     Views {
         sub: SubId,
         receiver: mpsc::Receiver<forge_core::browser::BrowserPush>,
+    },
+    Ui {
+        sub: SubId,
+        receiver: mpsc::Receiver<(u64, forge_core::ui_drive::UiCall)>,
+        guard: crate::ui_wire::HostGuard,
     },
 }
 
@@ -873,17 +909,32 @@ pub(crate) async fn handle_request(
             crate::surface_wire::wait(shared, cap, &topics, session, budget_s).await,
             None,
         )),
-        Request::Ui { .. } => Ok((
+        Request::Ui { cap, request } => Ok((
             Reply::Ui {
-                result: Err(forge_core::ui_drive::UiError::NoWindow),
+                result: crate::ui_wire::handle(shared, cap, request).await,
             },
             None,
         )),
-        Request::UiHost => Err(ipc_error(
-            IpcErrorCode::BadRequest,
-            "the window driver link is not available yet",
-        )),
-        Request::UiAnswer { .. } => Ok((Reply::UiAnswered, None)),
+        Request::UiHost => {
+            let (host, receiver) = shared.ui.attach();
+            let sub = connection.next_sub.fetch_add(1, Ordering::SeqCst);
+            let guard = crate::ui_wire::HostGuard {
+                hosts: Arc::clone(&shared.ui),
+                host,
+            };
+            Ok((
+                Reply::UiHosting { sub },
+                Some(PendingStream::Ui {
+                    sub,
+                    receiver,
+                    guard,
+                }),
+            ))
+        }
+        Request::UiAnswer { call, result } => {
+            shared.ui.answer(call, result);
+            Ok((Reply::UiAnswered, None))
+        }
     }
 }
 
@@ -1090,6 +1141,22 @@ async fn forward_views(
         };
         if out
             .send(ServerMsg::Browser { sub, tab, push })
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+async fn forward_ui(
+    sub: SubId,
+    mut receiver: mpsc::Receiver<(u64, forge_core::ui_drive::UiCall)>,
+    out: mpsc::Sender<ServerMsg>,
+) {
+    while let Some((call, request)) = receiver.recv().await {
+        if out
+            .send(ServerMsg::UiCall { sub, call, request })
             .await
             .is_err()
         {
