@@ -1,0 +1,17 @@
+---
+source: crates/forge-ui/tests/drive_snapshot.rs
+expression: text
+---
+window "Forge — Demo" 800×600 · gen 1
+  title_bar
+    switch "Code" selected [title.app.code]
+    switch "SEO" disabled: "arrives in M11" [title.app.seo]
+    button "Close" protected [title.window.close]
+  sessions (14 rows, showing 1–9)
+    row "Fix terminal focus" selected [session.row:42]
+    button "⋯" [n1]
+  composer
+    text "Draft"
+    text_input "Message" = "hello" [composer.input]
+    checkbox "Plan first" checked [n2]
+    button "Send" [composer.send]
