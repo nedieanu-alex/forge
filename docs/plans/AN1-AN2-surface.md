@@ -775,3 +775,8 @@ Shared files touched in more than one slice are always in different waves: `hydr
 4. **Primer on every MCP turn**, including resumed ones (~110–150 tokens each): accept?
 5. **Until the banner canvas is approved**, is "drive only where you switched it on, and any touch of mouse or keyboard takes over" acceptable?
 6. **Window minimise/maximise/close are protected for agents** (recommended): agree?
+
+### Answers
+
+- **Question 1 (owner, 2026-12-05): none of (a)–(c). "Use a flag that exists only in development builds."** `drive` can be switched on only in a build compiled with a Cargo feature that is off by default and never in release packaging. No CLI command, IPC call or file turns it on in a normal build. B4b builds this instead of the CLI.
+- **Questions 2–6:** the lead built on the recommended answers and told the owner on 2026-12-04; the owner has not confirmed them explicitly.
