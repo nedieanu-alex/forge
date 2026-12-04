@@ -18,6 +18,7 @@ use forge_core::engine::{
 };
 use forge_core::hydra::{HeadSlug, McpScope, UiAccess, builtin_recipe};
 use forge_core::ipc::EngineInfo;
+use forge_core::title::{DEFAULT_SESSION_TITLE, title_from_prompt};
 use forge_core::{NewEvent, Project, ProjectId, SessionId, Topic, now_ms};
 use forge_engines::acp::AcpBackend;
 use forge_engines::backend::{
@@ -562,7 +563,7 @@ impl TurnService {
     /// Create a session and publish its sidebar row.
     pub async fn create_session(&self, project: ProjectId) -> Result<SessionRow, TurnError> {
         let session = blocking(&self.inner.store, move |s| {
-            s.create_session(project, "New session")
+            s.create_session(project, DEFAULT_SESSION_TITLE)
         })
         .await?;
         let id = session.id;
@@ -592,6 +593,19 @@ impl TurnService {
         self.publish_agent(AgentEvent::SessionUpdated(row.clone()), session)
             .await?;
         Ok(row)
+    }
+
+    async fn title_from_first_prompt(&self, session: SessionId, prompt: &str) {
+        let Some(title) = title_from_prompt(prompt) else {
+            return;
+        };
+        let patch = SessionPatch {
+            title: Some(title),
+            settings: None,
+        };
+        if let Err(err) = self.update_session(session, patch).await {
+            tracing::warn!(%err, "session title could not be set from the first prompt");
+        }
     }
 
     /// Delete a session, its rows and its checkpoint refs. Refused while a turn runs.
@@ -1026,6 +1040,10 @@ impl TurnService {
             .await
         {
             tracing::warn!(%err, "turn start event could not be published");
+        }
+        if first_turn && row.session.title == DEFAULT_SESSION_TITLE {
+            self.title_from_first_prompt(start.session, &start.prompt)
+                .await;
         }
 
         let turn_id = turn_row.id;

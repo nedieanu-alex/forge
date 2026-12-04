@@ -15,6 +15,7 @@ pub mod ipc_index;
 pub mod ipc_repo;
 pub mod ipc_term;
 pub mod surface;
+pub mod title;
 pub mod ui_drive;
 
 /// Milliseconds since the Unix epoch.

@@ -571,6 +571,51 @@ async fn turn_streams_events_in_order_over_ipc() {
 }
 
 #[tokio::test]
+async fn first_turn_titles_an_untitled_session() {
+    let driver = Arc::new(FakeDriver::new(Behavior::Complete));
+    let mut h = harness("title-first", driver).await;
+    assert_eq!(h.session.session.title, "New session");
+    h.client
+        .subscribe(None, Some(Topic::session(h.session.session.id)))
+        .await
+        .unwrap();
+    let mut start = start_turn(h.session.session.id, AgentMode::Build, EngineKind::Claude);
+    start.prompt = "Hey, can you please fix the login redirect loop?".into();
+    h.client.start_turn(start).await.unwrap();
+    wait_turn_end(&mut h.client).await;
+    let row = h.store.session_row(h.session.session.id).unwrap();
+    assert_eq!(row.session.title, "Fix the login redirect loop");
+    h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn renamed_session_keeps_its_title() {
+    let driver = Arc::new(FakeDriver::new(Behavior::Complete));
+    let mut h = harness("title-renamed", driver).await;
+    h.client
+        .update_session(
+            h.session.session.id,
+            SessionPatch {
+                title: Some("My own name".into()),
+                settings: None,
+            },
+        )
+        .await
+        .unwrap();
+    h.client
+        .subscribe(None, Some(Topic::session(h.session.session.id)))
+        .await
+        .unwrap();
+    let mut start = start_turn(h.session.session.id, AgentMode::Build, EngineKind::Claude);
+    start.prompt = "fix the login redirect loop".into();
+    h.client.start_turn(start).await.unwrap();
+    wait_turn_end(&mut h.client).await;
+    let row = h.store.session_row(h.session.session.id).unwrap();
+    assert_eq!(row.session.title, "My own name");
+    h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn plan_and_ask_turns_get_no_mutating_browser_tools() {
     for mode in [AgentMode::Plan, AgentMode::Ask] {
         let driver = Arc::new(FakeDriver::new(Behavior::Complete));
