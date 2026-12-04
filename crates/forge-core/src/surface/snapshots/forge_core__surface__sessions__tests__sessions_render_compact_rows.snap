@@ -1,0 +1,16 @@
+---
+source: crates/forge-core/src/surface/sessions.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+sessions · project 3 · 14 total · rev 9812
+#43 running "A very long title that keeps going well past the sixty char…" claude default · 1h
+#42 idle "Task 42" claude default · 2m
+#41 idle "Task 41" claude default · 2m
+… more: forge_read("sessions", {"after":41})
+---
+sessions · project 3 · 14 total · rev 9812
+#32 idle "Task 32" claude default · 2m
+#31 idle "Task 31" claude default · 2m
+… more: forge_read("sessions", {"after":31})
+---
+{"project":3,"rows":[{"engine":"claude","id":43,"last_active_ms":1799996300000,"model":"default","status":"running","title":"A very long title that keeps going well past the sixty character cut"}],"total":14}

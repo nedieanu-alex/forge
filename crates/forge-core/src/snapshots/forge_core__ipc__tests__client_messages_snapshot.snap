@@ -6,7 +6,7 @@ expression: msgs
   {
     "t": "hello",
     "token": "sample-token",
-    "protocol": 14,
+    "protocol": 15,
     "client": "test"
   },
   {
@@ -229,6 +229,42 @@ expression: msgs
     "req": {
       "op": "remove_agent",
       "agent": "user-my-agent"
+    }
+  },
+  {
+    "t": "request",
+    "id": 23,
+    "req": {
+      "op": "act",
+      "cap": "0123456789abcdef0123456789abcdef",
+      "action": "session.create",
+      "input": {}
+    }
+  },
+  {
+    "t": "request",
+    "id": 24,
+    "req": {
+      "op": "read",
+      "cap": null,
+      "resource": "sessions",
+      "params": {
+        "limit": 5,
+        "project": 1
+      }
+    }
+  },
+  {
+    "t": "request",
+    "id": 25,
+    "req": {
+      "op": "wait",
+      "cap": null,
+      "topics": [
+        "session.turn.ended"
+      ],
+      "session": 7,
+      "budget_s": 30
     }
   }
 ]

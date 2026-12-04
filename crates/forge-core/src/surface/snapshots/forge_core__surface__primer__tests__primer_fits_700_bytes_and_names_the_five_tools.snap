@@ -1,0 +1,6 @@
+---
+source: crates/forge-core/src/surface/primer.rs
+expression: text
+---
+[forge] project "Forge" #3 · session #42 · build · claude opus · context 41k (last turn)
+Forge tools: forge_find("word") lists what you can read and do here; forge_read(resource), forge_do(action, input), forge_wait(topics, budget_s), forge_batch(steps). Ids are integers. Errors say how to fix the call.

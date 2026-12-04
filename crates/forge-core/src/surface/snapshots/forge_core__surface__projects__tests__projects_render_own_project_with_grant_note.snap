@@ -1,0 +1,12 @@
+---
+source: crates/forge-core/src/surface/projects.rs
+expression: "[render(Some(ProjectId(3))), render(None)].join(\"\\n---\\n\")"
+---
+projects · 1 of 3 shown · rev 9812
+#3 "Forge" forge
+others need the workspace grant; ask the user
+---
+projects · 3 total · rev 9812
+#5 "Site" site
+#3 "Forge" forge
+#1 "Notes" notes

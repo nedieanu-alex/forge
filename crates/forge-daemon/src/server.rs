@@ -852,6 +852,24 @@ async fn handle_request(
             }?;
             Ok((Reply::Heads { reply }, None))
         }
+        Request::Act { .. } => Ok((
+            Reply::Act {
+                result: Err(forge_core::surface::catalogue::unavailable("forge_do")),
+            },
+            None,
+        )),
+        Request::Read { .. } => Ok((
+            Reply::Read {
+                result: Err(forge_core::surface::catalogue::unavailable("forge_read")),
+            },
+            None,
+        )),
+        Request::Wait { .. } => Ok((
+            Reply::Waited {
+                result: Err(forge_core::surface::catalogue::unavailable("forge_wait")),
+            },
+            None,
+        )),
     }
 }
 

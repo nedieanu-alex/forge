@@ -16,10 +16,11 @@ use crate::ipc_browser::{BrowserRequest, BrowserResponse};
 use crate::ipc_index::IndexResponse;
 use crate::ipc_repo::{RepoReply, RepoRequest};
 use crate::ipc_term::{TermBytes, TermId, TermReply, TermRequest};
+use crate::surface::{ActOutcome, ReadOutcome, SurfaceError, WaitOutcome};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 15;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -211,6 +212,22 @@ pub enum Request {
         cap: Option<McpCap>,
         request: BrowserRequest,
     },
+    Act {
+        cap: Option<McpCap>,
+        action: String,
+        input: serde_json::Value,
+    },
+    Read {
+        cap: Option<McpCap>,
+        resource: String,
+        params: serde_json::Value,
+    },
+    Wait {
+        cap: Option<McpCap>,
+        topics: Vec<String>,
+        session: Option<SessionId>,
+        budget_s: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -312,6 +329,15 @@ pub enum Reply {
     },
     Browser {
         reply: BrowserResponse,
+    },
+    Act {
+        result: Result<ActOutcome, SurfaceError>,
+    },
+    Read {
+        result: Result<ReadOutcome, SurfaceError>,
+    },
+    Waited {
+        result: Result<WaitOutcome, SurfaceError>,
     },
 }
 
@@ -626,6 +652,31 @@ mod tests {
                     agent: agent("user-my-agent"),
                 },
             },
+            ClientMsg::Request {
+                id: 23,
+                req: Request::Act {
+                    cap: Some(McpCap::try_from("0123456789abcdef0123456789abcdef").unwrap()),
+                    action: "session.create".into(),
+                    input: serde_json::json!({}),
+                },
+            },
+            ClientMsg::Request {
+                id: 24,
+                req: Request::Read {
+                    cap: None,
+                    resource: "sessions".into(),
+                    params: serde_json::json!({"project": 1, "limit": 5}),
+                },
+            },
+            ClientMsg::Request {
+                id: 25,
+                req: Request::Wait {
+                    cap: None,
+                    topics: vec!["session.turn.ended".into()],
+                    session: Some(SessionId(7)),
+                    budget_s: 30,
+                },
+            },
         ];
         insta::assert_json_snapshot!(msgs);
     }
@@ -815,6 +866,38 @@ mod tests {
                 id: 19,
                 result: Ok(Reply::Projects {
                     projects: vec![project()],
+                }),
+            },
+            ServerMsg::Response {
+                id: 20,
+                result: Ok(Reply::Act {
+                    result: Ok(crate::surface::ActOutcome {
+                        text: "created session #8 in project 1 (idle, claude default)".into(),
+                        data: serde_json::json!({"session": 8, "project": 1}),
+                        undo: None,
+                    }),
+                }),
+            },
+            ServerMsg::Response {
+                id: 21,
+                result: Ok(Reply::Read {
+                    result: Err(crate::surface::SurfaceError {
+                        code: crate::surface::SurfaceErrorCode::UnknownResource,
+                        message: "no resource `sesions`".into(),
+                        valid: vec!["sessions".into()],
+                        example: None,
+                        next: Some("call forge_find to list ids".into()),
+                    }),
+                }),
+            },
+            ServerMsg::Response {
+                id: 22,
+                result: Ok(Reply::Waited {
+                    result: Ok(crate::surface::WaitOutcome {
+                        lines: vec!["session #7 turn #3 ended · completed".into()],
+                        timed_out: false,
+                        rev: 12,
+                    }),
                 }),
             },
         ];

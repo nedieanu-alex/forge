@@ -5,7 +5,7 @@ expression: msgs
 [
   {
     "t": "welcome",
-    "protocol": 14,
+    "protocol": 15,
     "daemon_pid": 42
   },
   {
@@ -411,6 +411,63 @@ expression: msgs
             "created_at_ms": 50
           }
         ]
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 20,
+    "result": {
+      "Ok": {
+        "r": "act",
+        "result": {
+          "Ok": {
+            "text": "created session #8 in project 1 (idle, claude default)",
+            "data": {
+              "project": 1,
+              "session": 8
+            },
+            "undo": null
+          }
+        }
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 21,
+    "result": {
+      "Ok": {
+        "r": "read",
+        "result": {
+          "Err": {
+            "code": "unknown_resource",
+            "message": "no resource `sesions`",
+            "valid": [
+              "sessions"
+            ],
+            "example": null,
+            "next": "call forge_find to list ids"
+          }
+        }
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 22,
+    "result": {
+      "Ok": {
+        "r": "waited",
+        "result": {
+          "Ok": {
+            "lines": [
+              "session #7 turn #3 ended · completed"
+            ],
+            "timed_out": false,
+            "rev": 12
+          }
+        }
       }
     }
   }
