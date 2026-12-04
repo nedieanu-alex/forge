@@ -515,11 +515,10 @@ async fn handle_one_request(
     out: mpsc::Sender<ServerMsg>,
 ) {
     let stop_after = matches!(req, Request::Shutdown);
-    let user_action = user_action_id(&req);
-    let result = handle_request(&shared, &connection, req).await;
-    if let (Some(id), Ok(_)) = (user_action, &result) {
-        shared.ui.note_user_action(id);
+    if let Some(action) = user_action_id(&req) {
+        shared.ui.note_user_action(action);
     }
+    let result = handle_request(&shared, &connection, req).await;
     let (result, pending_sub) = match result {
         Ok((reply, sub)) => (Ok(reply), sub),
         Err(err) => (Err(err), None),

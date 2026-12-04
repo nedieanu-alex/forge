@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use forge_core::hydra::{McpCap, UiAccess};
-use forge_core::ui_drive::{UiCall, UiError, UiReply, UiRequest, ui_allows};
+use forge_core::ui_drive::{UiCall, UiError, UiReply, UiRequest, describe, ui_allows};
+use forge_core::{NewEvent, ProjectId, SessionId, Topic};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::hub::blocking;
@@ -52,12 +54,27 @@ struct PendingCall {
     ran: Vec<String>,
 }
 
-#[derive(Default)]
 struct Inner {
     next_host: u64,
     next_call: u64,
     hosts: Vec<(u64, mpsc::Sender<(u64, UiCall)>)>,
     pending: HashMap<u64, PendingCall>,
+}
+
+fn call_id_base() -> u64 {
+    let nonce = RandomState::new().hash_one(std::process::id());
+    nonce & !u64::from(u32::MAX)
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Inner {
+            next_host: 0,
+            next_call: call_id_base(),
+            hosts: Vec::new(),
+            pending: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -112,7 +129,7 @@ impl UiHosts {
             let Some((host_id, host)) = inner.hosts.last().cloned() else {
                 return Err(UiError::NoWindow);
             };
-            inner.next_call += 1;
+            inner.next_call = inner.next_call.wrapping_add(1);
             let id = inner.next_call;
             match host.try_send((id, call)) {
                 Ok(()) => {}
@@ -206,7 +223,8 @@ pub(crate) async fn handle(
         .session
         .project;
     let deadline = deadline_for(&request);
-    shared
+    let (tool, step) = describe(&request);
+    let result = shared
         .ui
         .call(
             UiCall {
@@ -215,7 +233,40 @@ pub(crate) async fn handle(
             },
             deadline,
         )
-        .await
+        .await;
+    let event = step_event(project, lead, tool, step, &result);
+    if let Err(err) = shared.hub.publish(event).await {
+        tracing::warn!(target: "forge::ui", %err, "ui.step event could not be published");
+    }
+    result
+}
+
+fn step_event(
+    project: ProjectId,
+    session: SessionId,
+    tool: &str,
+    step: String,
+    result: &Result<UiReply, UiError>,
+) -> NewEvent {
+    let outcome = match result {
+        Ok(_) => "ok".to_owned(),
+        Err(err) => err
+            .to_text()
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+    };
+    NewEvent {
+        topic: Topic::project(project),
+        kind: "ui.step".into(),
+        payload: serde_json::json!({
+            "session": session,
+            "tool": tool,
+            "step": step,
+            "outcome": outcome,
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -288,6 +339,29 @@ mod tests {
         let (id, _) = rx.recv().await.expect("pushed");
         assert!(!hosts.answer(id, Ok(acted())));
         assert!(!hosts.answer(999, Ok(acted())));
+    }
+
+    #[tokio::test]
+    async fn answer_from_before_a_restart_matches_nothing() {
+        let before = UiHosts::default();
+        let (_old_host, mut old_rx) = before.attach();
+        assert_eq!(
+            before.call(call(), Duration::from_millis(10)).await,
+            Err(UiError::NotVisible)
+        );
+        let (old_id, _) = old_rx.recv().await.expect("pushed");
+
+        let after = std::sync::Arc::new(UiHosts::default());
+        let (_host, mut rx) = after.attach();
+        let waiting = {
+            let after = std::sync::Arc::clone(&after);
+            tokio::spawn(async move { after.call(call(), Duration::from_secs(5)).await })
+        };
+        let (new_id, _) = rx.recv().await.expect("pushed");
+        assert_ne!(old_id, new_id);
+        assert!(!after.answer(old_id, Ok(acted())));
+        assert!(after.answer(new_id, Ok(acted())));
+        assert!(waiting.await.expect("joined").is_ok());
     }
 
     #[tokio::test]

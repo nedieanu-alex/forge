@@ -1,51 +1,114 @@
 use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{ColorImage, Context, FullOutput, RawInput};
 use forge_core::ui_drive::{UiCall, UiError, UiReply};
 use forge_daemon::client::Client;
+use forge_daemon::ui_wire::deadline_for;
 use forge_paths::DataDir;
 use forge_ui::drive::{Answer, DriveContext, UiDriver};
 use tokio::sync::{mpsc, watch};
 
 const RECONNECT: Duration = Duration::from_secs(1);
+const QUEUE_CAP: usize = 8;
+const EXPIRY_MARGIN: Duration = Duration::from_millis(500);
+
+pub struct Queued {
+    epoch: u64,
+    call: u64,
+    request: UiCall,
+    arrived: Instant,
+}
+
+impl Queued {
+    fn expired(&self) -> bool {
+        self.arrived.elapsed() + EXPIRY_MARGIN >= deadline_for(&self.request.request)
+    }
+}
+
+type Tagged = (u64, Answer);
+
+enum Enqueued {
+    Queued,
+    Refused(UiError),
+    Closed,
+}
+
+fn queue() -> (std_mpsc::SyncSender<Queued>, std_mpsc::Receiver<Queued>) {
+    std_mpsc::sync_channel(QUEUE_CAP)
+}
+
+fn enqueue(calls: &std_mpsc::SyncSender<Queued>, queued: Queued) -> Enqueued {
+    match calls.try_send(queued) {
+        Ok(()) => Enqueued::Queued,
+        Err(std_mpsc::TrySendError::Full(_)) => Enqueued::Refused(UiError::Busy),
+        Err(std_mpsc::TrySendError::Disconnected(_)) => Enqueued::Closed,
+    }
+}
 
 pub struct UiPump {
+    fresh: fn() -> UiDriver,
     driver: UiDriver,
-    calls: std_mpsc::Receiver<(u64, UiCall)>,
-    answers: mpsc::UnboundedSender<Answer>,
+    epoch: Arc<AtomicU64>,
+    seen: u64,
+    calls: std_mpsc::Receiver<Queued>,
+    answers: mpsc::UnboundedSender<Tagged>,
 }
 
 impl UiPump {
     pub fn new(
-        driver: UiDriver,
-        calls: std_mpsc::Receiver<(u64, UiCall)>,
-        answers: mpsc::UnboundedSender<Answer>,
+        fresh: fn() -> UiDriver,
+        epoch: Arc<AtomicU64>,
+        calls: std_mpsc::Receiver<Queued>,
+        answers: mpsc::UnboundedSender<Tagged>,
     ) -> Self {
         UiPump {
-            driver,
+            fresh,
+            driver: fresh(),
+            epoch,
+            seen: 0,
             calls,
             answers,
         }
     }
 
+    fn send(&self, answer: Answer) {
+        let _ = self.answers.send((self.seen, answer));
+    }
+
     pub fn before_pass(&mut self, ctx: &Context, raw: &mut RawInput) {
-        if !self.driver.busy()
-            && let Ok((call, request)) = self.calls.try_recv()
-            && let Err(error) = self.driver.submit(call, request)
-        {
-            let _ = self.answers.send((call, Err(error)));
+        let epoch = self.epoch.load(Ordering::Acquire);
+        if epoch != self.seen {
+            self.seen = epoch;
+            self.driver = (self.fresh)();
+        }
+        while !self.driver.busy() {
+            let Ok(queued) = self.calls.try_recv() else {
+                break;
+            };
+            if queued.epoch != self.seen {
+                continue;
+            }
+            if queued.expired() {
+                self.send((queued.call, Err(UiError::NotVisible)));
+                continue;
+            }
+            if let Err(error) = self.driver.submit(queued.call, queued.request) {
+                self.send((queued.call, Err(error)));
+            }
         }
         self.driver.before_pass(ctx, raw);
     }
 
     pub fn after_pass(&mut self, ctx: &Context, out: &mut FullOutput, dctx: &DriveContext) {
         if let Some(answer) = self.driver.after_pass(ctx, out, dctx) {
-            let _ = self.answers.send(answer);
+            self.send(answer);
         }
         if let Some(shot) = self.driver.take_shot() {
-            let _ = self.answers.send((shot.call, encode_png(&shot.image)));
+            self.send((shot.call, encode_png(&shot.image)));
         }
     }
 }
@@ -80,9 +143,15 @@ impl Drop for UiLink {
 }
 
 pub fn start(data: &DataDir, ctx: Context) -> (UiLink, UiPump) {
-    let (call_tx, call_rx) = std_mpsc::channel();
+    let (call_tx, call_rx) = queue();
     let (answer_tx, answer_rx) = mpsc::unbounded_channel();
     let (shutdown, shutdown_rx) = watch::channel(false);
+    let epoch = Arc::new(AtomicU64::new(0));
+    let link = Hosting {
+        ctx,
+        calls: call_tx,
+        epoch: Arc::clone(&epoch),
+    };
     let data = data.clone();
     let spawned = std::thread::Builder::new()
         .name("forge-ui-drive-link".into())
@@ -97,27 +166,32 @@ pub fn start(data: &DataDir, ctx: Context) -> (UiLink, UiPump) {
                     return;
                 }
             };
-            runtime.block_on(run(data, ctx, call_tx, answer_rx, shutdown_rx));
+            runtime.block_on(run(data, link, answer_rx, shutdown_rx));
         });
     if let Err(error) = spawned {
         tracing::error!(%error, "ui drive link: cannot start the thread");
     }
-    let pump = UiPump::new(UiDriver::for_window(), call_rx, answer_tx);
+    let pump = UiPump::new(UiDriver::for_window, epoch, call_rx, answer_tx);
     (UiLink { shutdown }, pump)
+}
+
+struct Hosting {
+    ctx: Context,
+    calls: std_mpsc::SyncSender<Queued>,
+    epoch: Arc<AtomicU64>,
 }
 
 async fn run(
     data: DataDir,
-    ctx: Context,
-    calls: std_mpsc::Sender<(u64, UiCall)>,
-    mut answers: mpsc::UnboundedReceiver<Answer>,
+    link: Hosting,
+    mut answers: mpsc::UnboundedReceiver<Tagged>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     loop {
         if *shutdown.borrow() {
             return;
         }
-        match host_once(&data, &ctx, &calls, &mut answers, &mut shutdown).await {
+        match host_once(&data, &link, &mut answers, &mut shutdown).await {
             Ok(()) => return,
             Err(error) => tracing::debug!(%error, "ui drive link: not hosting yet"),
         }
@@ -130,29 +204,34 @@ async fn run(
 
 async fn host_once(
     data: &DataDir,
-    ctx: &Context,
-    calls: &std_mpsc::Sender<(u64, UiCall)>,
-    answers: &mut mpsc::UnboundedReceiver<Answer>,
+    link: &Hosting,
+    answers: &mut mpsc::UnboundedReceiver<Tagged>,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Result<(), forge_daemon::client::ClientError> {
     let mut client = Client::connect(data, "forge-ui-drive").await?;
     client.ui_host().await?;
+    let epoch = link.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+    link.ctx.request_repaint();
     tracing::info!("this window is a ui host for agent drive jobs");
     loop {
         tokio::select! {
             _ = shutdown.changed() => return Ok(()),
             incoming = client.next_ui_call() => {
                 let (_, call, request) = incoming?;
-                if calls.send((call, request)).is_err() {
-                    return Ok(());
+                let queued = Queued { epoch, call, request, arrived: Instant::now() };
+                match enqueue(&link.calls, queued) {
+                    Enqueued::Queued => link.ctx.request_repaint(),
+                    Enqueued::Refused(error) => client.ui_answer(call, Err(error)).await?,
+                    Enqueued::Closed => return Ok(()),
                 }
-                ctx.request_repaint();
             }
             answer = answers.recv() => {
-                let Some((call, result)) = answer else {
+                let Some((tag, (call, result))) = answer else {
                     return Ok(());
                 };
-                client.ui_answer(call, result).await?;
+                if tag == epoch {
+                    client.ui_answer(call, result).await?;
+                }
             }
         }
     }
@@ -161,7 +240,7 @@ async fn host_once(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forge_core::ui_drive::UiRequest;
+    use forge_core::ui_drive::{UiCondition, UiRequest};
 
     fn snapshot() -> UiCall {
         UiCall {
@@ -174,33 +253,80 @@ mod tests {
         }
     }
 
-    #[test]
-    fn inbox_hands_calls_to_driver_and_answers_back() {
-        let ctx = Context::default();
-        let (call_tx, call_rx) = std_mpsc::channel();
-        let (answer_tx, mut answer_rx) = mpsc::unbounded_channel();
-        let mut pump = UiPump::new(UiDriver::new(), call_rx, answer_tx);
-        call_tx.send((7, snapshot())).unwrap();
-        let dctx = DriveContext::default();
-        let mut answer = None;
-        for pass in 0..20 {
+    fn queued(epoch: u64, call: u64, request: UiCall) -> Queued {
+        Queued {
+            epoch,
+            call,
+            request,
+            arrived: Instant::now(),
+        }
+    }
+
+    fn wait_forever() -> UiCall {
+        UiCall {
+            project: None,
+            request: UiRequest::WaitFor {
+                condition: UiCondition::TextVisible("never shown".into()),
+                timeout_s: 30,
+            },
+        }
+    }
+
+    struct Rig {
+        ctx: Context,
+        epoch: Arc<AtomicU64>,
+        calls: std_mpsc::SyncSender<Queued>,
+        answers: mpsc::UnboundedReceiver<Tagged>,
+        pump: UiPump,
+        pass: u32,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let (calls, call_rx) = queue();
+            let (answer_tx, answers) = mpsc::unbounded_channel();
+            let epoch = Arc::new(AtomicU64::new(1));
+            let pump = UiPump::new(UiDriver::new, Arc::clone(&epoch), call_rx, answer_tx);
+            Rig {
+                ctx: Context::default(),
+                epoch,
+                calls,
+                answers,
+                pump,
+                pass: 0,
+            }
+        }
+
+        fn frame(&mut self) {
             let mut raw = RawInput {
-                time: Some(f64::from(pass) / 60.0),
+                time: Some(f64::from(self.pass) / 60.0),
                 ..Default::default()
             };
-            pump.before_pass(&ctx, &mut raw);
-            let mut out = ctx.run_ui(raw, |ui| {
+            self.pass += 1;
+            self.pump.before_pass(&self.ctx, &mut raw);
+            let mut out = self.ctx.run_ui(raw, |ui| {
                 let _ = ui.button("Go");
             });
             out.textures_delta.clear();
-            pump.after_pass(&ctx, &mut out, &dctx);
-            if let Ok(found) = answer_rx.try_recv() {
+            self.pump
+                .after_pass(&self.ctx, &mut out, &DriveContext::default());
+        }
+    }
+
+    #[test]
+    fn inbox_hands_calls_to_driver_and_answers_back() {
+        let mut rig = Rig::new();
+        rig.calls.send(queued(1, 7, snapshot())).unwrap();
+        let mut answer = None;
+        for _ in 0..20 {
+            rig.frame();
+            if let Ok(found) = rig.answers.try_recv() {
                 answer = Some(found);
                 break;
             }
         }
-        let (call, result) = answer.expect("the driver answered");
-        assert_eq!(call, 7);
+        let (tag, (call, result)) = answer.expect("the driver answered");
+        assert_eq!((tag, call), (1, 7));
         match result {
             Ok(UiReply::Snapshot { text, .. }) => assert!(text.contains("Go"), "{text}"),
             other => panic!("unexpected answer {other:?}"),
@@ -209,9 +335,7 @@ mod tests {
 
     #[test]
     fn bad_calls_are_answered_at_once() {
-        let (call_tx, call_rx) = std_mpsc::channel();
-        let (answer_tx, mut answer_rx) = mpsc::unbounded_channel();
-        let mut pump = UiPump::new(UiDriver::new(), call_rx, answer_tx);
+        let mut rig = Rig::new();
         let bad = UiCall {
             project: None,
             request: UiRequest::Key {
@@ -219,12 +343,77 @@ mod tests {
                 mods: Default::default(),
             },
         };
-        call_tx.send((1, bad)).unwrap();
+        rig.calls.send(queued(1, 1, bad)).unwrap();
         let mut raw = RawInput::default();
-        pump.before_pass(&Context::default(), &mut raw);
-        let (call, result) = answer_rx.try_recv().expect("refused at once");
+        rig.pump.before_pass(&rig.ctx, &mut raw);
+        let (_, (call, result)) = rig.answers.try_recv().expect("refused at once");
         assert_eq!(call, 1);
         assert!(matches!(result, Err(UiError::Bad(_))), "{result:?}");
+    }
+
+    #[test]
+    fn expired_call_is_refused_not_run() {
+        let mut rig = Rig::new();
+        let click = UiCall {
+            project: None,
+            request: UiRequest::Click {
+                target: "title_bar".parse().unwrap(),
+                double: false,
+                secondary: false,
+            },
+        };
+        let mut stale = queued(1, 3, click);
+        stale.arrived = Instant::now()
+            .checked_sub(deadline_for(&stale.request.request))
+            .expect("the clock reaches back one deadline");
+        rig.calls.send(stale).unwrap();
+        let mut raw = RawInput::default();
+        rig.pump.before_pass(&rig.ctx, &mut raw);
+        assert!(!rig.pump.driver.busy(), "an expired call must never start");
+        assert!(raw.events.is_empty());
+        let (_, (call, result)) = rig.answers.try_recv().expect("refused at once");
+        assert_eq!((call, result), (3, Err(UiError::NotVisible)));
+    }
+
+    #[test]
+    fn queue_is_bounded() {
+        let (calls, receiver) = queue();
+        for call in 0..QUEUE_CAP as u64 {
+            assert!(matches!(
+                enqueue(&calls, queued(1, call, snapshot())),
+                Enqueued::Queued
+            ));
+        }
+        assert!(matches!(
+            enqueue(&calls, queued(1, 99, snapshot())),
+            Enqueued::Refused(UiError::Busy)
+        ));
+        drop(receiver);
+        assert!(matches!(
+            enqueue(&calls, queued(1, 100, snapshot())),
+            Enqueued::Closed
+        ));
+    }
+
+    #[test]
+    fn reconnect_clears_queue_and_job() {
+        let mut rig = Rig::new();
+        rig.calls.send(queued(1, 1, wait_forever())).unwrap();
+        rig.calls.send(queued(1, 2, snapshot())).unwrap();
+        rig.frame();
+        assert!(rig.pump.driver.busy());
+
+        rig.epoch.store(2, Ordering::Release);
+        rig.calls.send(queued(2, 3, snapshot())).unwrap();
+        let mut answered = Vec::new();
+        for _ in 0..20 {
+            rig.frame();
+            while let Ok(answer) = rig.answers.try_recv() {
+                answered.push((answer.0, answer.1.0));
+            }
+        }
+        assert_eq!(answered, [(2, 3)]);
+        assert!(!rig.pump.driver.busy());
     }
 
     #[test]

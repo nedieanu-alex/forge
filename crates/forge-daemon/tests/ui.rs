@@ -36,6 +36,8 @@ const CAPS: Capabilities = Capabilities {
 #[derive(Debug, Default)]
 struct Recorder {
     requests: Mutex<Vec<TurnRequest>>,
+    gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    entered: tokio::sync::Notify,
 }
 
 struct Stop {
@@ -77,6 +79,11 @@ impl TurnDriver for Recorder {
         req: TurnRequest,
     ) -> BoxFuture<'a, Result<DrivenTurn, TurnDriverError>> {
         Box::pin(async move {
+            let gate = self.gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                self.entered.notify_one();
+                let _ = gate.await;
+            }
             self.requests.lock().unwrap().push(req);
             let (tx, rx) = mpsc::channel(16);
             let _ = tx
@@ -138,17 +145,7 @@ impl Harness {
     async fn agent(&self, mode: AgentMode) -> (McpCap, TurnId) {
         let turn = self
             .client
-            .start_turn(StartTurn {
-                session: self.session,
-                prompt: "hold the turn open".into(),
-                mode,
-                engine: EngineKind::Claude,
-                model: None,
-                effort: None,
-                attachments: Vec::new(),
-                approves_plan: None,
-                acp: None,
-            })
+            .start_turn(turn_in(self.session, mode))
             .await
             .unwrap();
         let cap = self
@@ -174,6 +171,20 @@ impl Harness {
             self.client.interrupt_turn(*turn).await.unwrap();
         }
         self.daemon.stop().await.unwrap();
+    }
+}
+
+fn turn_in(session: SessionId, mode: AgentMode) -> StartTurn {
+    StartTurn {
+        session,
+        prompt: "hold the turn open".into(),
+        mode,
+        engine: EngineKind::Claude,
+        model: None,
+        effort: None,
+        attachments: Vec::new(),
+        approves_plan: None,
+        acp: None,
     }
 }
 
@@ -242,7 +253,9 @@ async fn ui_call_without_a_turn_capability_is_refused() {
 #[cfg(feature = "dev-ui-drive")]
 mod dev_build {
     use super::*;
+    use forge_core::Topic;
     use forge_core::ui_drive::UiCall;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn ui_call_without_window_answers_no_window() {
@@ -340,6 +353,78 @@ mod dev_build {
             panic!("expected an act report");
         };
         assert_eq!(report.ran, ["session.create"]);
+        h.finish(&[turn]).await;
+    }
+
+    #[tokio::test]
+    async fn ran_is_recorded_at_dispatch_for_slow_actions() {
+        let h = harness("ran-slow", Some("drive")).await;
+        let (cap, turn) = h.agent(AgentMode::Build).await;
+        let other = h.client.create_session(h.project).await.unwrap();
+        let (release, gate) = tokio::sync::oneshot::channel();
+        *h.driver.gate.lock().unwrap() = Some(gate);
+        let mut host = h.host().await;
+        let sender = Client::connect(&h.daemon.data, "ui-slow-send")
+            .await
+            .unwrap();
+        let (answer, slow_turn) = tokio::join!(h.client.ui(Some(cap), click()), async {
+            let (_, call, _) = host.next_ui_call().await.unwrap();
+            let send = tokio::spawn(async move {
+                sender
+                    .start_turn(turn_in(other.session.id, AgentMode::Build))
+                    .await
+            });
+            h.driver.entered.notified().await;
+            host.ui_answer(call, Ok(act_reply())).await.unwrap();
+            let _ = release.send(());
+            send.await.unwrap().unwrap()
+        });
+        let Ok(UiReply::Acted(report)) = answer.unwrap() else {
+            panic!("expected an act report");
+        };
+        assert_eq!(report.ran, ["session.send"]);
+        h.finish(&[turn, slow_turn]).await;
+    }
+
+    #[tokio::test]
+    async fn ui_step_event_is_published_without_typed_text() {
+        let h = harness("ui-step", Some("drive")).await;
+        let (cap, turn) = h.agent(AgentMode::Build).await;
+        let mut watcher = Client::connect(&h.daemon.data, "ui-step-watch")
+            .await
+            .unwrap();
+        watcher
+            .subscribe(None, Some(Topic::project(h.project)))
+            .await
+            .unwrap();
+        let mut host = h.host().await;
+        let typed = UiRequest::Type {
+            target: None,
+            text: "hunter2-typed-secret".into(),
+            submit: true,
+        };
+        let (answer, ()) = tokio::join!(h.client.ui(Some(cap), typed), async {
+            let (_, call, _) = host.next_ui_call().await.unwrap();
+            host.ui_answer(call, Ok(act_reply())).await.unwrap();
+        });
+        assert!(answer.unwrap().is_ok());
+        let step = loop {
+            let (_, event) = tokio::time::timeout(Duration::from_secs(10), watcher.next_event())
+                .await
+                .expect("a ui.step event in time")
+                .unwrap();
+            if event.kind == "ui.step" {
+                break event;
+            }
+        };
+        assert_eq!(step.payload["tool"], "forge_ui_type");
+        assert_eq!(step.payload["outcome"], "ok");
+        assert_eq!(step.payload["session"], h.session.0);
+        assert!(
+            !step.payload.to_string().contains("hunter2"),
+            "{}",
+            step.payload
+        );
         h.finish(&[turn]).await;
     }
 
