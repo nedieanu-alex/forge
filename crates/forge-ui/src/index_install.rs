@@ -9,6 +9,7 @@ use egui::{Align2, Area, CornerRadius, Frame, Margin, Order, RichText, Stroke, U
 
 use forge_core::index::InstallPlan;
 
+use crate::drive::AgentControl;
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
 /// Local surface state of the install dialog. The daemon stays the truth for the install
@@ -48,6 +49,18 @@ pub fn install_ready(dialog: &InstallDialog) -> bool {
         return false;
     }
     true
+}
+
+fn install_blocked(dialog: &InstallDialog) -> &'static str {
+    if dialog.installing {
+        "installing"
+    } else if dialog.dest.is_none() {
+        "choose a folder first"
+    } else if dialog.plan.is_none() {
+        "waiting for the download plan"
+    } else {
+        "confirm the system drive first"
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +189,10 @@ pub fn show_install_dialog(
                         .stroke(Stroke::new(1.0, c.border))
                         .corner_radius(CornerRadius::same(theme.radii.r8)),
                     );
+                    AgentControl::button("index.install.pick_folder", "Choose folder…")
+                        .enabled(!dialog.installing, "installing")
+                        .protected()
+                        .attach(ui, &pick);
                     if pick.clicked() {
                         action = InstallAction::PickFolder;
                     }
@@ -194,7 +211,7 @@ pub fn show_install_dialog(
                         );
                         ui.add_space(theme.space.s2);
                         let mut confirmed = dialog.c_confirmed;
-                        ui.add_enabled(
+                        let system_drive = ui.add_enabled(
                             !dialog.installing,
                             egui::Checkbox::new(
                                 &mut confirmed,
@@ -203,6 +220,13 @@ pub fn show_install_dialog(
                                     .color(c.text_2),
                             ),
                         );
+                        AgentControl::checkbox(
+                            "index.install.system_drive",
+                            "I choose to install on the system drive",
+                        )
+                        .enabled(!dialog.installing, "installing")
+                        .protected()
+                        .attach(ui, &system_drive);
                         dialog.c_confirmed = confirmed;
                     }
 
@@ -243,6 +267,10 @@ pub fn show_install_dialog(
                                 .fill(if ready { c.primary_bg } else { c.surface })
                                 .corner_radius(CornerRadius::same(theme.radii.r8)),
                             );
+                            AgentControl::button("index.install.confirm", "Install")
+                                .enabled(ready, install_blocked(dialog))
+                                .protected()
+                                .attach(ui, &install);
                             if install.clicked()
                                 && let Some(dest) = &dialog.dest
                             {

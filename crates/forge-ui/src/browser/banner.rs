@@ -2,6 +2,7 @@ use egui::{CornerRadius, RichText, Sense, Stroke, Ui, vec2};
 use forge_core::browser::{BrowserTabView, Control, ControlCmd, TabOwner};
 
 use super::{BrowserAction, BrowserOutput, BrowserPane, current_agent_step};
+use crate::drive::AgentControl;
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,10 +114,35 @@ pub fn show_banner(
     });
 }
 
+fn control_agent_id(cmd: ControlCmd) -> &'static str {
+    match cmd {
+        ControlCmd::Pause => "browser.control.pause",
+        ControlCmd::Resume => "browser.control.resume",
+        ControlCmd::TakeOver => "browser.control.take_over",
+        ControlCmd::HandBack => "browser.control.hand_back",
+        ControlCmd::Stop => "browser.control.stop",
+        ControlCmd::Restart => "browser.control.restart",
+    }
+}
+
+fn control_button(
+    ui: &mut Ui,
+    theme: &Theme,
+    label: &str,
+    style: (bool, bool),
+    cmd: ControlCmd,
+) -> bool {
+    let response = button(ui, theme, label, style.0, style.1);
+    AgentControl::button(control_agent_id(cmd), label)
+        .protected()
+        .attach(ui, &response);
+    response.clicked()
+}
+
 fn control_row(ui: &mut Ui, theme: &Theme, tab: &BrowserTabView, out: &mut BrowserOutput) {
     let buttons = control_buttons(tab.control);
     if buttons.stop {
-        if button(ui, theme, "Stop", false, true).clicked() {
+        if control_button(ui, theme, "Stop", (false, true), ControlCmd::Stop) {
             out.actions.push(BrowserAction::Control {
                 tab: tab.id,
                 cmd: ControlCmd::Stop,
@@ -125,7 +151,7 @@ fn control_row(ui: &mut Ui, theme: &Theme, tab: &BrowserTabView, out: &mut Brows
         ui.add_space(theme.space.s6);
     }
     if buttons.restart {
-        if button(ui, theme, "Resume", true, false).clicked() {
+        if control_button(ui, theme, "Resume", (true, false), ControlCmd::Restart) {
             out.actions.push(BrowserAction::Control {
                 tab: tab.id,
                 cmd: ControlCmd::Restart,
@@ -134,14 +160,14 @@ fn control_row(ui: &mut Ui, theme: &Theme, tab: &BrowserTabView, out: &mut Brows
         ui.add_space(theme.space.s6);
     }
     if let Some((label, cmd)) = buttons.takeover_handback {
-        if button(ui, theme, label, true, false).clicked() {
+        if control_button(ui, theme, label, (true, false), cmd) {
             out.actions
                 .push(BrowserAction::Control { tab: tab.id, cmd });
         }
         ui.add_space(theme.space.s6);
     }
     if let Some((label, cmd)) = buttons.pause_resume
-        && button(ui, theme, label, false, false).clicked()
+        && control_button(ui, theme, label, (false, false), cmd)
     {
         out.actions
             .push(BrowserAction::Control { tab: tab.id, cmd });

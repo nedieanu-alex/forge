@@ -9,6 +9,7 @@ use forge_core::ipc_repo::{
 };
 
 use crate::agent::{AgentPort, PortCommandId, PortEvent, PortOperation, PortOutcome};
+use crate::drive::AgentControl;
 use crate::ide::paint;
 use crate::ide::scm::branch_popup::{BranchAction, BranchPopupState, show_branch_popup};
 use crate::ide::scm::diff_view::{DiffAction, show_diff};
@@ -685,7 +686,11 @@ impl ScmPanel {
                         .size(theme.text.meta),
                 );
                 ui.horizontal(|ui| {
-                    if ui.button("Discard").clicked() {
+                    let discard = ui.button("Discard");
+                    AgentControl::button("scm.discard.confirm", "Discard")
+                        .protected()
+                        .attach(ui, &discard);
+                    if discard.clicked() {
                         confirm = true;
                     }
                     if ui.button("Cancel").clicked() {

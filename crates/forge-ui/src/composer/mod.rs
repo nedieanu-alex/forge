@@ -329,6 +329,7 @@ fn mode_menu(
                 };
                 AgentControl::menu_item(mode_agent_id(&entry.label, index), entry.label.as_str())
                     .selected(entry.active)
+                    .protected()
                     .attach(ui, &item);
                 if item.clicked() {
                     if !entry.active {
@@ -401,6 +402,7 @@ fn mode_segment(
                 };
                 AgentControl::tab(mode_agent_id(&entry.label, index), entry.label.as_str())
                     .selected(entry.active)
+                    .protected()
                     .attach(ui, &button);
                 if button.clicked() && !entry.active {
                     pick_mode(modes, index, settings, output);

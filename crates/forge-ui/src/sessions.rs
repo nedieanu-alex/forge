@@ -505,6 +505,7 @@ pub fn session_menu_contents(
         "Delete session\u{2026}",
     )
     .action("session.delete")
+    .protected()
     .attach(ui, &delete);
     if delete.clicked() {
         output.delete = Some(row.session.id);

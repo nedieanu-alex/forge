@@ -3,6 +3,7 @@ use forge_core::ui_drive::{UiCall, UiError, UiReply};
 
 use super::driver::{Answer, UiDriver};
 use super::mark::DriveContext;
+use super::tree::Tree;
 use crate::Shell;
 
 pub const MAX_PASSES: usize = 600;
@@ -58,6 +59,7 @@ pub struct HeadlessWindow<C: Drivable = Shell> {
     focused: bool,
     next_call: u64,
     commands: Vec<ViewportCommand>,
+    last_tree: Option<Tree>,
 }
 
 impl HeadlessWindow<Shell> {
@@ -84,7 +86,13 @@ impl<C: Drivable> HeadlessWindow<C> {
             focused: true,
             next_call: 1,
             commands: Vec::new(),
+            last_tree: None,
         }
+    }
+
+    pub fn with_screenshots(mut self) -> Self {
+        self.driver = UiDriver::for_window();
+        self
     }
 
     pub fn ctx(&self) -> &Context {
@@ -111,6 +119,32 @@ impl<C: Drivable> HeadlessWindow<C> {
         std::mem::take(&mut self.commands)
     }
 
+    pub fn focus_control(&mut self, agent_id: &str) -> bool {
+        let Some(node) = self
+            .last_tree
+            .as_ref()
+            .and_then(|tree| tree.find_author(agent_id))
+        else {
+            return false;
+        };
+        let id = self.ctx.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .layers()
+                .flat_map(|(_, widgets)| widgets.iter())
+                .find(|widget| widget.id.value() == node)
+                .map(|widget| widget.id)
+        });
+        match id {
+            Some(id) => {
+                self.ctx.memory_mut(|memory| memory.request_focus(id));
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn frame(&mut self, events: Vec<Event>) -> Option<Answer> {
         self.time += self.step;
         let mut raw = RawInput {
@@ -124,6 +158,7 @@ impl<C: Drivable> HeadlessWindow<C> {
         let content = &mut self.content;
         let mut out = self.ctx.run_ui(raw, |ui| content.show(ui));
         out.textures_delta.clear();
+        self.last_tree = Tree::capture(&self.ctx, &out);
         let answer = self
             .driver
             .after_pass(&self.ctx, &mut out, &self.content.drive_context());

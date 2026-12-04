@@ -19,6 +19,7 @@ use forge_core::ipc::{EngineInfo, ModelInfo, ModelSource};
 use crate::agent::state::{AgentLists, effort_levels};
 use crate::composer::pair::{pair_lead_supported, spec_name};
 use crate::composer::{AgentRequest, ComposerOutput};
+use crate::drive::AgentControl;
 use crate::theme::{Colors, Theme, font_medium, font_regular};
 
 /// Popup width from the canvas.
@@ -930,6 +931,10 @@ fn more_section(
                         .fill(c.border_strong)
                         .corner_radius(CornerRadius::same(theme.radii.r6)),
                     );
+                    AgentControl::button("composer.agent.add", "Add")
+                        .enabled(ready, "name and command are required")
+                        .protected()
+                        .attach(ui, &add);
                     if add.clicked() {
                         output.agent_requests.push(AgentRequest::Add(UserAgent {
                             name: draft.name.trim().to_owned(),
@@ -1218,7 +1223,12 @@ fn footer(
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(8.0);
-            if switch(ui, theme, data.model_updates, "Update model lists").clicked() {
+            let updates = switch(ui, theme, data.model_updates, "Update model lists");
+            AgentControl::switch("composer.model_updates", "Update model lists")
+                .selected(data.model_updates)
+                .protected()
+                .attach(ui, &updates);
+            if updates.clicked() {
                 output.model_updates = Some(!data.model_updates);
             }
             ui.label(
@@ -1573,7 +1583,9 @@ fn remove_button(ui: &mut Ui, theme: &Theme, row: Rect, name: &str) -> bool {
         Sense::click(),
     );
     let label = format!("Remove {name}");
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    AgentControl::button(format!("composer.agent.remove:{name}"), label.as_str())
+        .protected()
+        .attach(ui, &response);
     let hovered = response.hovered();
     if hovered {
         ui.painter()

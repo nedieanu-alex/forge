@@ -8,9 +8,9 @@ ActReport {
     changes: [
         "~ tab \"Agent tabs · 2\" [title.browser.agent] (was: tab \"Agent tabs · 2\" selected [title.browser.agent])",
         "~ tab \"My tabs · 1\" selected [title.browser.mine] (was: tab \"My tabs · 1\" [title.browser.mine])",
-        "~ text_input \"Type an address\" = \"https://example.com\" (was: button \"Stop\")",
-        "- button \"Take over\"",
-        "- button \"❚❚ Pause\"",
+        "~ text_input \"Type an address\" = \"https://example.com\" (was: button \"Stop\" protected [browser.control.stop])",
+        "- button \"Take over\" protected [browser.control.take_over]",
+        "- button \"❚❚ Pause\" protected [browser.control.pause]",
         "- text \"Agent is driving\"",
         "- text \"· 'Next →'\"",
         "~ text \"No console lines yet\" (was: text \"17:42:08\")",

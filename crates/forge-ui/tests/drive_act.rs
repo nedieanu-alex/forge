@@ -427,6 +427,54 @@ fn report_has_diff_focus_and_notices_after_settle() {
     assert!(report.ran.is_empty());
 }
 
+fn assert_capped(text: &str) {
+    let start = text.find('"').expect("quoted label");
+    let end = text.rfind('"').expect("quoted label");
+    let label = &text[start + 1..end];
+    assert_eq!(label.chars().count(), 60, "{text}");
+    assert!(label.ends_with('…'), "{text}");
+}
+
+#[test]
+fn report_labels_are_capped() {
+    let long = "a long transcript message that keeps going ".repeat(20);
+    let label = long.clone();
+    let mut typed = String::new();
+    let mut shown = false;
+    let mut hw = window(move |ui| {
+        let input = ui.add(TextEdit::singleline(&mut typed));
+        AgentControl::text_input("demo.input", label.as_str()).attach(ui, &input);
+        let go = ui.button("Go");
+        AgentControl::button("demo.go", "Go").attach(ui, &go);
+        if go.clicked() {
+            shown = true;
+        }
+        if shown {
+            let notice = ui.label("notice");
+            ui.ctx().accesskit_node_builder(notice.id, |node| {
+                node.set_role(Role::Status);
+                node.set_label(label.as_str());
+                node.set_author_id("notice.long");
+            });
+        }
+    });
+
+    let after_type = acted(hw.call(type_into(Some("demo.input"), "hi", false)));
+    assert_capped(&after_type.focus.expect("focus"));
+
+    let clicked = acted(hw.call(click("demo.go")));
+    assert_eq!(clicked.notices.len(), 1, "{:?}", clicked.notices);
+    assert_capped(&clicked.notices[0]);
+
+    let asserted = hw.call(call(UiRequest::Assert {
+        condition: UiCondition::Exists(target("demo.input")),
+    }));
+    match asserted {
+        Ok(UiReply::Asserted { actual, .. }) => assert_capped(&actual),
+        other => panic!("expected an assert answer, got {other:?}"),
+    }
+}
+
 #[test]
 fn real_input_during_job_ends_it_taken_over() {
     let clicks = Rc::new(Cell::new(0));
@@ -599,6 +647,35 @@ fn other_project_is_refused() {
     });
     request.project = Some(ProjectId(7));
     assert!(matches!(hw.call(request), Ok(UiReply::Snapshot { .. })));
+}
+
+#[test]
+fn unanswered_screenshot_times_out_and_frees_the_driver() {
+    let mut hw = window(|ui| {
+        let _ = ui.button("Go");
+    })
+    .with_screenshots();
+    let id = hw
+        .submit(call(UiRequest::Screenshot { region: None }))
+        .expect("submitted");
+    let answer = hw.finish(id);
+    assert!(
+        matches!(&answer, Err(UiError::Unavailable(why)) if why.contains("screenshot")),
+        "{answer:?}"
+    );
+    assert!(
+        hw.time() < 10.0,
+        "answered after {} s of window time",
+        hw.time()
+    );
+    assert!(matches!(
+        hw.call(call(UiRequest::Snapshot {
+            root: None,
+            depth: None,
+            interactive_only: false,
+        })),
+        Ok(UiReply::Snapshot { .. })
+    ));
 }
 
 #[test]
