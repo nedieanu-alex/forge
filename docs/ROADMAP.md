@@ -16,6 +16,7 @@ Status: ☐ not started · ◐ in progress · ☑ done
 | M7 | Agent browser | 2 | ◐ |
 | M7.5 | Stabilize what exists (fix, finish, measure; user sign-off in the real exe) | 3 | ◐ |
 | M8 | Settings, themes, MCP manager, Planner | 2 | ☐ |
+| M8.5 | Plugins (manifest, grants, out-of-process runtime, declarative UI; D147) | 2–3 | ☐ |
 | M9 | Artifacts (live canvas) | 3 | ☐ |
 | M10 | Evidence + REA | 2 | ☐ |
 | M11 | SEO app | 3 | ☐ |
@@ -24,7 +25,7 @@ Status: ☐ not started · ◐ in progress · ☑ done
 | M14 | Packaging, updates, doctor | 1 | ☐ |
 | M15 | Emulators (Android; iOS on macOS) | 2 | ☐ |
 | M16 | 3D LOD index + benchmark vs CodeGraph | 3–4 | ☐ |
-| | **Total** | **≈ 42** | |
+| | **Total** | **≈ 45** | |
 
 Dogfooding: from M4 on, use Forge to build Forge where it helps.
 
@@ -189,6 +190,10 @@ Dogfooding: from M4 on, use Forge to build Forge where it helps.
 - Settings pages per `docs/PRODUCT.md` §11. Zed theme JSON + icon-theme import (search the Zed store on request), installed list with live preview (`SettingsAppearance.dc.html`). MCP: install-from-list + manual JSON + Test. Skills and agent roles editors. Planner board (`Planner.dc.html`).
 **Accept:** import 3 real Zed themes and apply live; add an MCP server both ways and see it offered to the next turn.
 
+### M8.5 — Plugins (D147; plan `docs/plans/M8.5-plugins.md`; reference `docs/research/kirocrew.md`)
+- One manifest per plugin (name, version, the Forge seam level it needs, optional signature, permissions, platform) declaring what it adds: agent tools, MCP servers, skills, agents, scheduled jobs, commands, panels and actions. Every plugin runs out of process through the process fence (hidden console, job object) and talks to Forge over MCP plus a small Forge protocol. Permissions are granted by the user; an update that asks for more waits for approval while the rest keeps working. UI is declarative (panels, tables, metrics, actions drawn by Forge in egui); rich pages go in the sandboxed web view. Third-party plugins are off by default; nothing is installed, downloaded or allowed on the network until the user chooses it. Settings page for plugins (canvas first).
+**Accept:** a sample plugin written outside Forge adds a tool, a panel and a command; a revoked or crashed plugin never affects Forge or another plugin (tests); an update that adds a permission stays held until approved (test).
+
 ### M9 — Artifacts (`Artifacts.dc.html`)
 - Canvas format (index JSON + HTML artboards), `wry` host with pan/zoom/artboards/layers/comments/play, MCP tools (`canvas_tree`, `canvas_patch`, `canvas_insert_blocks`, `canvas_guide`), live reload per artboard, export (HTML/PNG/PDF), hand-off to IDE, token cost per edit.
 **Accept:** an agent changes a headline on two artboards with < 2k tokens (measured); hand edits and agent edits never clobber each other (test).
@@ -198,7 +203,7 @@ Dogfooding: from M4 on, use Forge to build Forge where it helps.
 **Accept:** capture a fixture site; save an REA result for a sample binary when REA is ready; findings status flow tested.
 
 ### M11 — SEO app (`SEO.dc.html`)
-- Sites (link to project), crawler + audit checks, PageSpeed, keyword rank tracking, reports; optional Search Console/GA4 via the user's own OAuth client; fixes as branches in the linked repo.
+- Built on M8.5: a core (SEO screens, sites list, results store, reports, fixes as branches, a basic crawler and audit so it works with no plugins) plus plugins per source (PageSpeed, Search Console, GA4, rank tracking, others). Sites (link to project), crawler + audit checks, PageSpeed, keyword rank tracking, reports; optional Search Console/GA4 via the user's own OAuth client; fixes as branches in the linked repo.
 **Accept:** full audit of a local fixture site with correct findings; no network call without a configured source.
 
 ### M12 — Automations (`Automations.dc.html`)
