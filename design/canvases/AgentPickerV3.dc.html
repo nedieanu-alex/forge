@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent picker, proposal D</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+button{cursor:pointer}
+</style>
+</helmet>
+<div style="width:640px;height:900px;box-sizing:border-box;padding:28px;background:#0B0B0C;color:#EDEDED;font:13px/1.45 Inter,system-ui,sans-serif;display:flex;flex-direction:column;gap:14px">
+<p style="margin:0;font:600 11px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#9A9AA0">D: the agent's own modes in the composer</p>
+<div style="flex:1;display:flex;flex-direction:column;justify-content:flex-end">
+<sc-if value="{{open}}" hint-placeholder-val="{{ true }}">
+<div style="margin-left:46px;width:360px;box-sizing:border-box;border:1px solid #333336;border-radius:10px;background:#151516;padding:6px;display:flex;flex-direction:column;gap:2px;box-shadow:0 12px 32px rgba(0,0,0,.5)">
+<div style="display:flex;padding:2px;margin-bottom:4px;border:1px solid #2A2A2D;border-radius:8px;background:#121213;font-size:12px"><span style="flex:1;text-align:center;padding:5px 0;border-radius:6px;background:#2A2A2D;color:#FFFFFF;font-weight:500">Single agent</span><span style="flex:1;text-align:center;padding:5px 0;color:#9A9AA0;font-weight:500">Hydra</span></div>
+<sc-for list="{{agents}}" as="a" hint-placeholder-count="5">
+<button style="{{a.rowStyle}}" onClick="{{a.pick}}" disabled="{{a.disabled}}">
+<span style="width:8px;height:8px;border-radius:50%;flex:none;background:{{a.dot}}"></span>
+<span style="flex:1">{{a.name}}</span>
+<span style="font-size:11.5px;color:#9A9AA0">{{a.hint}}</span>
+</button>
+</sc-for>
+<button onClick="{{toggleMore}}" style="display:flex;align-items:center;gap:9px;width:100%;text-align:left;padding:5px 8px;border:0;border-radius:7px;background:transparent;color:#9A9AA0;font:12.5px Inter,sans-serif"><span style="width:8px"></span><span style="flex:1">{{moreLabel}}</span><span>{{moreArrow}}</span></button>
+<sc-if value="{{showMore}}" hint-placeholder-val="{{ false }}">
+<sc-for list="{{more}}" as="r" hint-placeholder-count="5">
+<div style="display:flex;align-items:center;gap:9px;padding:4px 8px 4px 25px;color:#8A8A90;font-size:12.5px"><span style="flex:1">{{r.name}}</span><span style="font-size:11px">{{r.hint}}</span></div>
+</sc-for>
+<button style="display:block;width:100%;text-align:left;padding:5px 8px 5px 25px;border:0;border-radius:7px;background:transparent;color:#C8C8CC;font:12.5px Inter,sans-serif">Add agent by command…</button>
+</sc-if>
+<div style="height:1px;background:#2A2A2D;margin:5px 4px"></div>
+<div style="display:flex;align-items:center;padding:2px 8px 4px"><span style="flex:1;font:600 10.5px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#9A9AA0">Model</span><span style="padding:3px 8px;border:1px solid #333336;border-radius:6px;background:#0B0B0C;color:#9A9AA0;font-size:12px;width:110px">Search</span></div>
+<div style="max-height:132px;overflow-y:auto;display:flex;flex-direction:column;gap:1px">
+<sc-for list="{{models}}" as="m" hint-placeholder-count="5">
+<button style="{{m.rowStyle}}" onClick="{{m.pick}}"><span style="width:14px;flex:none;font-size:12px">{{m.mark}}</span><span style="flex:1">{{m.name}}</span><span style="font:11px 'JetBrains Mono',monospace;color:#9A9AA0">{{m.id}}</span></button>
+</sc-for>
+</div>
+<sc-for list="{{groups}}" as="g" hint-placeholder-count="2">
+<div style="height:1px;background:#2A2A2D;margin:5px 4px"></div>
+<div style="padding:2px 8px 4px;font:600 10.5px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#9A9AA0">{{g.label}}</div>
+<div style="display:flex;flex-wrap:wrap;gap:4px;padding:0 6px 4px">
+<sc-for list="{{g.options}}" as="o" hint-placeholder-count="4">
+<button title="{{o.desc}}" style="{{o.style}}" onClick="{{o.pick}}">{{o.name}}</button>
+</sc-for>
+</div>
+</sc-for>
+<div style="height:1px;background:#2A2A2D;margin:5px 4px"></div>
+<div style="display:flex;align-items:center;gap:8px;padding:2px 8px"><span style="flex:1;font-size:11.5px;color:#9A9AA0">{{source}}</span><span style="font-size:11.5px;color:#C8C8CC">Update lists</span><span style="width:30px;height:18px;border-radius:9px;background:#E8875B;position:relative;flex:none"><span style="position:absolute;top:2px;left:14px;width:14px;height:14px;border-radius:50%;background:#FFFFFF"></span></span></div>
+</div>
+</sc-if>
+</div>
+<div style="border:1px solid #333336;border-radius:12px;background:#141415;padding:10px 12px 8px">
+<div style="color:#8A8A90;height:40px">Describe the change… @ file</div>
+<div style="display:flex;align-items:center;gap:6px">
+<button aria-label="Attach file" style="width:26px;height:26px;border:1px solid #2A2A2D;border-radius:7px;background:#151516;color:#EDEDED">+</button>
+<button onClick="{{toggleOpen}}" style="display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:7px;border:1px solid #3F3F46;background:#1C1C1E;color:#EDEDED;font:500 12px Inter,sans-serif"><span style="width:8px;height:8px;border-radius:50%;background:{{chipDot}}"></span>{{chipLabel}} ⌄</button>
+<div style="flex:1"></div>
+<div style="display:flex;padding:2px;border:1px solid #2A2A2D;border-radius:8px;background:#121213;font-size:11.5px">
+<sc-for list="{{modes}}" as="o" hint-placeholder-count="3">
+<button title="{{o.desc}}" style="{{o.style}}" onClick="{{o.pick}}">{{o.name}}</button>
+</sc-for>
+</div>
+<button aria-label="Send" style="width:28px;height:28px;border:0;border-radius:50%;background:#2A2A2D;color:#0B0B0C;font:700 14px Inter,sans-serif">↑</button>
+</div>
+</div>
+<div style="border:1px solid #2A2A2D;border-radius:9px;background:#121213;padding:10px 12px;font-size:12px;color:#C8C8CC;display:flex;flex-direction:column;gap:4px">
+<div>Same agent list and popup as C, without the Mode group. The composer's mode segment shows the picked agent's own modes: Build | Plan | Ask for Claude Code and Codex (Forge's), Build | Plan for OpenCode, Code | Smart | Ask | Plan | Bypass for Devin.</div>
+<div style="color:#9A9AA0">The chip stays short: “Devin · Claude Opus 5.5 · high”. Switching agent switches the segment. Click Devin and OpenCode, then the segment.</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":640,"height":900}}'>
+class Component extends DCLogic {
+constructor(props) {
+super(props);
+this.state = { open: true, more: false, agent: 'devin', pick: { devin: { model: 'claude-opus-5-5-medium', effort: 'high', mode: 'Code', speed: 'Standard' }, opencode: { model: 'opencode-go/gpt-6-luna', effort: 'default', mode: 'Build' }, claude: { model: 'claude-opus-5-5', effort: 'high', mode: 'Build' }, codex: { model: 'gpt-6-luna', effort: 'medium', mode: 'Build' } } };
+}
+data() {
+const forge = ['Build', 'Plan', 'Ask'];
+return {
+agents: [
+{ id: 'claude', name: 'Claude Code', short: 'Claude', hint: '2.1.280', dot: '#E8875B', source: 'Models from models.dev · today', models: [['claude-fable-5-2', 'Fable 5.2'], ['claude-opus-5-5', 'Opus 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-haiku-5-5', 'Haiku 5.5']], groups: [['effort', 'Effort', ['low', 'medium', 'high', 'xhigh', 'max']], ['mode', 'Mode', forge]] },
+{ id: 'codex', name: 'Codex', short: 'Codex', hint: '0.165.0', dot: '#EDEDED', source: "From Codex's own list", models: [['gpt-6-luna', 'GPT-6-Luna'], ['gpt-5.6-luna', 'GPT-5.6-Luna']], groups: [['effort', 'Effort', ['low', 'medium', 'high', 'xhigh', 'max']], ['mode', 'Mode', forge]] },
+{ id: 'devin', name: 'Devin', short: 'Devin', hint: '3000.x · ACP', dot: '#7FA7E8', source: "Devin's own list · read 2 min ago", models: [['adaptive', 'Adaptive'], ['swe-2-1-medium', 'SWE-2.1'], ['swe-2-high', 'SWE-2'], ['claude-fable-5-2-medium', 'Claude Fable 5.2'], ['claude-opus-5-5-medium', 'Claude Opus 5.5'], ['claude-sonnet-5-5-medium', 'Claude Sonnet 5.5'], ['gpt-6-luna-medium', 'GPT-6 Luna'], ['gemini-4-carbon-medium', 'Gemini 4 Carbon'], ['kimi-k3-1-pro-max', 'Kimi K3.1 Pro']], groups: [['effort', 'Thought level', ['medium', 'high', 'max']], ['mode', 'Mode', ['Code', 'Smart', 'Ask', 'Plan', 'Bypass Permissions']], ['speed', 'Speed', ['Standard', 'Ultrafast']]] },
+{ id: 'opencode', name: 'OpenCode', short: 'OpenCode', hint: '2.2.5 · ACP', dot: '#9A9AA0', source: "OpenCode's own list · read 2 min ago", models: [['opencode-go/gpt-6-luna', 'GPT-6 Luna'], ['opencode-go/claude-haiku-5-5', 'Claude Haiku 5.5'], ['opencode-go/kimi-k3', 'Kimi K3'], ['opencode-go/glm-5.4', 'GLM-5.4'], ['opencode-go/minimax-m4', 'MiniMax M4'], ['opencode/big-pickle', 'Big Pickle']], groups: [['effort', 'Effort', ['default', 'low', 'medium', 'high', 'xhigh', 'max']], ['mode', 'Mode', ['Build', 'Plan']]] },
+{ id: 'cursor', name: 'Cursor', short: 'Cursor', hint: 'not installed', dot: '#3F3F46', disabled: true, models: [], groups: [] }
+],
+more: [
+{ name: 'Gemini CLI', hint: 'needs Node (npx)' },
+{ name: 'GitHub Copilot CLI', hint: 'not installed' },
+{ name: 'Goose', hint: 'not installed' },
+{ name: 'Qwen Code', hint: 'not installed' },
+{ name: 'Kiro', hint: 'not installed' }
+]
+};
+}
+renderVals() {
+const s = this.state;
+const d = this.data();
+const row = (on, off) => 'display:flex;align-items:center;gap:9px;width:100%;text-align:left;padding:4px 8px;border:0;border-radius:7px;font:13px Inter,sans-serif;' + (off ? 'background:transparent;color:#8A8A90;cursor:default' : on ? 'background:#2A2A2D;color:#FFFFFF' : 'background:transparent;color:#C8C8CC');
+const agent = d.agents.find((a) => a.id === s.agent);
+const pick = s.pick[s.agent];
+const set = (key, value) => this.setState({ pick: { ...s.pick, [s.agent]: { ...pick, [key]: value } } });
+const agents = d.agents.map((a) => ({ ...a, disabled: !!a.disabled, rowStyle: row(a.id === s.agent, a.disabled), pick: () => { if (!a.disabled) this.setState({ agent: a.id }); } }));
+const models = agent.models.map(([id, name]) => ({ id, name, mark: pick.model === id ? '✓' : '', rowStyle: row(pick.model === id, false), pick: () => set('model', id) }));
+const groups = agent.groups.filter(([key]) => key !== 'mode').map(([key, label, options]) => ({ label, options: options.map((o) => ({ name: o, desc: '', style: 'padding:3px 10px;border-radius:6px;border:1px solid #2A2A2D;font:12px Inter,sans-serif;' + (pick[key] === o ? 'background:#2A2A2D;color:#FFFFFF' : 'background:transparent;color:#C8C8CC'), pick: () => set(key, o) })) }));
+const modeGroup = agent.groups.find(([key]) => key === 'mode');
+const modes = (modeGroup ? modeGroup[2] : []).map((o) => ({ name: o === 'Bypass Permissions' ? 'Bypass' : o, desc: o, style: 'padding:3px 9px;border:0;border-radius:6px;font:11.5px Inter,sans-serif;' + (pick.mode === o ? 'background:#2A2A2D;color:#FFFFFF' : 'background:transparent;color:#9A9AA0'), pick: () => set('mode', o) }));
+const modelName = (agent.models.find(([id]) => id === pick.model) || ['', 'default'])[1];
+return {
+open: s.open,
+toggleOpen: () => this.setState({ open: !s.open }),
+agents,
+showMore: s.more,
+toggleMore: () => this.setState({ more: !s.more }),
+moreLabel: 'More agents (ACP registry, 41)',
+moreArrow: s.more ? '⌃' : '⌄',
+more: d.more,
+models,
+groups,
+modes,
+source: agent.source,
+chipDot: agent.dot,
+chipLabel: agent.short + ' · ' + modelName + ' · ' + pick.effort
+};
+}
+}
+</script>
+</body>
+</html>

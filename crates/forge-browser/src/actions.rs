@@ -268,13 +268,13 @@ pub(crate) async fn set_device(
         }),
     )
     .await?;
-    send(
-        cdp,
-        session,
-        "Emulation.setTouchEmulationEnabled",
-        json!({"enabled": spec.touch, "maxTouchPoints": if spec.touch { 5 } else { 0 }}),
-    )
-    .await?;
+    // Chrome rejects maxTouchPoints outside 1..=16, so a non-touch device sends no count.
+    let touch = if spec.touch {
+        json!({"enabled": true, "maxTouchPoints": 5})
+    } else {
+        json!({"enabled": false})
+    };
+    send(cdp, session, "Emulation.setTouchEmulationEnabled", touch).await?;
     if spec.mobile_ua {
         send(
             cdp,

@@ -16,7 +16,6 @@ pub struct Fingerprint {
 }
 
 impl Fingerprint {
-    /// Empty-tree fingerprint.
     pub const EMPTY: Self = Fingerprint {
         files: 0,
         bytes: 0,
@@ -25,50 +24,56 @@ impl Fingerprint {
     };
 }
 
-/// Scan a small, cheap fingerprint. Metadata errors for individual files are ignored because
-/// the next poll or explicit sync remains the convergence mechanism.
+/// Folders never fingerprinted, whatever `.gitignore` says.
+const SKIPPED_DIRS: [&str; 5] = [".git", ".codegraph", ".forge", "target", "node_modules"];
+
+/// Scan a small, cheap fingerprint of the files the index would see: `.gitignore`d files and
+/// the tool folders above are skipped, so build output and toolchains never cost a walk.
+/// Metadata errors for individual files are ignored because the next poll or explicit sync
+/// remains the convergence mechanism. Blocking: call it from a blocking thread.
 pub fn fingerprint(root: &Path) -> Result<Fingerprint, IndexError> {
-    fn walk(dir: &Path, fp: &mut Fingerprint, depth: u32) {
-        if depth > 64 {
-            return;
-        }
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if matches!(
-                name.to_str(),
-                Some(".git" | ".codegraph" | ".forge" | "target" | "node_modules")
-            ) {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if meta.is_dir() {
-                walk(&entry.path(), fp, depth + 1);
-            } else if meta.is_file() {
-                fp.files = fp.files.saturating_add(1);
-                fp.bytes = fp.bytes.wrapping_add(meta.len());
-                let ms = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0);
-                fp.newest_mtime_ms = fp.newest_mtime_ms.max(ms);
-                fp.mtime_xor ^= ms.rotate_left((fp.files % 63) as u32);
-            }
-        }
-    }
     let mut fp = Fingerprint::EMPTY;
     if !root.is_dir() {
         return Err(IndexError::Refused(
             "project root is not a directory".into(),
         ));
     }
-    walk(root, &mut fp, 0);
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(false)
+        .git_exclude(true)
+        .require_git(false)
+        .parents(false)
+        .max_depth(Some(64))
+        .sort_by_file_name(|a, b| a.cmp(b))
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !entry.file_type().is_some_and(|t| t.is_dir())
+                || !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| SKIPPED_DIRS.contains(&name))
+        })
+        .build();
+    for entry in walker.flatten() {
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        fp.files = fp.files.saturating_add(1);
+        fp.bytes = fp.bytes.wrapping_add(meta.len());
+        let ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        fp.newest_mtime_ms = fp.newest_mtime_ms.max(ms);
+        fp.mtime_xor ^= ms.rotate_left((fp.files % 63) as u32);
+    }
     Ok(fp)
 }
 
@@ -83,7 +88,6 @@ pub struct Debounce {
 }
 
 impl Debounce {
-    /// Create policy with no observed change.
     pub fn new(quiet: Duration, cap: Duration) -> Self {
         Debounce {
             quiet,
@@ -93,13 +97,11 @@ impl Debounce {
         }
     }
 
-    /// Record one change at `now`.
     pub fn changed(&mut self, now: Instant) {
         self.first.get_or_insert(now);
         self.last = Some(now);
     }
 
-    /// Whether the debounce is due at `now`.
     pub fn due(&self, now: Instant) -> bool {
         match (self.first, self.last) {
             (Some(first), Some(last)) => {
@@ -115,7 +117,6 @@ impl Debounce {
         self.last = None;
     }
 
-    /// Whether a change is pending.
     pub fn pending(&self) -> bool {
         self.first.is_some()
     }
@@ -124,6 +125,22 @@ impl Debounce {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Times the fingerprint walk over `FORGE_FP_ROOT`. Run by hand.
+    #[test]
+    #[ignore = "manual timing over a real folder"]
+    fn fingerprint_timing_over_real_folder() {
+        let Some(root) = std::env::var_os("FORGE_FP_ROOT") else {
+            return;
+        };
+        let start = Instant::now();
+        let fp = fingerprint(Path::new(&root)).expect("fingerprint");
+        println!(
+            "fingerprint files={} took_ms={:.1}",
+            fp.files,
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
 
     #[test]
     fn debounce_settles_after_quiet_and_caps_at_30s() {
@@ -139,6 +156,26 @@ mod tests {
         assert!(!busy.due(start + Duration::from_secs(29)));
         busy.changed(start + Duration::from_secs(29));
         assert!(busy.due(start + Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn fingerprint_skips_gitignored_folders() {
+        let temp = tempfile::tempdir().expect("temp");
+        std::fs::write(
+            temp.path().join(".gitignore"),
+            "/big/
+",
+        )
+        .expect("write");
+        std::fs::write(temp.path().join("kept.txt"), "kept").expect("write");
+        let big = temp.path().join("big");
+        std::fs::create_dir(&big).expect("mkdir");
+        std::fs::write(big.join("a.bin"), "one").expect("write");
+        let first = fingerprint(temp.path()).expect("fp");
+        assert_eq!(first.files, 2, "kept.txt and .gitignore only");
+        std::fs::write(big.join("a.bin"), "one much longer").expect("write");
+        std::fs::write(big.join("b.bin"), "two").expect("write");
+        assert_eq!(fingerprint(temp.path()).expect("fp"), first);
     }
 
     #[test]

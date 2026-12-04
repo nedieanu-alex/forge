@@ -254,6 +254,7 @@ impl BenchEngine for RealCliEngine {
                 effort: self.effort,
                 timeouts: TimeoutPolicy::default(),
                 mcp: ctx.mcp.clone(),
+                acp: None,
             };
             let mut turn = backend
                 .start_turn(request)
@@ -490,6 +491,8 @@ fn classifies_as_file_read(kind: EngineKind, name: &str, input_summary: &str) ->
                 .iter()
                 .any(|prefix| input_summary.trim_start().starts_with(prefix))
         }
-        EngineKind::AnthropicApi | EngineKind::OpenAiApi | EngineKind::Ollama => false,
+        EngineKind::AnthropicApi | EngineKind::OpenAiApi | EngineKind::Ollama | EngineKind::Acp => {
+            false
+        }
     }
 }

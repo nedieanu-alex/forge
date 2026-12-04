@@ -30,6 +30,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "hydra",
         sql: include_str!("../migrations/0003_hydra.sql"),
     },
+    Migration {
+        version: 4,
+        name: "acp",
+        sql: include_str!("../migrations/0004_acp.sql"),
+    },
 ];
 
 /// The highest version in `migrations` (0 when empty).
@@ -101,7 +106,7 @@ mod tests {
     #[test]
     fn migrate_fresh_db_reaches_latest() {
         let mut c = mem();
-        assert_eq!(migrate(&mut c, MIGRATIONS).expect("migrate"), 3);
+        assert_eq!(migrate(&mut c, MIGRATIONS).expect("migrate"), 4);
         assert!(has_table(&c, "events") && has_table(&c, "projects"));
     }
 
@@ -114,7 +119,7 @@ mod tests {
              INSERT INTO sessions (id, project_id, title, created_at_ms) VALUES (1, 1, 's', 1000);",
         )
         .expect("v1 rows");
-        assert_eq!(migrate(&mut c, MIGRATIONS).expect("v3"), 3);
+        assert_eq!(migrate(&mut c, MIGRATIONS).expect("v4"), 4);
         let (last_active, settings): (i64, String) = c
             .query_row(
                 "SELECT last_active_ms, settings_json FROM sessions WHERE id = 1",
@@ -134,7 +139,7 @@ mod tests {
     fn migrate_is_idempotent_on_reopen() {
         let mut c = mem();
         migrate(&mut c, MIGRATIONS).expect("first");
-        assert_eq!(migrate(&mut c, MIGRATIONS).expect("second"), 3);
+        assert_eq!(migrate(&mut c, MIGRATIONS).expect("second"), 4);
     }
 
     #[test]
@@ -180,7 +185,7 @@ mod tests {
             err,
             StoreError::TooNew {
                 found: 99,
-                supported: 3
+                supported: 4
             }
         ));
         assert!(!has_table(&c, "events"));

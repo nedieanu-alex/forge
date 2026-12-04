@@ -38,3 +38,28 @@ fn launch_spawns_without_console_window() {
     assert!(args.contains("--no-default-browser-check"));
     assert!(!args.contains("--no-sandbox"));
 }
+
+/// A `DevToolsActivePort` left by an earlier Chrome named a dead port; the next launch read
+/// it before the new Chrome wrote its own and every `+` failed with "connection refused".
+/// Launch must remove it first.
+#[test]
+fn launch_removes_a_stale_devtools_port_file() {
+    let temp = tempfile::tempdir().expect("temp");
+    let project_root = temp.path().join("project");
+    std::fs::create_dir_all(&project_root).expect("project");
+    let project = ProjectDirs::open(&project_root).expect("project dirs");
+    let fence = ProcessFence::for_project(&project).expect("fence");
+    let profile = profile_dir(&project_root);
+    std::fs::create_dir_all(&profile).expect("profile");
+    let stale = profile.join("DevToolsActivePort");
+    std::fs::write(&stale, "54726\n/devtools/browser/old").expect("stale port file");
+    // Without FORGE_FAKE_CHROME_OUT the fake exits at once and writes nothing.
+    let binary = std::path::Path::new(env!("CARGO_BIN_EXE_forge-fake-chrome"));
+    let mut child =
+        forge_browser::launch::launch_chrome(&fence, binary, &project_root).expect("launch");
+    let _ = child.wait();
+    assert!(
+        !stale.exists(),
+        "the old port file must not survive a launch"
+    );
+}

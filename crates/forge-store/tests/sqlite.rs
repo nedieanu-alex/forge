@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use forge_core::acp::{AcpSelection, AgentId};
 use forge_core::agent::{
     AgentMode, EffortLevel, ModelId, SessionPatch, SessionSettings, SessionStatus, StartTurn,
     TurnCompletion,
@@ -10,7 +11,7 @@ use forge_core::agent::{
 use forge_core::engine::{EngineKind, ResumeToken, TokenUsage, TurnEnd};
 use forge_core::hydra::{EngineSpec, HeadPatch, HeadSlug, NewHead, NewNotice, NoticeKind, RoleId};
 use forge_core::{EventSeq, NewEvent, ProjectId, Topic};
-use forge_store::{SqliteStore, Store, StoreError};
+use forge_store::{MIGRATIONS, SqliteStore, Store, StoreError, migrate};
 use rusqlite::Connection;
 
 fn scratch(name: &str) -> PathBuf {
@@ -35,12 +36,12 @@ fn open_sets_wal_fk_and_memory_temp() {
     let dir = scratch("pragmas");
     let path = dir.join("forge.db");
     let store = SqliteStore::open(&path).expect("open");
-    assert_eq!(store.schema_version().expect("ver"), 3);
+    assert_eq!(store.schema_version().expect("ver"), 4);
     drop(store);
     let health = SqliteStore::inspect(&path).expect("inspect");
     assert_eq!(health.journal_mode, "wal");
     assert!(health.exists && health.quick_check_ok);
-    assert_eq!((health.schema_version, health.supported), (3, 3));
+    assert_eq!((health.schema_version, health.supported), (4, 4));
 }
 
 #[test]
@@ -67,7 +68,7 @@ fn open_refuses_newer_db_and_leaves_it_alone() {
         err,
         StoreError::TooNew {
             found: 42,
-            supported: 3
+            supported: 4
         }
     ));
     let health = SqliteStore::inspect(&path).expect("inspect");
@@ -202,6 +203,7 @@ fn start_turn(session: forge_core::SessionId) -> StartTurn {
         effort: Some(EffortLevel::try_from("low").expect("effort")),
         attachments: Vec::new(),
         approves_plan: None,
+        acp: None,
     }
 }
 
@@ -234,7 +236,7 @@ fn migrate_v2_adds_turns_and_kv() {
     }
 
     let store = SqliteStore::open(&path).expect("reopen");
-    assert_eq!(store.schema_version().expect("version"), 3);
+    assert_eq!(store.schema_version().expect("version"), 4);
     assert_eq!(store.kv_get("setup.done").expect("missing"), None);
     store.kv_set("setup.done", "yes").expect("set");
     assert_eq!(
@@ -299,7 +301,7 @@ fn store_turn_roundtrip_and_resume_token() {
     assert_eq!(store.turns(session.id).expect("turns").len(), 2);
     assert_eq!(
         store
-            .last_resume_token(session.id, EngineKind::Claude)
+            .last_resume_token(session.id, EngineKind::Claude, None)
             .expect("token")
             .as_ref()
             .map(ResumeToken::as_str),
@@ -307,7 +309,7 @@ fn store_turn_roundtrip_and_resume_token() {
     );
     assert_eq!(
         store
-            .last_resume_token(session.id, EngineKind::Codex)
+            .last_resume_token(session.id, EngineKind::Codex, None)
             .expect("other engine"),
         None
     );
@@ -405,6 +407,7 @@ fn head_input(lead: forge_core::SessionId, session: forge_core::SessionId) -> Ne
             engine: EngineKind::Codex,
             model: Some(ModelId::try_from("gpt-5.5").expect("model")),
             effort: Some(EffortLevel::try_from("medium").expect("effort")),
+            agent: None,
         },
         branch: Some("forge/head/h1-test-head".to_owned()),
         base_oid: Some("abc123".to_owned()),
@@ -431,7 +434,7 @@ fn migrate_v3_adds_heads_and_notices() {
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
 }
 
 #[test]
@@ -514,4 +517,173 @@ fn list_sessions_hides_head_sessions() {
             .expect("delivered")
             .is_empty()
     );
+}
+
+fn agent(id: &str) -> AgentId {
+    AgentId::try_from(id).expect("agent id")
+}
+
+fn finish(store: &SqliteStore, turn: forge_core::agent::TurnId, token: &str, at: i64) {
+    store
+        .end_turn(
+            turn,
+            &TurnCompletion {
+                outcome: TurnEnd::Completed { exit_code: None },
+                usage: TokenUsage::default(),
+                resume_token: Some(ResumeToken::new(token)),
+                checkpoint_ref: None,
+                ended_ms: at,
+            },
+        )
+        .expect("end turn");
+}
+
+#[test]
+fn resume_token_is_kept_per_agent() {
+    let store = SqliteStore::open_in_memory().expect("open");
+    let project = store
+        .upsert_project(Path::new("proj/acp"), "acp")
+        .expect("p");
+    let session = store.create_session(project.id, "acp").expect("s");
+    let acp_turn = |id: &str| StartTurn {
+        engine: EngineKind::Acp,
+        acp: Some(AcpSelection::new(agent(id))),
+        ..start_turn(session.id)
+    };
+
+    let opencode = store.begin_turn(&acp_turn("opencode"), 1_000).expect("oc");
+    assert_eq!(opencode.agent, Some(agent("opencode")));
+    finish(&store, opencode.id, "oc-1", 1_100);
+    let devin = store.begin_turn(&acp_turn("devin"), 1_200).expect("devin");
+    finish(&store, devin.id, "dv-1", 1_300);
+    let claude = store
+        .begin_turn(&start_turn(session.id), 1_400)
+        .expect("cl");
+    finish(&store, claude.id, "cl-1", 1_500);
+
+    let token = |engine, id: Option<&str>| {
+        let id = id.map(agent);
+        store
+            .last_resume_token(session.id, engine, id.as_ref())
+            .expect("token")
+            .map(|t| t.as_str().to_owned())
+    };
+    assert_eq!(
+        token(EngineKind::Acp, Some("opencode")).as_deref(),
+        Some("oc-1")
+    );
+    assert_eq!(
+        token(EngineKind::Acp, Some("devin")).as_deref(),
+        Some("dv-1")
+    );
+    assert_eq!(token(EngineKind::Acp, Some("cursor")), None);
+    assert_eq!(token(EngineKind::Acp, None), None);
+    assert_eq!(token(EngineKind::Claude, None).as_deref(), Some("cl-1"));
+    assert_eq!(token(EngineKind::Claude, Some("opencode")), None);
+
+    let agents: Vec<Option<AgentId>> = store
+        .turns(session.id)
+        .expect("turns")
+        .into_iter()
+        .map(|t| t.agent)
+        .collect();
+    assert_eq!(
+        agents,
+        vec![Some(agent("opencode")), Some(agent("devin")), None]
+    );
+}
+
+#[test]
+fn migration_moves_opencode_sessions_and_turns_to_acp() {
+    let dir = scratch("migrate-v4-acp");
+    let path = dir.join("forge.db");
+    let mut conn = Connection::open(&path).expect("raw");
+    assert_eq!(migrate(&mut conn, &MIGRATIONS[..3]).expect("v3"), 3);
+    conn.execute_batch(
+        r#"INSERT INTO projects (id, root, name, created_at_ms) VALUES (1, 'p', 'p', 1);
+           INSERT INTO sessions (id, project_id, title, created_at_ms, last_active_ms, settings_json) VALUES
+             (1, 1, 'oc', 1, 1, '{"engine":"opencode","model":"opencode-go/gpt-6-luna","effort":null,"mode":"plan","ask_model":null,"idle_timeout_s":null,"pair":null}'),
+             (2, 1, 'cu', 1, 1, '{"engine":"cursor_agent","model":null,"effort":null,"mode":"build","ask_model":null,"idle_timeout_s":null,"pair":null}'),
+             (3, 1, 'cl', 1, 1, '{"engine":"claude","model":"opus","effort":"high","mode":"build","ask_model":null,"idle_timeout_s":null,"pair":null}'),
+             (4, 1, 'df', 1, 1, '{}');
+           INSERT INTO turns (session_id, n, mode, engine, model, started_ms, ended_ms, outcome, resume_token) VALUES
+             (1, 1, 'plan', 'opencode', 'opencode-go/gpt-6-luna', 10, 20, '{"end":"completed","exit_code":0}', 'ses_oc'),
+             (2, 1, 'build', 'cursor_agent', NULL, 10, 20, '{"end":"completed","exit_code":0}', 'ses_cu'),
+             (3, 1, 'build', 'claude', 'opus', 10, 20, '{"end":"completed","exit_code":0}', 'ses_cl');
+           INSERT INTO heads (lead_session_id, session_id, slug, role, engine, created_ms) VALUES
+             (3, 4, 'h1-oc', 'worker', 'opencode', 30);"#,
+    )
+    .expect("v3 rows");
+    drop(conn);
+
+    let store = SqliteStore::open(&path).expect("open migrates");
+    assert_eq!(store.schema_version().expect("version"), 4);
+
+    let oc = store
+        .session_row(forge_core::SessionId(1))
+        .expect("oc")
+        .settings;
+    assert_eq!(oc.engine, EngineKind::Acp);
+    assert_eq!(oc.acp, Some(AcpSelection::new(agent("opencode"))));
+    assert_eq!(
+        oc.model.as_ref().map(ModelId::as_str),
+        Some("opencode-go/gpt-6-luna")
+    );
+    assert_eq!(oc.mode, AgentMode::Plan);
+    let cu = store
+        .session_row(forge_core::SessionId(2))
+        .expect("cu")
+        .settings;
+    assert_eq!(
+        (cu.engine, cu.agent()),
+        (EngineKind::Acp, Some(&agent("cursor")))
+    );
+    let cl = store
+        .session_row(forge_core::SessionId(3))
+        .expect("cl")
+        .settings;
+    assert_eq!((cl.engine, cl.acp), (EngineKind::Claude, None));
+    let df = store
+        .session_row(forge_core::SessionId(4))
+        .expect("df")
+        .settings;
+    assert_eq!(df, SessionSettings::default());
+
+    let turn = |id| {
+        store
+            .turns(forge_core::SessionId(id))
+            .expect("turns")
+            .remove(0)
+    };
+    let oc_turn = turn(1);
+    assert_eq!(
+        (oc_turn.engine, oc_turn.agent),
+        (EngineKind::Acp, Some(agent("opencode")))
+    );
+    let cu_turn = turn(2);
+    assert_eq!(
+        (cu_turn.engine, cu_turn.agent),
+        (EngineKind::Acp, Some(agent("cursor")))
+    );
+    let cl_turn = turn(3);
+    assert_eq!((cl_turn.engine, cl_turn.agent), (EngineKind::Claude, None));
+    assert_eq!(
+        store
+            .last_resume_token(
+                forge_core::SessionId(1),
+                EngineKind::Acp,
+                Some(&agent("opencode"))
+            )
+            .expect("token")
+            .as_ref()
+            .map(ResumeToken::as_str),
+        Some("ses_oc")
+    );
+
+    let head = store
+        .heads(forge_core::SessionId(3))
+        .expect("heads")
+        .remove(0);
+    assert_eq!(head.spec.engine, EngineKind::Acp);
+    assert_eq!(head.spec.agent, Some(agent("opencode")));
 }

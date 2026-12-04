@@ -9,3 +9,5 @@
 /.claude/worktrees/
 *.pdb
 .DS_Store
+/chrome for testing/
+/.app/

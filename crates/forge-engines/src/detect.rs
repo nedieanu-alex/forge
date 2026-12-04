@@ -21,38 +21,26 @@ pub const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 /// Largest shim file read for npm-pattern recognition.
 const MAX_SHIM_BYTES: u64 = 64 * 1024;
 
-/// One detected CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectedCli {
-    /// Which engine.
     pub kind: EngineKind,
-    /// The command name that resolved.
     pub command: &'static str,
-    /// How the program is executed.
     pub program: ResolvedProgram,
     /// Version text (first non-empty stdout line of the version probe).
     pub version: String,
-    /// When the detection ran.
     pub detected_at_ms: UnixMs,
 }
 
-/// What detection found and what failed.
 #[derive(Debug, Default)]
 pub struct DetectionReport {
-    /// Detected CLIs by engine.
     pub found: std::collections::BTreeMap<EngineKind, DetectedCli>,
-    /// Resolution or probe failures.
     pub failures: Vec<DetectionFailure>,
 }
 
-/// One engine that could not be detected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectionFailure {
-    /// Which engine.
     pub kind: EngineKind,
-    /// The command that was tried.
     pub command: &'static str,
-    /// Why it failed.
     pub reason: String,
 }
 
@@ -101,7 +89,6 @@ pub struct CliDetector {
 }
 
 impl CliDetector {
-    /// A detector reading the real process environment.
     pub fn new(fence: ProcessFence) -> Self {
         CliDetector {
             fence,
@@ -120,13 +107,11 @@ impl CliDetector {
         self
     }
 
-    /// Override the version-probe timeout. For tests.
     pub fn with_version_timeout(mut self, timeout: Duration) -> Self {
         self.version_timeout = timeout;
         self
     }
 
-    /// Detect every CLI in the registry.
     pub async fn detect_all(&mut self, registry: &CliRegistry) -> DetectionReport {
         let mut report = DetectionReport::default();
         for kind in registry.kinds() {
@@ -151,6 +136,18 @@ impl CliDetector {
     /// [`CliDetector::detect_all`] for failure reasons.
     pub async fn detect_one(&mut self, spec: &CliSpec) -> Option<DetectedCli> {
         self.detect_inner(spec).await.ok()
+    }
+
+    pub fn resolve_program(&self, command: &str) -> Option<ResolvedProgram> {
+        let path = Path::new(command);
+        let resolved = if path.is_absolute() {
+            resolve_file(path)?
+        } else if command.is_empty() || command.contains(['/', '\\', ':']) {
+            return None;
+        } else {
+            self.resolve(command)?
+        };
+        Some(self.unwrap_shim(resolved))
     }
 
     fn resolve(&self, command: &str) -> Option<ResolvedProgram> {
@@ -261,6 +258,26 @@ fn resolve_command_windows_pub(
     file_exists: &dyn Fn(&Path) -> bool,
 ) -> Option<ResolvedProgram> {
     crate::resolve::resolve_command_windows(command, path, pathext, file_exists)
+}
+
+#[cfg(windows)]
+fn resolve_file(file: &Path) -> Option<ResolvedProgram> {
+    let dir = file.parent()?;
+    let stem = file.file_stem()?.to_str()?;
+    let ext = file.extension()?.to_str()?;
+    resolve_command_windows_pub(
+        stem,
+        dir.as_os_str(),
+        OsStr::new(&format!(".{ext}")),
+        &|p: &Path| p.is_file(),
+    )
+}
+
+#[cfg(not(windows))]
+fn resolve_file(file: &Path) -> Option<ResolvedProgram> {
+    let dir = file.parent()?;
+    let name = file.file_name()?.to_str()?;
+    crate::resolve::resolve_command_unix(name, dir.as_os_str(), &is_executable_unix)
 }
 
 #[cfg(not(windows))]

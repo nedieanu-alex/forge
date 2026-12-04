@@ -1,4 +1,4 @@
-//! IDE right panel: the M3 Agent conversation or the Heads panel.
+//! IDE right panel: the Agent conversation or the Heads panel.
 
 use egui::{Align2, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
 use forge_core::agent::SessionStatus;
@@ -18,7 +18,6 @@ pub enum RightTab {
     Heads,
 }
 
-/// User actions emitted by the right panel.
 #[derive(Clone, Debug, Default)]
 pub struct RightPanelOutput {
     pub composer: Option<(SessionId, ComposerOutput)>,
@@ -177,6 +176,8 @@ fn agent_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState, rect: Rect) -
     let engines = state.engines.clone();
     let any_installed = state.any_engine_installed() || engines.is_empty();
     let heads = state.heads.get(&session_id).cloned();
+    let model_updates = state.model_updates;
+    let lists = state.agent_lists.clone();
     if let Some(session_ui) = state.selected_ui() {
         let composer = show_composer(
             &mut composer_ui,
@@ -184,6 +185,8 @@ fn agent_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState, rect: Rect) -
             &row,
             session_ui,
             &engines,
+            model_updates,
+            &lists,
             any_installed,
             focus,
             heads.as_ref(),
@@ -193,7 +196,6 @@ fn agent_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState, rect: Rect) -
     output
 }
 
-/// Draw the right panel into `rect`.
 pub fn show_right_panel(
     ui: &mut Ui,
     theme: &Theme,

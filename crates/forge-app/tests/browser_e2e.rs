@@ -221,6 +221,7 @@ fn start_build(session: SessionId, prompt: &str) -> StartTurn {
         effort: None,
         attachments: Vec::new(),
         approves_plan: None,
+        acp: None,
     }
 }
 
@@ -301,7 +302,10 @@ impl TurnDriver for FakeDriver {
                 installed: true,
                 version: Some("1".into()),
                 capabilities: CAPS,
+                models: Vec::new(),
+                models_source: None,
                 model_choices: Vec::new(),
+                acp: None,
             }]
         })
     }

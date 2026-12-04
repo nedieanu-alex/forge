@@ -33,15 +33,12 @@ use crate::transcript::{TranscriptAction, show_transcript};
 /// Below this width the Heads pane collapses so the transcript keeps a usable minimum.
 const RIGHT_PANEL_BREAKPOINT: f32 = 1180.0;
 
-/// The three apps in the title bar's switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AppKind {
     /// The IDE / agent workspace.
     #[default]
     Code,
-    /// The SEO app.
     Seo,
-    /// The automations app.
     Automations,
 }
 
@@ -49,7 +46,6 @@ impl AppKind {
     /// Every app, in title-bar order.
     pub const ALL: [AppKind; 3] = [AppKind::Code, AppKind::Seo, AppKind::Automations];
 
-    /// The label shown in the app switch.
     pub fn label(self) -> &'static str {
         match self {
             AppKind::Code => copy::APP_CODE,
@@ -58,7 +54,6 @@ impl AppKind {
         }
     }
 
-    /// The calm empty-state copy for apps that are not built yet.
     pub fn empty_state(self) -> &'static str {
         match self {
             AppKind::Code => copy::EMPTY_CODE,
@@ -68,24 +63,18 @@ impl AppKind {
     }
 }
 
-/// What the shell reports back after a frame.
 #[derive(Clone, Copy, Debug)]
 pub struct ShellOutput {
-    /// Title bar geometry.
     pub title_bar: TitleBarOutput,
-    /// The app that is active after this frame.
     pub app: AppKind,
     /// Sessions pane geometry, absent when hidden.
     pub left: Option<egui::Rect>,
-    /// Transcript/workspace geometry.
     pub center: egui::Rect,
     /// Heads pane geometry, absent when hidden.
     pub right: Option<egui::Rect>,
-    /// Status bar geometry.
     pub status_bar: egui::Rect,
 }
 
-/// Top-level UI state.
 pub struct Shell {
     theme: Theme,
     app: AppKind,
@@ -102,16 +91,15 @@ pub struct Shell {
     port: Option<Box<dyn AgentPort>>,
     browser_port: Option<Box<dyn BrowserPort>>,
     browser: Option<BrowserPane>,
+    /// The browser pane while it is closed: reopening keeps its tabs, notices and frames and
+    /// asks for a fresh view instead of starting from "Connecting…".
+    browser_hidden: Option<BrowserPane>,
     filter: String,
-    /// The project menu's "Open folder…" was clicked this frame.
     open_folder_clicked: bool,
-    /// The composer's "Attach file…" was clicked.
     attach_clicked: bool,
     /// A turn approval that should go out once: (session, plan turn n).
     pending_approve: Option<(SessionId, u32)>,
-    /// The install dialog's "Choose folder…" was clicked this frame.
     index_dest_clicked: bool,
-    /// The browser install dialog's "Choose folder…" was clicked this frame.
     browser_dest_clicked: bool,
     /// Sample-screenshot hook: keep the index chip popup open every frame.
     sample_index_popup: bool,
@@ -120,7 +108,6 @@ pub struct Shell {
     draft: DraftSession,
 }
 
-/// A not-yet-created session: its composer text, attachments and settings.
 #[derive(Default)]
 struct DraftSession {
     ui: crate::agent::state::SessionUi,
@@ -174,6 +161,7 @@ impl Shell {
             port: None,
             browser_port: None,
             browser: None,
+            browser_hidden: None,
             filter: String::new(),
             open_folder_clicked: false,
             attach_clicked: false,
@@ -236,7 +224,6 @@ impl Shell {
         }
     }
 
-    /// The active theme.
     pub fn theme(&self) -> &Theme {
         &self.theme
     }
@@ -264,6 +251,11 @@ impl Shell {
     /// The active Code layout, for tests and the screenshot harness.
     pub fn layout_mode(&self) -> LayoutMode {
         self.mode
+    }
+
+    /// Show or hide the left panel, as the title bar's layout button does.
+    pub fn set_left_panel_visible(&mut self, visible: bool) {
+        self.left_visible = visible;
     }
 
     /// Switch the Code layout, persisting it for the current project.
@@ -414,7 +406,6 @@ impl Shell {
         }
     }
 
-    /// The start folder for the install destination picker.
     pub fn index_picker_start(&self) -> Option<PathBuf> {
         self.state
             .index
@@ -488,7 +479,6 @@ impl Shell {
             && ctx.input(|input| input.viewport_rect().width()) >= RIGHT_PANEL_BREAKPOINT
     }
 
-    /// Draw one frame into the root `ui`.
     pub fn show(&mut self, ui: &mut Ui) -> ShellOutput {
         self.drain_port();
         self.drain_browser_port(ui.ctx());
@@ -562,17 +552,14 @@ impl Shell {
         }
         if title.browser_clicked {
             if self.browser.is_some() {
-                if let (Some(pane), Some(port)) =
-                    (self.browser.as_ref(), self.browser_port.as_mut())
-                    && let Some(tab) = pane.subscribed_tab
-                {
-                    port.unsubscribe(tab);
-                }
-                self.browser = None;
+                self.hide_browser();
             } else if self.sample_mode {
                 self.browser = Some(BrowserPane::sample());
             } else {
-                self.browser = Some(BrowserPane::new());
+                let mut pane = self.browser_hidden.take().unwrap_or_default();
+                pane.refresh_view();
+                pane.project_open = self.state.project.is_some();
+                self.browser = Some(pane);
                 if let (Some(pane), Some(port), Some(project)) = (
                     self.browser.as_mut(),
                     self.browser_port.as_mut(),
@@ -582,6 +569,13 @@ impl Shell {
                     port.view(project);
                 }
             }
+        }
+        if title.branch_clicked {
+            // The branch chip opens source control, in the IDE where that panel lives.
+            self.hide_browser();
+            self.mode = LayoutMode::Ide;
+            self.left_visible = true;
+            self.ide.show_source_control();
         }
         if title.dev_clicked
             && self.mode == LayoutMode::Ide
@@ -783,6 +777,18 @@ impl Shell {
         }
     }
 
+    /// Close the browser view, keeping its state for the next open.
+    fn hide_browser(&mut self) {
+        if let (Some(pane), Some(port)) = (self.browser.as_mut(), self.browser_port.as_mut())
+            && let Some(tab) = pane.subscribed_tab.take()
+        {
+            port.unsubscribe(tab);
+        }
+        if let Some(pane) = self.browser.take() {
+            self.browser_hidden = Some(pane);
+        }
+    }
+
     fn apply_browser_output(&mut self, output: BrowserOutput) {
         for action in output.actions {
             match action {
@@ -802,11 +808,26 @@ impl Shell {
                     }
                 }
                 BrowserAction::OpenUserTab => {
-                    if let (Some(port), Some(project)) = (
+                    match (
                         self.browser_port.as_mut(),
                         self.state.project.as_ref().map(|project| project.id),
                     ) {
-                        port.open_user_tab(project, None);
+                        (Some(port), Some(project)) => {
+                            port.open_user_tab(project, None);
+                        }
+                        (port, project) => {
+                            let why = if project.is_none() {
+                                "Couldn't open a tab: open a project first."
+                            } else if port.is_none() {
+                                "Couldn't open a tab: not connected to the Forge daemon."
+                            } else {
+                                "Couldn't open a tab."
+                            };
+                            tracing::warn!(why, "browser + did nothing");
+                            if let Some(pane) = &mut self.browser {
+                                pane.blocked_notice = Some(why.to_owned());
+                            }
+                        }
                     }
                 }
                 BrowserAction::CloseTab { tab } => {
@@ -1051,11 +1072,15 @@ impl Shell {
         for action in output.actions {
             match action {
                 IdeAction::OpenFile(_) => {
-                    // S4 owns opening editor buffers; the placeholder tab is already open.
+                    // The IDE opened the file before reporting it.
                 }
                 IdeAction::OpenFolder => self.open_folder_clicked = true,
                 IdeAction::SwitchToAgentic => {
                     self.mode = LayoutMode::Agentic;
+                    self.save_project_layout();
+                }
+                IdeAction::ShowLeftPanel => {
+                    self.left_visible = true;
                     self.save_project_layout();
                 }
             }
@@ -1149,7 +1174,6 @@ impl Shell {
 
     fn center_panel(&mut self, ui: &mut Ui) {
         let c = self.theme.colors;
-        // Separator under the title bar.
         let top = ui.cursor().top();
         ui.painter().hline(
             ui.available_rect_before_wrap().x_range(),
@@ -1159,8 +1183,12 @@ impl Shell {
 
         if self.browser.is_some() {
             let theme = self.theme;
+            let project_open = self.sample_mode || self.state.project.is_some();
             let output = match self.browser.as_mut() {
-                Some(pane) => show_browser(ui, &theme, pane),
+                Some(pane) => {
+                    pane.project_open = project_open;
+                    show_browser(ui, &theme, pane)
+                }
                 None => BrowserOutput::default(),
             };
             self.apply_browser_output(output);
@@ -1240,7 +1268,8 @@ impl Shell {
                 );
                 // Canvas: a pair session shows the pair chips only; a solo one its engine.
                 if row.settings.pair.is_none() {
-                    let chip = crate::composer::engine_chip_label(&row.settings);
+                    let chip =
+                        crate::composer::engine_chip_label(&row.settings, &self.state.engines);
                     Frame::new()
                         .fill(c.surface)
                         .stroke(Stroke::new(1.0, c.border_strong))
@@ -1323,7 +1352,6 @@ impl Shell {
             return;
         }
 
-        // Transcript, then composer pinned to the bottom.
         let composer_height = 128.0;
         let transcript_rect = egui::Rect::from_min_max(
             ui.cursor().min,
@@ -1373,7 +1401,6 @@ impl Shell {
             self.pending_approve = Some((session_id, turn));
         }
 
-        // Composer pinned at the bottom of the centre pane.
         let composer_rect = egui::Rect::from_min_max(
             egui::pos2(
                 ui.max_rect().left(),
@@ -1408,6 +1435,8 @@ impl Shell {
         let any_installed = self.state.any_engine_installed() || engines.is_empty();
         let heads = self.state.heads.get(&session_id).cloned();
         let mut output = ComposerOutput::default();
+        let model_updates = self.state.model_updates;
+        let lists = self.state.agent_lists.clone();
         if let Some(session_ui) = self.state.selected_ui() {
             output = show_composer(
                 &mut composer_ui,
@@ -1415,6 +1444,8 @@ impl Shell {
                 &row,
                 session_ui,
                 &engines,
+                model_updates,
+                &lists,
                 any_installed,
                 focus,
                 heads.as_ref(),
@@ -1490,11 +1521,17 @@ impl Shell {
             &row,
             &mut self.draft.ui,
             &engines,
+            self.state.model_updates,
+            &self.state.agent_lists,
             any_installed,
             focus,
             None,
         );
         // The session menu (rename, delete, …) has no session to act on yet: ignored.
+        if let Some(on) = output.model_updates {
+            self.set_model_updates(on);
+        }
+        self.agent_requests(&output.agent_requests);
         if let Some(path) = output.remove_attachment {
             self.draft.ui.attachments.retain(|p| p != &path);
         }
@@ -1565,7 +1602,41 @@ impl Shell {
         }
     }
 
+    /// The picker's "Update model lists" switch: show the new state at once and tell the
+    /// daemon, which answers with the refreshed lists.
+    fn set_model_updates(&mut self, on: bool) {
+        self.state.model_updates = on;
+        if let Some(port) = &mut self.port {
+            port.set_model_updates(on);
+        }
+    }
+
+    fn agent_requests(&mut self, requests: &[crate::composer::AgentRequest]) {
+        let Some(port) = &mut self.port else {
+            return;
+        };
+        let project = self.state.project.as_ref().map(|project| project.id);
+        for request in requests {
+            match request {
+                crate::composer::AgentRequest::ReadOptions(agent) => {
+                    let command = port.read_agent_options(agent.clone(), project);
+                    self.state.agent_lists.track_read(command, agent.clone());
+                }
+                crate::composer::AgentRequest::Add(agent) => {
+                    port.add_agent(agent.clone());
+                }
+                crate::composer::AgentRequest::Remove(agent) => {
+                    port.remove_agent(agent.clone());
+                }
+            }
+        }
+    }
+
     fn apply_composer_output(&mut self, session_id: SessionId, output: ComposerOutput) {
+        if let Some(on) = output.model_updates {
+            self.set_model_updates(on);
+        }
+        self.agent_requests(&output.agent_requests);
         if output.menu != crate::sessions::SessionMenuOutput::default() {
             self.apply_sessions_output(SessionsOutput {
                 menu: output.menu.clone(),

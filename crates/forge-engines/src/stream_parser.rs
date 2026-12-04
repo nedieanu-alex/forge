@@ -13,16 +13,13 @@ pub trait StreamParser: Send + 'static {
     fn finish(&mut self) -> Result<Vec<EngineEvent>, ParseError>;
 }
 
-/// Builds a fresh parser for one turn.
 pub type ParserFactory = fn() -> Box<dyn StreamParser>;
 
-/// A parse failure at the stream boundary.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct ParseError(pub(crate) String);
 
 impl ParseError {
-    /// Wrap a message.
     pub fn new(message: impl Into<String>) -> Self {
         ParseError(message.into())
     }

@@ -10,10 +10,11 @@ pub fn parser_for(kind: EngineKind) -> Option<ParserFactory> {
     match kind {
         EngineKind::Claude => Some(|| Box::new(crate::parse_claude::ClaudeParser::new())),
         EngineKind::Codex => Some(|| Box::new(crate::parse_codex::CodexParser::new())),
-        EngineKind::CursorAgent => {
-            Some(|| Box::new(crate::parse_cursor_agent::CursorAgentParser::new()))
-        }
-        EngineKind::Opencode => Some(|| Box::new(crate::parse_opencode::OpencodeParser::new())),
-        EngineKind::AnthropicApi | EngineKind::OpenAiApi | EngineKind::Ollama => None,
+        EngineKind::CursorAgent
+        | EngineKind::Opencode
+        | EngineKind::AnthropicApi
+        | EngineKind::OpenAiApi
+        | EngineKind::Ollama
+        | EngineKind::Acp => None,
     }
 }

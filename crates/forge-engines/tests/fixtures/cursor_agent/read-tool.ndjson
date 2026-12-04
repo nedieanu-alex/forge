@@ -1,6 +1,0 @@
-{"type":"system","subtype":"init","session_id":"chat-synthetic-read","model":"composer-1","cwd":"G:\\Forge"}
-{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Read hello.txt"}]}}
-{"type":"tool_call","subtype":"started","call_id":"call-read-1","tool_call":{"readToolCall":{"args":{"path":"G:\\Forge\\hello.txt"}}}}
-{"type":"tool_call","subtype":"completed","call_id":"call-read-1","tool_call":{"readToolCall":{"args":{"path":"G:\\Forge\\hello.txt"},"result":{"success":{"content":"hello world\n","totalLines":1}}}}}
-{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The first word is **hello**."}]}}
-{"type":"result","subtype":"success","session_id":"chat-synthetic-read","result":"The first word is **hello**.","duration_ms":1204}

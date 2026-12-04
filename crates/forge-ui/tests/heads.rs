@@ -21,6 +21,7 @@ fn spec() -> EngineSpec {
         engine: EngineKind::Codex,
         model: None,
         effort: forge_core::agent::EffortLevel::try_from("medium").ok(),
+        agent: None,
     }
 }
 

@@ -190,7 +190,7 @@ pub fn browser_call_from_tool(name: &str, arguments: Value) -> Result<BrowserCal
             let args: DeviceArgs = parse_args(arguments)?;
             let preset = serde_json::from_value::<DevicePreset>(Value::String(args.preset))
                 .map_err(|err| ToolError::new(format!("invalid device preset: {err}")))?;
-            Ok(BrowserCall::SetDevice(preset))
+            Ok(BrowserCall::SetDevice { preset })
         }
         "browser_sign_in" => {
             let args: SignInArgs = parse_args(arguments)?;

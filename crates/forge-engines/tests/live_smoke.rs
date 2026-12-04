@@ -23,7 +23,6 @@ fn cheap_model(kind: EngineKind) -> Option<String> {
     match kind {
         EngineKind::Claude => Some("claude-haiku-4-5-20251001".to_string()),
         EngineKind::Codex => Some("gpt-5.6-luna".to_string()),
-        EngineKind::Opencode => Some("opencode/nemotron-3.5-lightning-free".to_string()),
         _ => None,
     }
 }
@@ -47,6 +46,7 @@ fn request(kind: EngineKind, prompt: &str, resume: Option<ResumeToken>) -> TurnR
             ceiling: Duration::from_secs(240),
             kill_grace: Duration::from_secs(2),
         },
+        acp: None,
     }
 }
 
@@ -224,16 +224,4 @@ async fn live_smoke_claude() {
 #[ignore = "live: runs the real codex CLI and costs tokens"]
 async fn live_smoke_codex() {
     smoke(EngineKind::Codex).await;
-}
-
-#[tokio::test]
-#[ignore = "live: runs the real cursor-agent CLI and costs tokens"]
-async fn live_smoke_cursor_agent() {
-    smoke(EngineKind::CursorAgent).await;
-}
-
-#[tokio::test]
-#[ignore = "live: runs the real opencode CLI and costs tokens"]
-async fn live_smoke_opencode() {
-    smoke(EngineKind::Opencode).await;
 }

@@ -7,13 +7,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::ProjectId;
 
-/// Which index backend is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IndexKind {
     /// No backend is installed or enabled.
     None,
-    /// The external CodeGraph binary.
     CodeGraph,
 }
 
@@ -23,7 +21,6 @@ pub enum IndexKind {
 pub struct RepoRoot(PathBuf);
 
 impl RepoRoot {
-    /// Validate and canonicalize a repository root.
     pub fn new(path: impl Into<PathBuf>) -> Result<Self, InvalidIndexInput> {
         let path = path.into();
         if !path.is_absolute() {
@@ -40,12 +37,10 @@ impl RepoRoot {
         Ok(RepoRoot(canonical))
     }
 
-    /// The canonical root path.
     pub fn path(&self) -> &Path {
         &self.0
     }
 
-    /// Consume the root and return its path.
     pub fn into_path(self) -> PathBuf {
         self.0
     }
@@ -65,9 +60,7 @@ impl<'de> Deserialize<'de> for RepoRoot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum IndexPhase {
-    /// No backend is installed.
     NotInstalled,
-    /// Automatic indexing is off.
     Off,
     /// Work is accepted but waiting for the single worker.
     Queued,
@@ -76,16 +69,12 @@ pub enum IndexPhase {
         /// Percent complete when the backend reports one.
         pct: Option<u8>,
     },
-    /// The index is ready.
     Ready {
-        /// Indexed file count.
         files: u32,
-        /// Indexed symbol count.
         symbols: u32,
         /// Last successful sync, unix milliseconds.
         synced_ms: i64,
     },
-    /// Incremental sync is running.
     Syncing {
         /// Indexed file count known before the sync.
         files: u32,
@@ -97,7 +86,6 @@ pub enum IndexPhase {
     },
     /// The last build or sync failed. Sticky until refresh or a changed fingerprint.
     Failed {
-        /// Short user-readable failure.
         message: String,
     },
 }
@@ -105,13 +93,9 @@ pub enum IndexPhase {
 /// Daemon-wide index status for the status chip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexView {
-    /// Active backend kind.
     pub backend: IndexKind,
-    /// Backend version when installed.
     pub version: Option<String>,
-    /// Whether automatic indexing is enabled.
     pub auto: bool,
-    /// Per-project phases.
     pub projects: Vec<(ProjectId, IndexPhase)>,
 }
 
@@ -121,10 +105,8 @@ pub struct IndexView {
 pub struct ExploreQuery(String);
 
 impl ExploreQuery {
-    /// Longest accepted query in bytes.
     pub const MAX_LEN: usize = 2_000;
 
-    /// Validate a query.
     pub fn new(text: impl Into<String>) -> Result<Self, InvalidIndexInput> {
         let text = text.into();
         if text.is_empty() {
@@ -139,12 +121,10 @@ impl ExploreQuery {
         Ok(ExploreQuery(text))
     }
 
-    /// The query text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// Consume the query and return its text.
     pub fn into_string(self) -> String {
         self.0
     }
@@ -180,7 +160,6 @@ impl<'de> Deserialize<'de> for ExploreQuery {
 pub const EXPLORE_TEXT_CAP_BYTES: usize = 64 * 1024;
 const TRUNCATED_NOTICE: &str = "\n… index answer truncated to 64 KiB\n";
 
-/// One explore answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Explored {
     /// Answer text, capped at [`EXPLORE_TEXT_CAP_BYTES`].
@@ -206,12 +185,9 @@ impl Explored {
     }
 }
 
-/// Static MCP-tool description of a backend's explore operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExploreTool {
-    /// Tool name agents see.
     pub name: String,
-    /// Tool description agents see.
     pub description: String,
 }
 
@@ -226,7 +202,6 @@ impl ExploreTool {
 }
 
 impl IndexKind {
-    /// Static explore-tool metadata for this backend, when it has one.
     pub fn explore_tool(self) -> Option<ExploreTool> {
         match self {
             IndexKind::None => None,
@@ -238,7 +213,6 @@ impl IndexKind {
 /// What an install would download and where it would put it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallPlan {
-    /// Pinned backend version.
     pub version: String,
     /// Exact download URL.
     pub url: String,
@@ -250,20 +224,15 @@ pub struct InstallPlan {
     pub sha256: String,
 }
 
-/// One index operation requested over IPC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "index_op", rename_all = "snake_case")]
 pub enum IndexCall {
-    /// Read daemon-wide status.
     Status,
     /// Plan an install without network or disk writes.
     InstallPlan {
-        /// User-chosen install parent folder.
         dest: PathBuf,
     },
-    /// Install the pinned backend.
     Install {
-        /// User-chosen install parent folder.
         dest: PathBuf,
         /// Version the user was shown; must match the pin.
         version: String,
@@ -272,78 +241,54 @@ pub enum IndexCall {
     },
     /// Refresh one project. `full` rebuilds instead of incremental sync.
     Refresh {
-        /// Project to refresh.
         project: ProjectId,
-        /// Whether this is a full rebuild.
         full: bool,
     },
-    /// Turn automatic indexing on or off.
     SetAuto {
-        /// New automatic-indexing state.
         auto: bool,
     },
     /// Explore the project index. The project is supplied by the caller's capability, not here.
     Explore {
-        /// Query text.
         query: ExploreQuery,
     },
 }
 
-/// Successful index answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "index_r", rename_all = "snake_case")]
 pub enum IndexReply {
-    /// Daemon-wide status.
     View {
-        /// The status view.
         view: IndexView,
     },
-    /// Install plan.
     Plan {
-        /// The install plan.
         plan: InstallPlan,
     },
-    /// Install completed.
     Installed {
-        /// The status after install.
         view: IndexView,
     },
-    /// Explore answer.
     Explored {
-        /// The answer.
         explored: Explored,
     },
     /// Mutation accepted.
     Ok,
 }
 
-/// Domain failures an index caller can act on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
-#[serde(tag = "index_error", rename_all = "snake_case")]
+// Adjacent tagging: an internally tagged enum cannot carry `Refused(String)` (D132).
+#[serde(tag = "index_error", content = "detail", rename_all = "snake_case")]
 pub enum IndexError {
-    /// No backend is installed.
     #[error("the code index is not installed")]
     NotInstalled,
-    /// The index is being built.
     #[error("the index is being built")]
     Building,
-    /// The index service is busy.
     #[error("the index service is busy")]
     Busy,
-    /// Validation or policy refused the call.
     #[error("{0}")]
     Refused(String),
-    /// The backend failed.
     #[error("index backend: {0}")]
     Backend(String),
     /// File or network IO failed.
     #[error("{path}: {message}")]
-    Io {
-        /// Path involved in the failure.
-        path: PathBuf,
-        /// IO error text.
-        message: String,
-    },
+    Io { path: PathBuf, message: String },
 }
 
 impl IndexError {
@@ -356,7 +301,6 @@ impl IndexError {
     }
 }
 
-/// Validation failure for a newtype constructor.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct InvalidIndexInput(String);
@@ -379,6 +323,25 @@ impl Serialize for InvalidIndexInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// String-carrying index errors must serialize across IPC (D132).
+    #[test]
+    fn index_errors_cross_the_wire() {
+        let errors = [
+            IndexError::NotInstalled,
+            IndexError::Refused("no".into()),
+            IndexError::Backend("failed".into()),
+        ];
+        for error in errors {
+            let json = serde_json::to_string(&error).expect("serialize error");
+            let back: IndexError = serde_json::from_str(&json).expect("deserialize error");
+            assert_eq!(back, error);
+        }
+        assert_eq!(
+            serde_json::to_string(&IndexError::Busy).expect("serialize"),
+            r#"{"index_error":"busy"}"#
+        );
+    }
 
     #[test]
     fn explore_query_rejects_empty_and_nul() {

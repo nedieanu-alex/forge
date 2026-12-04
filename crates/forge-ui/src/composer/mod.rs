@@ -1,6 +1,7 @@
 //! The composer: status slot, text area, attachment chips, engine/model/effort pickers,
 //! mode switch, context ring and the Send ↔ Stop button.
 
+pub mod agent_picker;
 pub mod pair;
 
 use std::path::PathBuf;
@@ -9,23 +10,27 @@ use egui::{
     Color32, CornerRadius, Frame, Key, Margin, Pos2, RichText, Sense, Stroke, StrokeKind, Ui, vec2,
 };
 
+use forge_core::acp::{AgentId, ConfigOption, UserAgent};
 use forge_core::agent::{AgentMode, SessionRow, SessionSettings};
-use forge_core::engine::EngineKind;
 use forge_core::ipc::EngineInfo;
 
 use crate::agent::state::{
-    SessionUi, StatusSlot, context_window_tokens, effort_levels, hydra_status_text, status_slot,
+    AgentLists, SessionUi, StatusSlot, context_window_tokens, hydra_status_text, status_slot,
 };
 use crate::heads::model::HeadsModel;
 use crate::sessions::{SessionMenuOutput, session_menu_contents};
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
-/// What the composer asks the shell to do after a frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentRequest {
+    ReadOptions(AgentId),
+    Add(UserAgent),
+    Remove(AgentId),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ComposerOutput {
-    /// Send the draft as a turn.
     pub send: bool,
-    /// Stop the running turn.
     pub stop: bool,
     /// Interrupt the lead turn and every running head.
     pub stop_all: bool,
@@ -35,18 +40,18 @@ pub struct ComposerOutput {
     pub settings: Option<SessionSettings>,
     /// The user asked to attach a file (shell opens the picker).
     pub attach_file: bool,
-    /// Remove this attachment.
     pub remove_attachment: Option<PathBuf>,
     /// Session-menu actions from the composer overflow button.
     pub menu: SessionMenuOutput,
+    /// The user flipped the picker's "Update model lists" switch.
+    pub model_updates: Option<bool>,
+    pub agent_requests: Vec<AgentRequest>,
 }
 
 /// What Enter does inside the composer's text area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnterAction {
-    /// Send the draft.
     Send,
-    /// Insert a newline.
     Newline,
 }
 
@@ -64,21 +69,9 @@ pub fn send_button_is_stop(ui: &SessionUi) -> bool {
     ui.running_turn.is_some()
 }
 
-fn engine_display_name(kind: EngineKind) -> &'static str {
-    match kind {
-        EngineKind::Claude => "Claude",
-        EngineKind::Codex => "Codex",
-        EngineKind::CursorAgent => "Cursor",
-        EngineKind::Opencode => "opencode",
-        EngineKind::AnthropicApi => "Anthropic API",
-        EngineKind::OpenAiApi => "OpenAI API",
-        EngineKind::Ollama => "Ollama",
-    }
-}
-
 /// The engine/model chip label, single-engine style per §6.9.
-pub fn engine_chip_label(settings: &SessionSettings) -> String {
-    let engine = engine_display_name(settings.engine);
+pub fn engine_chip_label(settings: &SessionSettings, engines: &[EngineInfo]) -> String {
+    let engine = agent_picker::agent_short_name(engines, settings.engine, settings.agent());
     match &settings.model {
         Some(model) => format!("{} · {}", engine, model.as_str()),
         None => engine.to_owned(),
@@ -91,17 +84,20 @@ fn chip(
     label: &str,
     enabled: bool,
     dot: Option<Color32>,
+    max_width: f32,
 ) -> egui::Response {
     let c = theme.colors;
-    let text = RichText::new(label)
-        .size(theme.text.chip)
-        .color(if enabled { c.text_2 } else { c.text_disabled });
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        egui::FontId::new(theme.text.chip, egui::FontFamily::Proportional),
-        if enabled { c.text_2 } else { c.text_disabled },
-    );
+    let colour = if enabled { c.text_2 } else { c.text_disabled };
     let dot_w = dot.map_or(0.0, |_| theme.sizes.chip_dot_small + 4.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        label.to_owned(),
+        font_regular(theme.text.chip),
+        colour,
+    );
+    if max_width.is_finite() {
+        job.wrap = egui::text::TextWrapping::truncate_at_width((max_width - dot_w - 14.0).max(0.0));
+    }
+    let galley = ui.painter().layout_job(job);
     let width = galley.size().x + dot_w + 14.0;
     let height = theme.sizes.small_btn;
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
@@ -126,15 +122,17 @@ fn chip(
         );
         x += theme.sizes.chip_dot_small + 4.0;
     }
-    let _ = text;
-    ui.painter().text(
-        Pos2::new(x, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        font_regular(theme.text.chip),
-        if enabled { c.text_2 } else { c.text_disabled },
+    let elided = galley.elided;
+    ui.painter().galley(
+        Pos2::new(x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        colour,
     );
-    response
+    if elided {
+        response.on_hover_text(label)
+    } else {
+        response
+    }
 }
 
 /// Responsive footer plan for the composer. The IDE right panel is narrower than the
@@ -143,7 +141,6 @@ fn chip(
 pub struct ComposerFooterLayout {
     /// Use compact chip and segmented-control labels/padding.
     pub compact: bool,
-    /// Show the placeholder Agent chip.
     pub show_agent: bool,
 }
 
@@ -156,19 +153,218 @@ pub fn composer_footer_layout(width: f32) -> ComposerFooterLayout {
     }
 }
 
+struct ModeEntry {
+    label: String,
+    hover: Option<String>,
+    active: bool,
+}
+
+struct Modes {
+    agent: Option<ConfigOption>,
+    entries: Vec<ModeEntry>,
+}
+
+const FORGE_MODES: [(AgentMode, &str); 3] = [
+    (AgentMode::Build, "Build"),
+    (AgentMode::Plan, "Plan"),
+    (AgentMode::Ask, "Ask"),
+];
+
+fn mode_entries(engines: &[EngineInfo], settings: &SessionSettings) -> Modes {
+    let agent = settings
+        .pair
+        .is_none()
+        .then(|| agent_picker::mode_option(agent_picker::session_engine(engines, settings)))
+        .flatten()
+        .cloned();
+    let entries = match &agent {
+        Some(option) => {
+            let active =
+                agent_picker::active_mode(option, settings).map(|value| value.value.clone());
+            option
+                .values
+                .iter()
+                .map(|value| ModeEntry {
+                    label: agent_picker::mode_label(&value.name).to_owned(),
+                    hover: Some(
+                        value
+                            .description
+                            .clone()
+                            .unwrap_or_else(|| value.name.clone()),
+                    ),
+                    active: active.as_deref() == Some(value.value.as_str()),
+                })
+                .collect()
+        }
+        None => FORGE_MODES
+            .iter()
+            .map(|(mode, label)| ModeEntry {
+                label: (*label).to_owned(),
+                hover: None,
+                active: settings.mode == *mode,
+            })
+            .collect(),
+    };
+    Modes { agent, entries }
+}
+
+fn pick_mode(
+    modes: &Modes,
+    index: usize,
+    settings: &mut SessionSettings,
+    output: &mut ComposerOutput,
+) {
+    match &modes.agent {
+        Some(option) => {
+            if let Some(value) = option.values.get(index) {
+                agent_picker::pick_agent_mode(settings, option, value);
+                output.settings_changed = true;
+            }
+        }
+        None => {
+            if let Some((mode, _)) = FORGE_MODES.get(index) {
+                settings.mode = *mode;
+                output.settings_changed = true;
+            }
+        }
+    }
+}
+
+fn segment_min_width(compact: bool) -> f32 {
+    if compact { 30.0 } else { 40.0 }
+}
+
+fn segment_width(ui: &Ui, theme: &Theme, modes: &Modes, compact: bool) -> f32 {
+    let padding = ui.spacing().button_padding.x;
+    let buttons: f32 = modes
+        .entries
+        .iter()
+        .map(|entry| {
+            let text = ui.painter().layout_no_wrap(
+                entry.label.clone(),
+                font_medium(theme.text.chip),
+                theme.colors.text_strong,
+            );
+            (text.size().x + 2.0 * padding).max(segment_min_width(compact))
+        })
+        .sum();
+    let gaps = 2.0 * modes.entries.len().saturating_sub(1) as f32;
+    buttons + gaps + 6.0
+}
+
+fn mode_menu_label(modes: &Modes) -> String {
+    let active = modes
+        .entries
+        .iter()
+        .find(|entry| entry.active)
+        .or_else(|| modes.entries.first())
+        .map_or("Mode", |entry| entry.label.as_str());
+    format!("{active} ⌄")
+}
+
+fn mode_menu(
+    ui: &mut Ui,
+    theme: &Theme,
+    modes: &Modes,
+    settings: &mut SessionSettings,
+    output: &mut ComposerOutput,
+) {
+    let c = theme.colors;
+    let button = chip(
+        ui,
+        theme,
+        &mode_menu_label(modes),
+        true,
+        None,
+        f32::INFINITY,
+    );
+    egui::Popup::menu(&button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .gap(theme.space.s4)
+        .frame(crate::sessions::popup_frame(theme))
+        .show(|ui| {
+            for (index, entry) in modes.entries.iter().enumerate() {
+                let text = RichText::new(&entry.label)
+                    .font(if entry.active {
+                        font_medium(theme.text.dense)
+                    } else {
+                        font_regular(theme.text.dense)
+                    })
+                    .color(if entry.active {
+                        c.text_strong
+                    } else {
+                        c.text_2
+                    });
+                let item = ui.add(
+                    egui::Button::new(text)
+                        .fill(if entry.active {
+                            c.border_strong
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(theme.radii.r6)),
+                );
+                let item = match &entry.hover {
+                    Some(hover) => item.on_hover_text(hover),
+                    None => item,
+                };
+                if item.clicked() {
+                    if !entry.active {
+                        pick_mode(modes, index, settings, output);
+                    }
+                    egui::Popup::close_all(ui.ctx());
+                }
+            }
+        });
+}
+
+fn right_group_width(ui: &Ui, theme: &Theme) -> f32 {
+    let dots = ui.painter().layout_no_wrap(
+        "⋯".to_owned(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        theme.colors.text_muted,
+    );
+    let gap = ui.spacing().item_spacing.x;
+    theme.sizes.send_btn
+        + gap
+        + dots.size().x
+        + 2.0 * ui.spacing().button_padding.x
+        + gap
+        + theme.sizes.ring
+}
+
 fn mode_segment(
     ui: &mut Ui,
     theme: &Theme,
+    modes: &Modes,
     settings: &mut SessionSettings,
     output: &mut ComposerOutput,
     compact: bool,
 ) {
     let c = theme.colors;
-    let modes = [
-        (AgentMode::Build, "Build"),
-        (AgentMode::Plan, "Plan"),
-        (AgentMode::Ask, "Ask"),
-    ];
+    let segment_button = |ui: &mut Ui, label: &str, active: bool| {
+        let text = RichText::new(label)
+            .font(if active {
+                font_medium(theme.text.chip)
+            } else {
+                font_regular(theme.text.chip)
+            })
+            .color(if active { c.text_strong } else { c.text_muted });
+        let button = egui::Button::new(text)
+            .fill(if active {
+                c.border_strong
+            } else {
+                Color32::TRANSPARENT
+            })
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(theme.radii.r6))
+            .min_size(vec2(
+                segment_min_width(compact),
+                theme.sizes.small_btn - 4.0,
+            ));
+        ui.add(button)
+    };
     Frame::new()
         .fill(c.seg_bg)
         .stroke(Stroke::new(1.0, c.border_strong))
@@ -176,30 +372,14 @@ fn mode_segment(
         .inner_margin(Margin::same(2))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (mode, label) in modes {
-                let active = settings.mode == mode;
-                let text = RichText::new(label)
-                    .font(if active {
-                        font_medium(theme.text.chip)
-                    } else {
-                        font_regular(theme.text.chip)
-                    })
-                    .color(if active { c.text_strong } else { c.text_muted });
-                let button = egui::Button::new(text)
-                    .fill(if active {
-                        c.border_strong
-                    } else {
-                        Color32::TRANSPARENT
-                    })
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(theme.radii.r6))
-                    .min_size(vec2(
-                        if compact { 30.0 } else { 40.0 },
-                        theme.sizes.small_btn - 4.0,
-                    ));
-                if ui.add_enabled(true, button).clicked() && settings.mode != mode {
-                    settings.mode = mode;
-                    output.settings_changed = true;
+            for (index, entry) in modes.entries.iter().enumerate() {
+                let button = segment_button(ui, &entry.label, entry.active);
+                let button = match &entry.hover {
+                    Some(hover) => button.on_hover_text(hover),
+                    None => button,
+                };
+                if button.clicked() && !entry.active {
+                    pick_mode(modes, index, settings, output);
                 }
             }
         });
@@ -304,140 +484,7 @@ fn context_ring(ui: &mut Ui, theme: &Theme, session_ui: &SessionUi, settings: &S
     }
 }
 
-/// The engine/model picker popup rows. `choose` reports `(engine, model)` — `None` model is the
-/// engine default. Undetected engines render disabled with "Not installed".
-fn engine_picker(
-    button: &egui::Response,
-    theme: &Theme,
-    engines: &[EngineInfo],
-    settings: &mut SessionSettings,
-    output: &mut ComposerOutput,
-) {
-    let c = theme.colors;
-    let frame = Frame::new()
-        .fill(c.surface_2)
-        .stroke(Stroke::new(1.0, c.border_strong))
-        .corner_radius(CornerRadius::same(theme.radii.r10))
-        .inner_margin(Margin::same(theme.space.s6 as i8));
-    egui::Popup::menu(button)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .gap(theme.space.s4)
-        .frame(frame)
-        .width(240.0)
-        .show(|ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-            for info in engines {
-                let name = engine_display_name(info.kind);
-                let active = settings.engine == info.kind;
-                ui.horizontal(|ui| {
-                    let label = if active {
-                        RichText::new(name)
-                            .font(font_semibold(theme.text.dense))
-                            .color(c.text)
-                    } else if info.installed {
-                        RichText::new(name).size(theme.text.dense).color(c.text_2)
-                    } else {
-                        RichText::new(format!("{name} — Not installed"))
-                            .size(theme.text.dense)
-                            .color(c.text_disabled)
-                    };
-                    let response = ui.add_enabled(
-                        info.installed,
-                        egui::Button::new(label)
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE),
-                    );
-                    if response.clicked() && info.installed {
-                        settings.engine = info.kind;
-                        settings.model = None;
-                        output.settings_changed = true;
-                        egui::Popup::close_all(ui.ctx());
-                    }
-                    if let Some(version) = &info.version {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(version)
-                                    .size(theme.text.meta)
-                                    .color(c.text_muted),
-                            );
-                        });
-                    }
-                });
-                if active {
-                    for choice in &info.model_choices {
-                        let (label, model) = match choice {
-                            forge_core::agent::ModelChoice::Default => ("Default".to_owned(), None),
-                            forge_core::agent::ModelChoice::Model { model } => {
-                                (model.as_str().to_owned(), Some(model.clone()))
-                            }
-                            forge_core::agent::ModelChoice::Custom => continue,
-                        };
-                        let picked = settings.model == model;
-                        let row = format!("   {label}");
-                        let response = ui.add(
-                            egui::Button::new(
-                                RichText::new(row).size(theme.text.dense).color(if picked {
-                                    c.text
-                                } else {
-                                    c.text_muted
-                                }),
-                            )
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE),
-                        );
-                        if response.clicked() {
-                            settings.model = model;
-                            output.settings_changed = true;
-                            egui::Popup::close_all(ui.ctx());
-                        }
-                    }
-                }
-            }
-        });
-}
-
-fn effort_picker(
-    button: &egui::Response,
-    theme: &Theme,
-    levels: &[&str],
-    settings: &mut SessionSettings,
-    output: &mut ComposerOutput,
-) {
-    let c = theme.colors;
-    let frame = Frame::new()
-        .fill(c.surface_2)
-        .stroke(Stroke::new(1.0, c.border_strong))
-        .corner_radius(CornerRadius::same(theme.radii.r10))
-        .inner_margin(Margin::same(theme.space.s6 as i8));
-    egui::Popup::menu(button)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .gap(theme.space.s4)
-        .frame(frame)
-        .width(140.0)
-        .show(|ui| {
-            for &level in levels {
-                let picked = settings.effort.as_ref().map(|e| e.as_str()) == Some(level);
-                let response = ui.add(
-                    egui::Button::new(
-                        RichText::new(level)
-                            .size(theme.text.dense)
-                            .color(if picked { c.text } else { c.text_muted }),
-                    )
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE),
-                );
-                if response.clicked()
-                    && let Ok(effort) = forge_core::agent::EffortLevel::try_from(level.to_owned())
-                {
-                    settings.effort = Some(effort);
-                    output.settings_changed = true;
-                    egui::Popup::close_all(ui.ctx());
-                }
-            }
-        });
-}
-
-/// The plus menu: Attach file… / Mention file / Set goal… (disabled, Planner M8).
+/// The plus menu: Attach file…, Mention file, Set goal….
 fn plus_menu(
     button: &egui::Response,
     theme: &Theme,
@@ -504,6 +551,8 @@ pub fn show_composer(
     row: &SessionRow,
     session_ui: &mut SessionUi,
     engines: &[EngineInfo],
+    model_updates: bool,
+    lists: &AgentLists,
     any_installed: bool,
     focus: bool,
     heads: Option<&HeadsModel>,
@@ -536,7 +585,6 @@ pub fn show_composer(
             .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.set_width(width - 22.0);
-                // Attachment chips.
                 if !session_ui.attachments.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         let mut remove = None;
@@ -546,7 +594,7 @@ pub fn show_composer(
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_default();
                             let label = format!("{name} ×");
-                            if chip(ui, theme, &label, true, None).clicked() {
+                            if chip(ui, theme, &label, true, None, f32::INFINITY).clicked() {
                                 remove = Some(path.clone());
                             }
                         }
@@ -559,9 +607,7 @@ pub fn show_composer(
                 // Text area: Enter sends, Shift+Enter newlines.
                 let text_edit = egui::TextEdit::multiline(&mut session_ui.draft)
                     .desired_rows(2)
-                    .hint_text(
-                        RichText::new("Describe the change… @ file · /pair").color(c.text_disabled),
-                    )
+                    .hint_text(RichText::new("Describe the change… @ file").color(c.text_disabled))
                     .frame(egui::Frame::NONE)
                     .font(font_regular(theme.text.base))
                     .desired_width(f32::INFINITY);
@@ -584,10 +630,12 @@ pub fn show_composer(
                     });
                 }
                 ui.add_space(6.0);
-                // Bottom row: + · engine chip · effort · Agent · mode · ring · ⋯ · send.
+                // Bottom row: + · agent chip · Agent · mode · ring · ⋯ · send.
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let plus = chip(ui, theme, "+", any_installed, None);
+                    let gap = ui.spacing().item_spacing.x;
+                    let right_width = right_group_width(ui, theme);
+                    let plus = chip(ui, theme, "+", any_installed, None, f32::INFINITY);
                     let mut insert_at = false;
                     plus_menu(&plus, theme, &mut output, &mut insert_at);
                     if insert_at {
@@ -595,62 +643,62 @@ pub fn show_composer(
                         response.request_focus();
                     }
 
-                    let spec = settings.effective_engine_spec();
-                    let dot = match spec.engine {
-                        EngineKind::Claude => Some(c.engine_claude),
-                        _ => Some(c.dot_idle),
-                    };
-                    if let Some(pair_label) = if footer.compact {
-                        pair::compact_pair_chip_label(&settings)
-                    } else {
-                        pair::pair_chip_label(&settings)
-                    } {
-                        let pair_button = chip(ui, theme, &pair_label, any_installed, dot);
-                        pair::pair_picker(&pair_button, theme, &mut settings, &mut output);
-                    } else {
-                        let engine_label = if footer.compact {
-                            engine_display_name(settings.engine).to_owned()
-                        } else {
-                            engine_chip_label(&settings)
-                        };
-                        let engine_button = chip(ui, theme, &engine_label, any_installed, dot);
-                        if any_installed {
-                            engine_picker(
-                                &engine_button,
-                                theme,
+                    // One agent chip: engine, model and effort, or a Hydra pair (D135).
+                    let agent_label =
+                        agent_picker::agent_chip_label(&settings, engines, footer.compact);
+                    let dot = agent_picker::agent_chip_dot(&c, &settings);
+                    let modes = mode_entries(engines, &settings);
+                    let menu_width = ui
+                        .painter()
+                        .layout_no_wrap(
+                            mode_menu_label(&modes),
+                            font_regular(theme.text.chip),
+                            c.text_2,
+                        )
+                        .size()
+                        .x
+                        + 14.0;
+                    let agent_room = ui.available_width() - menu_width - right_width - 3.0 * gap;
+                    let agent_button = chip(
+                        ui,
+                        theme,
+                        &agent_label,
+                        any_installed,
+                        Some(dot),
+                        agent_room.max(theme.sizes.small_btn),
+                    );
+                    if any_installed {
+                        agent_picker::agent_picker(
+                            &agent_button,
+                            theme,
+                            agent_picker::PickerData {
                                 engines,
-                                &mut settings,
-                                &mut output,
-                            );
-                        }
-                        let pair_button = chip(ui, theme, "Pair ⌄", any_installed, None);
-                        pair::pair_picker(&pair_button, theme, &mut settings, &mut output);
-                    }
-                    // Recompute after the picker: the user may have picked or cleared a pair
-                    // this frame, which swaps the effective engine, model and effort.
-                    let spec = settings.effective_engine_spec();
-                    let info = engines.iter().find(|info| info.kind == spec.engine);
-                    let levels = effort_levels(info);
-                    if !levels.is_empty() {
-                        let effort_label =
-                            spec.effort.as_ref().map(|e| e.as_str()).unwrap_or("effort");
-                        let effort_button = chip(ui, theme, effort_label, any_installed, None);
-                        if settings.pair.is_none() {
-                            effort_picker(
-                                &effort_button,
-                                theme,
-                                levels,
-                                &mut settings,
-                                &mut output,
-                            );
-                        }
+                                model_updates,
+                                lists,
+                            },
+                            &mut settings,
+                            &mut output,
+                        );
                     }
 
                     if footer.show_agent {
-                        let _agent = chip(ui, theme, "Agent: default", false, None);
+                        let _agent = chip(ui, theme, "Agent: default", false, None, f32::INFINITY);
                     }
 
-                    mode_segment(ui, theme, &mut settings, &mut output, footer.compact);
+                    let modes = mode_entries(engines, &settings);
+                    let room = ui.available_width() - right_width - gap;
+                    if segment_width(ui, theme, &modes, footer.compact) <= room {
+                        mode_segment(
+                            ui,
+                            theme,
+                            &modes,
+                            &mut settings,
+                            &mut output,
+                            footer.compact,
+                        );
+                    } else {
+                        mode_menu(ui, theme, &modes, &mut settings, &mut output);
+                    }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let running = send_button_is_stop(session_ui);

@@ -24,7 +24,6 @@ use crate::stream_parser::{ParseError, StreamParser};
 pub struct ClaudeParser;
 
 impl ClaudeParser {
-    /// A fresh parser at the start of a stream.
     pub fn new() -> Self {
         Self
     }

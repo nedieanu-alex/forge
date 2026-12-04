@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Composer picker, proposal A</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+button{cursor:pointer}
+</style>
+</helmet>
+<div style="width:640px;height:640px;box-sizing:border-box;padding:28px;background:#0B0B0C;color:#EDEDED;font:13px/1.45 Inter,system-ui,sans-serif;display:flex;flex-direction:column;gap:14px">
+<p style="margin:0;font:600 11px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#9A9AA0">A: one agent chip, two tabs</p>
+<div style="margin-left:46px;width:300px;box-sizing:border-box;border:1px solid #2A2A2D;border-radius:10px;background:#151516;padding:6px;display:flex;flex-direction:column;gap:2px;box-shadow:0 12px 32px rgba(0,0,0,.5)">
+<div style="display:flex;padding:2px;margin-bottom:4px;border:1px solid #2A2A2D;border-radius:8px;background:#121213;font-size:12px">
+<button style="{{singleTabStyle}}" onClick="{{showSingle}}">Single agent</button>
+<button style="{{hydraTabStyle}}" onClick="{{showHydra}}">Hydra</button>
+</div>
+<sc-if value="{{onSingle}}" hint-placeholder-val="{{ true }}">
+<sc-for list="{{engines}}" as="e" hint-placeholder-count="4">
+<button style="{{e.rowStyle}}" onClick="{{e.pick}}" disabled="{{e.disabled}}">
+<span style="width:8px;height:8px;border-radius:50%;flex:none;background:{{e.dot}}"></span>
+<span style="flex:1;display:flex;flex-direction:column"><span>{{e.name}}</span><span style="font-size:11.5px;color:#9A9AA0">{{e.hint}}</span></span>
+<span style="font-size:11.5px;color:#9A9AA0">{{e.mark}}</span>
+</button>
+</sc-for>
+<div style="height:1px;background:#2A2A2D;margin:6px 4px"></div>
+<div style="padding:2px 8px 4px;font:600 10.5px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#9A9AA0">Model</div>
+<div style="display:flex;flex-wrap:wrap;gap:4px;padding:0 6px 4px">
+<sc-for list="{{models}}" as="m" hint-placeholder-count="4">
+<button style="{{m.style}}" onClick="{{m.pick}}">{{m.name}}</button>
+</sc-for>
+</div>
+</sc-if>
+<sc-if value="{{onHydra}}" hint-placeholder-val="{{ false }}">
+<sc-for list="{{recipes}}" as="r" hint-placeholder-count="3">
+<button style="{{r.rowStyle}}" onClick="{{r.pick}}">
+<span style="flex:1;display:flex;flex-direction:column"><span>{{r.name}}</span><span style="font-size:11.5px;color:#9A9AA0">lead {{r.lead}} · heads {{r.heads}}</span></span>
+<span style="font-size:11.5px;color:#9A9AA0">{{r.mark}}</span>
+</button>
+</sc-for>
+<div style="height:1px;background:#2A2A2D;margin:6px 4px"></div>
+<button disabled="{{ true }}" style="display:block;width:100%;text-align:left;padding:6px 8px;border:0;border-radius:7px;background:transparent;color:#6B6B72;font:13px Inter,sans-serif;cursor:default">Manage pairs… <span style="font-size:11.5px">(later)</span></button>
+</sc-if>
+</div>
+<div style="flex:1"></div>
+<div style="border:1px solid #333336;border-radius:12px;background:#141415;padding:10px 12px 8px">
+<div style="color:#8A8A90;height:40px">Describe the change… @ file</div>
+<div style="display:flex;align-items:center;gap:6px">
+<button aria-label="Attach file" style="width:26px;height:26px;border:1px solid #2A2A2D;border-radius:7px;background:#151516;color:#EDEDED">+</button>
+<button style="display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:7px;border:1px solid #3F3F46;background:#1C1C1E;color:#EDEDED;font:500 12px Inter,sans-serif"><span style="width:8px;height:8px;border-radius:50%;background:{{chipDot}}"></span>{{chipLabel}} ⌄</button>
+<button style="height:26px;padding:0 9px;border-radius:7px;border:1px solid #2A2A2D;background:#151516;color:#EDEDED;font:500 12px Inter,sans-serif">high</button>
+<div style="flex:1"></div>
+<div style="display:flex;padding:2px;border:1px solid #2A2A2D;border-radius:8px;background:#121213;font-size:11.5px"><span style="padding:3px 9px;border-radius:6px;background:#2A2A2D;color:#FFFFFF">Build</span><span style="padding:3px 9px;color:#9A9AA0">Plan</span><span style="padding:3px 9px;color:#9A9AA0">Ask</span></div>
+<button aria-label="Send" style="width:28px;height:28px;border:0;border-radius:50%;background:#2A2A2D;color:#0B0B0C;font:700 14px Inter,sans-serif">↑</button>
+</div>
+</div>
+<div style="border:1px solid #2A2A2D;border-radius:9px;background:#121213;padding:10px 12px;font-size:12px;color:#C8C8CC;display:flex;flex-direction:column;gap:4px">
+<div>The engine and pair chips become one agent chip. The popup opens on the tab that matches the session: <b style="font-weight:600">Single agent</b> lists the engines on this PC with their models, <b style="font-weight:600">Hydra</b> lists the pairs.</div>
+<div style="color:#9A9AA0">Picking a row switches mode. The chip always says which: “Claude · opus” or “Hydra · Opus leads Codex ×2”.</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":640,"height":640}}'>
+class Component extends DCLogic {
+constructor(props) {
+super(props);
+this.state = { tab: 'single', mode: 'single', engine: 'claude', model: 'opus', recipe: 'opus-codex' };
+}
+renderVals() {
+const s = this.state;
+const tab = (on) => 'flex:1;padding:5px 0;border:0;border-radius:6px;font:500 12px Inter,sans-serif;' + (on ? 'background:#2A2A2D;color:#FFFFFF' : 'background:transparent;color:#9A9AA0');
+const row = (on, off) => 'display:flex;align-items:center;gap:9px;width:100%;text-align:left;padding:5px 8px;border:0;border-radius:7px;font:13px Inter,sans-serif;' + (off ? 'background:transparent;color:#6B6B72;cursor:default' : on ? 'background:#2A2A2D;color:#FFFFFF' : 'background:transparent;color:#C8C8CC');
+const engineList = [
+{ id: 'claude', name: 'Claude Code', hint: '2.1.280 · signed in', dot: '#E8875B' },
+{ id: 'codex', name: 'Codex', hint: '0.165.0 · signed in', dot: '#EDEDED' },
+{ id: 'opencode', name: 'OpenCode', hint: '2.2.5', dot: '#9A9AA0' },
+{ id: 'cursor', name: 'Cursor', hint: 'not installed · add in Settings', dot: '#3F3F46', disabled: true }
+];
+const engines = engineList.map((e) => {
+const on = s.mode === 'single' && s.engine === e.id;
+return { ...e, disabled: !!e.disabled, mark: on ? '✓' : '', rowStyle: row(on, e.disabled), pick: () => { if (!e.disabled) this.setState({ mode: 'single', engine: e.id, model: e.id === 'claude' ? s.model : 'Default' }); } };
+});
+const modelNames = s.engine === 'claude' ? ['Default', 'opus', 'sonnet', 'haiku'] : ['Default', 'Custom…'];
+const models = modelNames.map((m) => ({ name: m, style: 'padding:3px 9px;border-radius:6px;border:1px solid #2A2A2D;font:12px Inter,sans-serif;' + (s.model === m ? 'background:#2A2A2D;color:#FFFFFF' : 'background:transparent;color:#C8C8CC'), pick: () => this.setState({ model: m, mode: 'single' }) }));
+const recipeList = [
+{ id: 'opus-codex', name: 'Opus leads Codex ×2', lead: 'Claude opus', heads: '2 × Codex' },
+{ id: 'opus-sonnet', name: 'Opus leads Sonnet ×3', lead: 'Claude opus', heads: '3 × Claude sonnet' },
+{ id: 'opus-opencode', name: 'Opus leads OpenCode ×2', lead: 'Claude opus', heads: '2 × OpenCode' }
+];
+const recipes = recipeList.map((r) => {
+const on = s.mode === 'hydra' && s.recipe === r.id;
+return { ...r, mark: on ? '✓' : '', rowStyle: row(on, false), pick: () => this.setState({ mode: 'hydra', recipe: r.id }) };
+});
+const engine = engineList.find((e) => e.id === s.engine);
+const recipe = recipeList.find((r) => r.id === s.recipe);
+const short = engine.name === 'Claude Code' ? 'Claude' : engine.name;
+return {
+onSingle: s.tab === 'single',
+onHydra: s.tab === 'hydra',
+singleTabStyle: tab(s.tab === 'single'),
+hydraTabStyle: tab(s.tab === 'hydra'),
+showSingle: () => this.setState({ tab: 'single' }),
+showHydra: () => this.setState({ tab: 'hydra' }),
+engines,
+models,
+recipes,
+chipDot: s.mode === 'single' ? engine.dot : '#E8875B',
+chipLabel: s.mode === 'single' ? (s.model === 'Default' ? short : short + ' · ' + s.model) : 'Hydra · ' + recipe.name
+};
+}
+}
+</script>
+</body>
+</html>

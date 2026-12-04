@@ -320,7 +320,12 @@ async fn device_preset_switch_applies_metrics() {
         .expect("open tab");
     let started = Instant::now();
     service
-        .call(caller(), BrowserCall::SetDevice(DevicePreset::Phone))
+        .call(
+            caller(),
+            BrowserCall::SetDevice {
+                preset: DevicePreset::Phone,
+            },
+        )
         .await
         .expect("set device");
     assert!(started.elapsed() < Duration::from_millis(100));
@@ -331,6 +336,19 @@ async fn device_preset_switch_applies_metrics() {
     assert_eq!(last.params["deviceScaleFactor"], 3);
     let touch = method_calls(&fake, "Emulation.setTouchEmulationEnabled");
     assert_eq!(touch.last().expect("touch").params["enabled"], true);
+    // Real Chrome rejects maxTouchPoints outside 1..=16 and used to fail every desktop tab,
+    // so a desktop tab sends no count at all.
+    let desktop = touch.first().expect("desktop touch call from tab setup");
+    assert_eq!(desktop.params["enabled"], false);
+    for call in &touch {
+        if let Some(points) = call.params.get("maxTouchPoints") {
+            let points = points.as_u64().expect("count");
+            assert!(
+                (1..=16).contains(&points),
+                "Chrome accepts 1..=16, got {points}"
+            );
+        }
+    }
     assert!(!method_calls(&fake, "Emulation.setUserAgentOverride").is_empty());
 }
 

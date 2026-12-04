@@ -37,7 +37,6 @@ pub(crate) fn endpoint_url(endpoint: &str, path: &str) -> Result<String, EngineE
 /// One complete server-sent-events frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SseFrame {
-    /// A data frame, with its optional `event` field.
     Event {
         /// The SSE `event` field, when present.
         event: Option<String>,
@@ -48,10 +47,8 @@ pub enum SseFrame {
     Done,
 }
 
-/// An SSE decoding failure.
 #[derive(Debug, thiserror::Error)]
 pub enum SseError {
-    /// A complete line was not UTF-8.
     #[error("SSE input is not valid UTF-8")]
     InvalidUtf8,
 }
@@ -67,7 +64,6 @@ pub struct SseDecoder {
 }
 
 impl SseDecoder {
-    /// Create an empty decoder.
     pub fn new() -> Self {
         Self::default()
     }
@@ -113,7 +109,6 @@ impl SseDecoder {
         Ok(frames)
     }
 
-    /// Whether a `[DONE]` sentinel was decoded.
     pub fn is_done(&self) -> bool {
         self.done
     }

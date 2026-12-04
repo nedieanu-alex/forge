@@ -28,9 +28,7 @@ pub enum CanonicalEvent {
     ToolEnd { is_error: bool },
     /// Token usage was reported; the numbers themselves are engine-specific.
     Usage,
-    /// An error was reported.
     Error {
-        /// The classified error kind.
         kind: EngineErrorKind,
         /// Whether the stream can continue after it.
         recoverable: bool,
@@ -45,7 +43,6 @@ enum Pending {
     Thinking(String),
 }
 
-/// Folds raw engine events into the canonical comparison sequence.
 pub fn canonical_events(events: &[EngineEvent]) -> Vec<CanonicalEvent> {
     let mut out = Vec::new();
     let mut pending = Pending::None;

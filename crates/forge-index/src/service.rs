@@ -21,7 +21,6 @@ pub trait IndexEvents: Send + Sync {
     fn emit<'a>(&'a self, project: ProjectId, phase: &'a IndexPhase) -> crate::BoxFuture<'a, ()>;
 }
 
-/// Event sink used when events are not needed.
 pub struct NoIndexEvents;
 
 impl IndexEvents for NoIndexEvents {
@@ -40,12 +39,9 @@ pub trait Busy: Send + Sync {
     fn guard(&self) -> Box<dyn Held>;
 }
 
-/// Service timing and policy.
 #[derive(Debug, Clone)]
 pub struct ServiceConfig {
-    /// Whether automatic indexing starts enabled.
     pub auto: bool,
-    /// Fingerprint poll interval.
     pub poll_interval: Duration,
     /// Quiet period before a dirty project syncs.
     pub debounce_quiet: Duration,
@@ -150,7 +146,6 @@ impl IndexService {
         IndexService { inner }
     }
 
-    /// Whether automatic indexing is enabled.
     pub fn auto(&self) -> bool {
         self.inner.auto.load(Ordering::SeqCst)
     }
@@ -178,12 +173,20 @@ impl IndexService {
             let _ = crate::gitignore::ensure(&root)?;
         }
         let state = self.backend().status(&root).await?;
+        let needs_baseline = lock(&self.inner.entries)?
+            .get(&project)
+            .is_some_and(|entry| entry.baseline.is_none());
+        let baseline = if needs_baseline {
+            fingerprint_blocking(root.path().to_path_buf()).await
+        } else {
+            None
+        };
         {
             let mut entries = lock(&self.inner.entries)?;
             if let Some(entry) = entries.get_mut(&project) {
                 entry.disk = Some(state.clone());
                 if entry.baseline.is_none() {
-                    entry.baseline = fingerprint(root.path()).ok();
+                    entry.baseline = baseline;
                 }
             }
         }
@@ -228,7 +231,6 @@ impl IndexService {
         Ok(())
     }
 
-    /// Current daemon-wide status view.
     pub fn view(&self) -> IndexView {
         let backend = self.backend();
         let kind = backend.kind();
@@ -459,6 +461,11 @@ impl IndexService {
                 .await
                 .map(|stats| (stats.files, stats.symbols)),
         };
+        let new_baseline = if result.is_ok() {
+            fingerprint_blocking(root.path().to_path_buf()).await
+        } else {
+            None
+        };
         {
             let mut entries = lock(&self.inner.entries)?;
             if let Some(entry) = entries.get_mut(&project) {
@@ -470,7 +477,7 @@ impl IndexService {
                         entry.failed = None;
                         entry.dirty_since_ms = None;
                         entry.debounce.clear();
-                        entry.baseline = fingerprint(root.path()).ok();
+                        entry.baseline = new_baseline;
                         entry.last_success_ms = Some(now_ms());
                     }
                     Err(ref err) => {
@@ -594,6 +601,14 @@ async fn worker(inner: Arc<Inner>) {
     }
 }
 
+/// The fingerprint walk is blocking file IO: run it on a blocking thread, never on the runtime.
+async fn fingerprint_blocking(root: std::path::PathBuf) -> Option<Fingerprint> {
+    tokio::task::spawn_blocking(move || fingerprint(&root).ok())
+        .await
+        .ok()
+        .flatten()
+}
+
 async fn poller(inner: Arc<Inner>) {
     let mut interval = tokio::time::interval(inner.config.poll_interval);
     loop {
@@ -622,7 +637,7 @@ async fn poller(inner: Arc<Inner>) {
             })
             .unwrap_or_default();
         for (project, root, baseline) in scan {
-            let Ok(current) = fingerprint(root.path()) else {
+            let Some(current) = fingerprint_blocking(root.path().to_path_buf()).await else {
                 continue;
             };
             if Some(current) == baseline {

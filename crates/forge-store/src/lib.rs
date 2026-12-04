@@ -8,6 +8,7 @@ pub use sqlite::{SqliteStore, StoreHealth};
 
 use std::path::{Path, PathBuf};
 
+use forge_core::acp::AgentId;
 use forge_core::agent::{SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow};
 use forge_core::engine::{EngineKind, ResumeToken};
 use forge_core::hydra::{HeadId, HeadPatch, HeadRecord, NewHead, NewNotice, Notice, NoticeId};
@@ -73,6 +74,7 @@ pub trait Store: Send + Sync + 'static {
         &self,
         session: SessionId,
         engine: EngineKind,
+        agent: Option<&AgentId>,
     ) -> Result<Option<ResumeToken>, StoreError>;
     fn update_session(
         &self,

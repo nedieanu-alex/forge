@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use forge_core::acp::AgentId;
 use forge_core::agent::{
     AgentMode, EffortLevel, ModelId, SessionPatch, SessionRow, SessionSettings, SessionStatus,
     StartTurn, TurnCompletion, TurnId, TurnRow,
@@ -134,6 +135,7 @@ type TurnSqlRow = (
     Option<i64>,
     Option<i64>,
     Option<String>,
+    Option<String>,
 );
 
 fn invalid_data(field: &str) -> StoreError {
@@ -169,6 +171,11 @@ fn parse_effort(text: Option<String>) -> Result<Option<EffortLevel>, StoreError>
         .transpose()
 }
 
+fn parse_agent(text: Option<String>, field: &str) -> Result<Option<AgentId>, StoreError> {
+    text.map(|value| AgentId::try_from(value).map_err(|_| invalid_data(field)))
+        .transpose()
+}
+
 fn optional_u64(value: Option<i64>, field: &str) -> Result<Option<u64>, StoreError> {
     value
         .map(|v| u64::try_from(v).map_err(|_| invalid_data(field)))
@@ -198,6 +205,7 @@ fn turn_from_sql(row: TurnSqlRow) -> Result<TurnRow, StoreError> {
         output_tokens,
         cost_usd_micros,
         checkpoint_ref,
+        agent,
     ) = row;
     Ok(TurnRow {
         id: TurnId(id),
@@ -207,6 +215,7 @@ fn turn_from_sql(row: TurnSqlRow) -> Result<TurnRow, StoreError> {
         engine: parse_enum_text(&engine, "turns.engine")?,
         model: parse_model(model)?,
         effort: parse_effort(effort)?,
+        agent: parse_agent(agent, "turns.agent")?,
         started_ms,
         ended_ms,
         outcome: outcome
@@ -237,11 +246,13 @@ fn read_turn_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TurnSqlRow> {
         r.get(12)?,
         r.get(13)?,
         r.get(14)?,
+        r.get(15)?,
     ))
 }
 
 const TURN_COLUMNS: &str = "id, session_id, n, mode, engine, model, effort, started_ms, \
-     ended_ms, outcome, resume_token, input_tokens, output_tokens, cost_usd_micros, checkpoint_ref";
+     ended_ms, outcome, resume_token, input_tokens, output_tokens, cost_usd_micros, checkpoint_ref, \
+     agent";
 
 fn turn_row_by_id(conn: &Connection, turn: TurnId) -> Result<TurnRow, StoreError> {
     let sql = format!("SELECT {TURN_COLUMNS} FROM turns WHERE id = ?1");
@@ -339,6 +350,7 @@ type HeadSqlRow = (
     Option<String>,
     i64,
     Option<i64>,
+    Option<String>,
 );
 
 fn head_from_sql(row: HeadSqlRow) -> Result<HeadRecord, StoreError> {
@@ -357,6 +369,7 @@ fn head_from_sql(row: HeadSqlRow) -> Result<HeadRecord, StoreError> {
         pending_message,
         created_ms,
         closed_ms,
+        agent,
     ) = row;
     Ok(HeadRecord {
         id: HeadId(id),
@@ -368,6 +381,7 @@ fn head_from_sql(row: HeadSqlRow) -> Result<HeadRecord, StoreError> {
             engine: parse_enum_text(&engine, "heads.engine")?,
             model: parse_model(model)?,
             effort: parse_effort(effort)?,
+            agent: parse_agent(agent, "heads.agent")?,
         },
         branch,
         base_oid,
@@ -394,10 +408,11 @@ fn read_head_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<HeadSqlRow> {
         r.get(11)?,
         r.get(12)?,
         r.get(13)?,
+        r.get(14)?,
     ))
 }
 
-const HEAD_COLUMNS: &str = "id, lead_session_id, session_id, slug, role, engine, model, effort, branch, base_oid, merged_tip, pending_message, created_ms, closed_ms";
+const HEAD_COLUMNS: &str = "id, lead_session_id, session_id, slug, role, engine, model, effort, branch, base_oid, merged_tip, pending_message, created_ms, closed_ms, agent";
 
 fn head_row_by_id(conn: &Connection, head: HeadId) -> Result<HeadRecord, StoreError> {
     let sql = format!("SELECT {HEAD_COLUMNS} FROM heads WHERE id = ?1");
@@ -611,8 +626,8 @@ impl Store for SqliteStore {
         )?;
         let n = u32::try_from(n_i64).map_err(|_| invalid_data("turns.n"))?;
         tx.execute(
-            "INSERT INTO turns (session_id, n, mode, engine, model, effort, started_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO turns (session_id, n, mode, engine, model, effort, started_ms, agent) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 start.session.0,
                 n,
@@ -621,6 +636,7 @@ impl Store for SqliteStore {
                 start.model.as_ref().map(ModelId::as_str),
                 start.effort.as_ref().map(EffortLevel::as_str),
                 started_ms,
+                start.agent().map(AgentId::as_str),
             ],
         )?;
         let id = TurnId(tx.last_insert_rowid());
@@ -637,6 +653,7 @@ impl Store for SqliteStore {
             engine: start.engine,
             model: start.model.clone(),
             effort: start.effort.clone(),
+            agent: start.agent().cloned(),
             started_ms,
             ended_ms: None,
             outcome: None,
@@ -712,15 +729,16 @@ impl Store for SqliteStore {
         &self,
         session: SessionId,
         engine: EngineKind,
+        agent: Option<&AgentId>,
     ) -> Result<Option<ResumeToken>, StoreError> {
         let engine_text = enum_text(&engine, "turns.engine")?;
         let conn = self.lock()?;
         let token: Option<String> = conn
             .query_row(
                 "SELECT resume_token FROM turns \
-                 WHERE session_id = ?1 AND engine = ?2 AND resume_token IS NOT NULL \
-                 ORDER BY n DESC LIMIT 1",
-                params![session.0, engine_text],
+                 WHERE session_id = ?1 AND engine = ?2 AND agent IS ?3 \
+                 AND resume_token IS NOT NULL ORDER BY n DESC LIMIT 1",
+                params![session.0, engine_text, agent.map(AgentId::as_str)],
                 |r| r.get(0),
             )
             .optional()?
@@ -761,7 +779,7 @@ impl Store for SqliteStore {
         let engine_text = enum_text(&head.spec.engine, "heads.engine")?;
         let conn = self.lock()?;
         conn.execute(
-            "INSERT INTO heads (lead_session_id, session_id, slug, role, engine, model, effort, branch, base_oid, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO heads (lead_session_id, session_id, slug, role, engine, model, effort, branch, base_oid, created_ms, agent) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 head.lead.0,
                 head.session.0,
@@ -773,6 +791,7 @@ impl Store for SqliteStore {
                 head.branch,
                 head.base_oid,
                 head.created_ms,
+                head.spec.agent.as_ref().map(AgentId::as_str),
             ],
         )?;
         head_row_by_id(&conn, HeadId(conn.last_insert_rowid()))

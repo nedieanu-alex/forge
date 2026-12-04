@@ -2,11 +2,13 @@
 //! session, ordered persisted events, resume tokens, interrupts, checkpoints and rewind.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use forge_core::acp::{AcpSelection, AgentId, UserAgent};
 use forge_core::agent::{
     AgentEvent, AgentMode, SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow,
 };
@@ -17,8 +19,10 @@ use forge_core::engine::{
 use forge_core::hydra::{HeadSlug, McpScope, builtin_recipe};
 use forge_core::ipc::EngineInfo;
 use forge_core::{NewEvent, Project, ProjectId, SessionId, Topic, now_ms};
+use forge_engines::acp::AcpBackend;
 use forge_engines::backend::{
-    BoxFuture, Effort, EngineBackend, McpAttach, McpMode, TimeoutPolicy, TurnControl, TurnRequest,
+    AcpTurn, BoxFuture, Effort, EngineBackend, McpAttach, McpMode, TimeoutPolicy, Turn,
+    TurnControl, TurnRequest,
 };
 use forge_engines::cli_backend::CliBackend;
 use forge_engines::detect::{CliDetector, DetectedCli};
@@ -33,6 +37,7 @@ use forge_store::{Store, StoreError};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::BusyCounter;
+use crate::acp_agents::{AcpAgents, AgentError, AgentLookup};
 use crate::hub::{EventHub, blocking};
 
 const DELTA_WINDOW: Duration = Duration::from_millis(100);
@@ -45,25 +50,19 @@ pub enum TurnError {
     /// The session or its project work tree is busy.
     #[error("{0}")]
     SessionBusy(&'static str),
-    /// The session does not exist.
     #[error("session does not exist")]
     NoSuchSession,
-    /// The requested engine is not installed or configured.
     #[error("engine is not installed or configured")]
     NoEngine,
     /// The pair recipe's lead engine is not installed or configured.
     #[error("pair lead engine {0:?} is not installed or configured")]
     PairLeadNoEngine(EngineKind),
-    /// Input failed validation at the daemon boundary.
     #[error("bad input: {0}")]
     BadInput(String),
-    /// The store failed.
     #[error("store: {0}")]
     Store(#[from] StoreError),
-    /// Engine detection or launch failed.
     #[error("engine driver: {0}")]
     Driver(#[from] TurnDriverError),
-    /// Checkpointing or rewind failed.
     #[error("git: {0}")]
     Git(#[from] GitError),
 }
@@ -71,15 +70,14 @@ pub enum TurnError {
 /// Errors from the production engine driver.
 #[derive(Debug, thiserror::Error)]
 pub enum TurnDriverError {
-    /// The engine was not detected.
     #[error("engine is not installed or configured")]
     NoEngine,
-    /// A paths-layer failure.
     #[error("paths: {0}")]
     Paths(#[from] PathsError),
-    /// The engine backend failed.
     #[error("engine: {0}")]
     Engine(#[from] EngineError),
+    #[error("{0}")]
+    Agent(#[from] AgentError),
 }
 
 /// The interrupt half of a running engine turn.
@@ -92,16 +90,13 @@ pub trait TurnInterrupt: Send + Sync {
 pub struct DrivenTurn {
     /// Engine events. Exactly one terminal `Exited` is expected from the backend.
     pub events: mpsc::Receiver<EngineEvent>,
-    /// Idempotent interrupt handle.
     pub interrupt: Arc<dyn TurnInterrupt>,
 }
 
 /// Engine inventory and launch surface used by `TurnService`. Tests replace it with a
 /// fake driver; production uses installed CLIs.
 pub trait TurnDriver: fmt::Debug + Send + Sync {
-    /// Engine rows offered to clients.
     fn engines<'a>(&'a self) -> BoxFuture<'a, Vec<EngineInfo>>;
-    /// Start one turn in `project`.
     fn start_turn<'a>(
         &'a self,
         project: &'a Path,
@@ -120,6 +115,28 @@ pub trait TurnDriver: fmt::Debug + Send + Sync {
     ) -> BoxFuture<'a, Result<DrivenTurn, TurnDriverError>> {
         let _ = fence;
         self.start_turn(project, engine, req)
+    }
+
+    fn read_agent_options<'a>(
+        &'a self,
+        agent: &'a AgentId,
+        cwd: Option<&'a Path>,
+    ) -> BoxFuture<'a, Result<(), TurnDriverError>> {
+        let _ = (agent, cwd);
+        Box::pin(async { Err(TurnDriverError::NoEngine) })
+    }
+
+    fn add_agent<'a>(&'a self, agent: UserAgent) -> BoxFuture<'a, Result<(), TurnDriverError>> {
+        let _ = agent;
+        Box::pin(async { Err(TurnDriverError::NoEngine) })
+    }
+
+    fn remove_agent<'a>(
+        &'a self,
+        agent: &'a AgentId,
+    ) -> BoxFuture<'a, Result<(), TurnDriverError>> {
+        let _ = agent;
+        Box::pin(async { Err(TurnDriverError::NoEngine) })
     }
 }
 
@@ -143,15 +160,26 @@ struct Detection {
 pub struct CliTurnDriver {
     data: DataDir,
     detection: Mutex<Option<Detection>>,
+    path: Option<(OsString, OsString)>,
+    acp: AcpAgents,
 }
 
 impl CliTurnDriver {
-    /// A lazy CLI driver for one Forge data folder.
-    pub fn new(data: DataDir) -> Self {
+    pub fn new(data: DataDir, store: Arc<dyn Store>) -> Self {
+        Self::with_lookup(data, store, AgentLookup::default())
+    }
+
+    pub fn with_lookup(data: DataDir, store: Arc<dyn Store>, lookup: AgentLookup) -> Self {
         CliTurnDriver {
+            path: lookup.path.clone(),
+            acp: AcpAgents::new(data.clone(), store, lookup),
             data,
             detection: Mutex::new(None),
         }
+    }
+
+    pub fn acp_agents(&self) -> &AcpAgents {
+        &self.acp
     }
 
     async fn detection(&self) -> Result<Detection, TurnDriverError> {
@@ -162,6 +190,9 @@ impl CliTurnDriver {
         let fence = ProcessFence::for_data(&self.data)?;
         let registry = CliRegistry::builtin();
         let mut detector = CliDetector::new(fence);
+        if let Some((path, pathext)) = &self.path {
+            detector = detector.with_lookup(path.clone(), pathext.clone());
+        }
         let report = detector.detect_all(&registry).await;
         let infos = registry
             .kinds()
@@ -174,7 +205,10 @@ impl CliTurnDriver {
                     installed: detected.is_some(),
                     version: detected.map(|d| d.version.clone()),
                     capabilities: spec.capabilities,
+                    models: Vec::new(),
+                    models_source: None,
                     model_choices: model_choices(kind),
+                    acp: None,
                 })
             })
             .collect();
@@ -190,10 +224,19 @@ impl CliTurnDriver {
 impl TurnDriver for CliTurnDriver {
     fn engines<'a>(&'a self) -> BoxFuture<'a, Vec<EngineInfo>> {
         Box::pin(async move {
-            self.detection()
+            let mut infos = self
+                .detection()
                 .await
                 .map(|detection| detection.infos)
-                .unwrap_or_default()
+                .unwrap_or_default();
+            crate::model_lists::fill(
+                &mut infos,
+                &self.data,
+                forge_paths::engine_homes::codex_models_cache(),
+            )
+            .await;
+            infos.extend(self.acp.rows().await);
+            infos
         })
     }
 
@@ -214,13 +257,6 @@ impl TurnDriver for CliTurnDriver {
         fence: Option<&'a ProcessFence>,
     ) -> BoxFuture<'a, Result<DrivenTurn, TurnDriverError>> {
         Box::pin(async move {
-            let kind = engine;
-            let detection = self.detection().await?;
-            let detected = detection
-                .found
-                .get(&kind)
-                .cloned()
-                .ok_or(TurnDriverError::NoEngine)?;
             let fence = match fence {
                 Some(fence) => fence.clone(),
                 None => {
@@ -228,8 +264,30 @@ impl TurnDriver for CliTurnDriver {
                     ProcessFence::for_project(&dirs)?
                 }
             };
-            let backend = CliBackend::new(detected, fence)?;
-            let mut turn = backend.start_turn(req).await?;
+            let mut turn: Turn = if engine == EngineKind::Acp {
+                let agent = req
+                    .acp
+                    .as_ref()
+                    .map(|acp| acp.agent.clone())
+                    .ok_or(TurnDriverError::NoEngine)?;
+                let launch = self
+                    .acp
+                    .launch(&agent)
+                    .await?
+                    .ok_or(TurnDriverError::NoEngine)?;
+                let backend =
+                    AcpBackend::new(launch, fence, project.to_path_buf(), self.acp.sink());
+                backend.start_turn(req).await?
+            } else {
+                let detection = self.detection().await?;
+                let detected = detection
+                    .found
+                    .get(&engine)
+                    .cloned()
+                    .ok_or(TurnDriverError::NoEngine)?;
+                let backend = CliBackend::new(detected, fence)?;
+                backend.start_turn(req).await?
+            };
             let interrupt: Arc<dyn TurnInterrupt> = Arc::new(ControlInterrupt(turn.control()));
             let (tx, rx) = mpsc::channel(1024);
             tokio::spawn(async move {
@@ -244,6 +302,28 @@ impl TurnDriver for CliTurnDriver {
                 interrupt,
             })
         })
+    }
+
+    fn read_agent_options<'a>(
+        &'a self,
+        agent: &'a AgentId,
+        cwd: Option<&'a Path>,
+    ) -> BoxFuture<'a, Result<(), TurnDriverError>> {
+        Box::pin(async move { Ok(self.acp.read_options(agent, cwd).await?) })
+    }
+
+    fn add_agent<'a>(&'a self, agent: UserAgent) -> BoxFuture<'a, Result<(), TurnDriverError>> {
+        Box::pin(async move {
+            self.acp.add_user(agent).await?;
+            Ok(())
+        })
+    }
+
+    fn remove_agent<'a>(
+        &'a self,
+        agent: &'a AgentId,
+    ) -> BoxFuture<'a, Result<(), TurnDriverError>> {
+        Box::pin(async move { Ok(self.acp.remove_user(agent).await?) })
     }
 }
 
@@ -313,11 +393,8 @@ impl TurnsState {
 /// Static parts needed to attach Forge's per-turn MCP server to a pair lead Build turn.
 #[derive(Debug, Clone)]
 pub struct LeadMcp {
-    /// Forge executable that serves MCP.
     pub exe: PathBuf,
-    /// Forge data folder.
     pub data_dir: PathBuf,
-    /// Maximum subagent wait budget accepted by the MCP server.
     pub max_wait_s: u32,
 }
 
@@ -341,7 +418,6 @@ pub struct TurnService {
 }
 
 impl TurnService {
-    /// Build the service over the daemon's store, event hub, driver and busy counter.
     pub fn new(
         store: Arc<dyn Store>,
         hub: Arc<EventHub>,
@@ -370,7 +446,6 @@ impl TurnService {
         self.inner.ended.subscribe()
     }
 
-    /// Whether this session currently owns a running turn.
     pub async fn session_running(&self, session: SessionId) -> bool {
         self.inner.state.lock().await.running.contains_key(&session)
     }
@@ -455,7 +530,6 @@ impl TurnService {
         Ok((project, branch))
     }
 
-    /// Session rows of one project.
     pub async fn list_sessions(&self, project: ProjectId) -> Result<Vec<SessionRow>, TurnError> {
         blocking(&self.inner.store, move |s| s.session_rows(project))
             .await
@@ -481,6 +555,9 @@ impl TurnService {
         session: SessionId,
         patch: SessionPatch,
     ) -> Result<SessionRow, TurnError> {
+        if let Some(settings) = &patch.settings {
+            validate_acp(settings.engine, settings.agent())?;
+        }
         let row = blocking(&self.inner.store, move |s| {
             s.update_session(session, &patch)
         })
@@ -534,9 +611,34 @@ impl TurnService {
         Ok(())
     }
 
-    /// Detected engine rows.
     pub async fn engines(&self) -> Vec<EngineInfo> {
         self.inner.driver.engines().await
+    }
+
+    pub async fn read_agent_options(
+        &self,
+        agent: AgentId,
+        project: Option<ProjectId>,
+    ) -> Result<(), TurnError> {
+        let root = match project {
+            Some(project) => Some(self.project_root(project).await?),
+            None => None,
+        };
+        self.inner
+            .driver
+            .read_agent_options(&agent, root.as_deref())
+            .await?;
+        Ok(())
+    }
+
+    pub async fn add_agent(&self, agent: UserAgent) -> Result<(), TurnError> {
+        self.inner.driver.add_agent(agent).await?;
+        Ok(())
+    }
+
+    pub async fn remove_agent(&self, agent: AgentId) -> Result<(), TurnError> {
+        self.inner.driver.remove_agent(&agent).await?;
+        Ok(())
     }
 
     /// Start a turn and return its row id once the engine process or exchange has started.
@@ -576,25 +678,35 @@ impl TurnService {
             start.engine = spec.engine;
             start.model = spec.model;
             start.effort = spec.effort;
+            if start.agent() != spec.agent.as_ref() {
+                start.acp = spec.agent.map(AcpSelection::new);
+            }
         }
-        if !self
+        validate_acp(start.engine, start.agent())?;
+        let engine_name = self
             .inner
             .driver
             .engines()
             .await
-            .iter()
-            .any(|engine| engine.kind == start.engine && engine.installed)
-        {
+            .into_iter()
+            .find(|engine| engine.is(start.engine, start.agent()) && engine.installed)
+            .map(|engine| match engine.acp {
+                Some(acp) => acp.name,
+                None => format!("{:?}", engine.kind),
+            });
+        let Some(engine_name) = engine_name else {
             return Err(if pair.is_some() {
                 TurnError::PairLeadNoEngine(start.engine)
             } else {
                 TurnError::NoEngine
             });
-        }
+        };
 
         let turns = blocking(&self.inner.store, move |s| s.turns(start.session)).await?;
         let first_turn = turns.is_empty();
-        let engine_switched = turns.last().is_some_and(|last| last.engine != start.engine);
+        let engine_switched = turns.last().is_some_and(|last| {
+            last.engine != start.engine || last.agent.as_ref() != start.agent()
+        });
         let policy = forge_engines::modes::resolve(
             start.mode,
             start.engine,
@@ -629,17 +741,20 @@ impl TurnService {
                 prompt = format!("{}\n\n{prompt}", forge_hydra::lead_prefix(pair));
             }
         }
+        let is_acp = start.engine == EngineKind::Acp;
         let requested_effort = start
             .effort
             .as_ref()
+            .filter(|_| !is_acp)
             .map(|level| {
                 effort(level.as_str()).ok_or_else(|| {
                     TurnError::BadInput(format!("unknown effort level {}", level.as_str()))
                 })
             })
             .transpose()?;
+        let agent = start.agent().cloned();
         let resume = blocking(&self.inner.store, move |s| {
-            s.last_resume_token(start.session, start.engine)
+            s.last_resume_token(start.session, start.engine, agent.as_ref())
         })
         .await?;
 
@@ -704,10 +819,14 @@ impl TurnService {
             McpScope::index_only()
         }
         .with_browser(browser_access);
-        let engine_mcp = CliRegistry::builtin()
-            .spec(start.engine)
-            .map(|spec| spec.mcp)
-            .unwrap_or(McpMode::Unsupported);
+        let engine_mcp = if is_acp {
+            McpMode::AcpSession
+        } else {
+            CliRegistry::builtin()
+                .spec(start.engine)
+                .map(|spec| spec.mcp)
+                .unwrap_or(McpMode::Unsupported)
+        };
         let lead_mcp = self
             .inner
             .lead_mcp
@@ -743,6 +862,13 @@ impl TurnService {
                     ..TimeoutPolicy::default()
                 })
                 .unwrap_or_default(),
+            acp: start.acp.as_ref().map(|acp| AcpTurn {
+                agent: acp.agent.clone(),
+                model: policy.model.as_ref().map(|m| m.as_str().to_owned()),
+                effort: start.effort.as_ref().map(|e| e.as_str().to_owned()),
+                options: acp.options.clone(),
+                forge_mode: start.mode,
+            }),
         };
         let fence = match fence_slug {
             Some(slug) => {
@@ -816,8 +942,7 @@ impl TurnService {
                 .publish_notice(
                     start.session,
                     format!(
-                        "engine switched to {:?}; this engine starts without the previous engine's memory",
-                        start.engine
+                        "engine switched to {engine_name}; this engine starts without the previous engine's memory"
                     ),
                 )
                 .await
@@ -836,6 +961,7 @@ impl TurnService {
                     prompt: start.prompt.clone(),
                     attachments: start.attachments.clone(),
                     approves_plan: start.approves_plan,
+                    agent: start.agent().cloned(),
                 },
                 start.session,
             )
@@ -989,7 +1115,6 @@ impl TurnService {
             })
     }
 
-    /// The root folder of a known project.
     pub async fn project_root(&self, project: ProjectId) -> Result<PathBuf, TurnError> {
         let root = blocking(&self.inner.store, move |s| {
             s.projects().and_then(|projects| {
@@ -1045,15 +1170,38 @@ impl TurnService {
         let mut terminal = None;
         let mut usage = TokenUsage::default();
         let mut resume_token: Option<ResumeToken> = None;
+        let acp = run.row.engine == EngineKind::Acp;
+        let mut acp_cost: Option<(String, u64, Option<u64>)> = None;
 
-        while let Some(event) = coalescer.next(&mut events).await {
-            match &event {
-                EngineEvent::SessionStarted { resume, .. } => {
+        while let Some(mut event) = coalescer.next(&mut events).await {
+            match &mut event {
+                EngineEvent::SessionStarted {
+                    resume, session_id, ..
+                } => {
                     if resume.is_some() {
                         resume_token = resume.clone();
                     }
+                    if acp {
+                        let key = acp_cost_key(run.row.agent.as_ref(), session_id.as_str());
+                        let read = key.clone();
+                        let base = blocking(&self.inner.store, move |s| s.kv_get(&read))
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|value| value.parse::<u64>().ok())
+                            .unwrap_or(0);
+                        acp_cost = Some((key, base, None));
+                    }
                 }
-                EngineEvent::Usage { usage: current } => usage = *current,
+                EngineEvent::Usage { usage: current } => {
+                    if let Some((_, base, total)) = acp_cost.as_mut()
+                        && let Some(cumulative) = current.cost_usd_micros
+                    {
+                        *total = Some(cumulative);
+                        current.cost_usd_micros = Some(cumulative.saturating_sub(*base));
+                    }
+                    usage = *current;
+                }
                 EngineEvent::Exited { outcome } => terminal = Some(*outcome),
                 _ => {}
             }
@@ -1077,6 +1225,12 @@ impl TurnService {
                 outcome
             }
         };
+        if let Some((key, _, Some(total))) = acp_cost {
+            let value = total.to_string();
+            if let Err(err) = blocking(&self.inner.store, move |s| s.kv_set(&key, &value)).await {
+                tracing::warn!(%err, "ACP session cost could not be kept");
+            }
+        }
 
         let checkpoint = match self
             .inner
@@ -1196,6 +1350,21 @@ fn effort(text: &str) -> Option<Effort> {
         "max" => Some(Effort::Max),
         _ => None,
     }
+}
+
+fn validate_acp(engine: EngineKind, agent: Option<&AgentId>) -> Result<(), TurnError> {
+    match (engine == EngineKind::Acp, agent) {
+        (true, None) => Err(TurnError::BadInput("an ACP turn needs an agent".to_owned())),
+        (false, Some(agent)) => Err(TurnError::BadInput(format!(
+            "engine {engine:?} does not run the ACP agent {agent}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn acp_cost_key(agent: Option<&AgentId>, acp_session: &str) -> String {
+    let agent = agent.map(AgentId::as_str).unwrap_or_default();
+    format!("acp.cost:{agent}:{acp_session}")
 }
 
 fn rewind_key(session: SessionId) -> String {

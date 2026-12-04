@@ -52,6 +52,13 @@ pub fn launch_chrome(
 ) -> io::Result<ContainedChild> {
     let profile = profile_dir(project_root);
     std::fs::create_dir_all(&profile)?;
+    // An earlier Chrome's port file names a dead port; the wait for CDP would read it before
+    // the new Chrome writes its own.
+    match std::fs::remove_file(profile.join("DevToolsActivePort")) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
     spawn_in_process_tree(&chrome_spec(fence, binary, &profile))
 }
 

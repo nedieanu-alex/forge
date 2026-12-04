@@ -5,15 +5,11 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Errors from resolving or creating Forge folders.
 #[derive(Debug, thiserror::Error)]
 pub enum PathsError {
-    /// A folder could not be created.
     #[error("cannot create folder {path}: {source}")]
     Create {
-        /// The folder that could not be created.
         path: PathBuf,
-        /// The underlying I/O error.
         #[source]
         source: io::Error,
     },
@@ -26,9 +22,7 @@ pub enum PathsError {
     /// The data-folder pointer file could not be read, written or removed.
     #[error("data folder pointer file {path}: {source}")]
     Pointer {
-        /// The pointer file.
         path: PathBuf,
-        /// The underlying I/O error.
         #[source]
         source: io::Error,
     },
@@ -38,7 +32,6 @@ pub enum PathsError {
     /// The Unix socket path would exceed the OS limit (103 bytes).
     #[error("socket path is longer than {MAX_SOCKET_PATH_BYTES} bytes: {0:?}")]
     SocketPathTooLong(PathBuf),
-    /// A path that must be absolute was not.
     #[error("{0} is not an absolute path")]
     NotAbsolute(PathBuf),
     /// A path lies outside the folders Forge may write to.
@@ -47,9 +40,7 @@ pub enum PathsError {
     /// The install map file could not be parsed or serialized.
     #[error("install map {path}: {source}")]
     InstallMap {
-        /// The install map file.
         path: PathBuf,
-        /// The JSON error.
         #[source]
         source: serde_json::Error,
     },
@@ -59,15 +50,14 @@ pub enum PathsError {
     /// A file operation failed.
     #[error("{path}: {source}")]
     Io {
-        /// The path involved.
         path: PathBuf,
-        /// The underlying I/O error.
         #[source]
         source: io::Error,
     },
 }
 
 pub mod cwatch;
+pub mod engine_homes;
 pub mod fence;
 pub mod install_map;
 pub mod os;
@@ -132,7 +122,6 @@ impl DataDir {
         Ok(DataDir(absolute))
     }
 
-    /// The data folder itself.
     pub fn root(&self) -> &Path {
         &self.0
     }
@@ -197,6 +186,10 @@ impl DataDir {
     /// `<root>/installs.json`.
     pub fn installs_path(&self) -> PathBuf {
         self.0.join("installs.json")
+    }
+
+    pub fn acp(&self) -> PathBuf {
+        self.0.join("acp")
     }
 
     /// `<root>/tmp`, created if missing. This is the bounded non-project temp folder;

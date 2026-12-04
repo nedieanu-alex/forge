@@ -110,6 +110,14 @@ impl TerminalTab {
         self.link.accepts_input()
     }
 
+    fn row_chars(&self, row: usize) -> Vec<char> {
+        self.model
+            .visible_rows()
+            .get(row)
+            .map(|row| row.runs.iter().flat_map(|run| run.text.chars()).collect())
+            .unwrap_or_default()
+    }
+
     fn selection_text(&self) -> Option<String> {
         let anchor = self.selection_anchor?;
         let end = self.selection_end?;
@@ -210,7 +218,6 @@ impl Default for TerminalView {
 }
 
 impl TerminalView {
-    /// An empty terminal set.
     pub fn new() -> Self {
         Self {
             tabs: Vec::new(),
@@ -225,12 +232,10 @@ impl TerminalView {
         }
     }
 
-    /// The state the title bar dev button should show.
     pub fn dev_button_state(&self) -> DevButtonState {
         self.dev.status.button()
     }
 
-    /// Whether the small command prompt is open.
     pub fn dev_prompt_open(&self) -> bool {
         self.dev.prompt_open
     }
@@ -392,7 +397,6 @@ impl TerminalView {
         }
     }
 
-    /// Draw the terminal tab strip. Returns nothing; actions are applied internally.
     pub fn show_tab_strip(
         &mut self,
         ui: &mut Ui,
@@ -458,7 +462,6 @@ impl TerminalView {
         }
     }
 
-    /// Draw the active terminal into `rect`.
     pub fn show(&mut self, ui: &mut Ui, theme: &Theme, rect: Rect, port: &mut dyn AgentPort) {
         let c = theme.colors;
         ui.painter().rect_filled(rect, CornerRadius::ZERO, c.panel);
@@ -485,8 +488,11 @@ impl TerminalView {
             ui.scope_id().with("terminal-body"),
             Sense::click_and_drag(),
         );
-        if response.clicked() || response.drag_started() {
+        if (response.clicked() || response.drag_started()) && !response.has_focus() {
             response.request_focus();
+            // egui only accepts the Tab/arrow lock one frame after focus lands; run that frame
+            // now, or a Tab pressed right after the click moves focus out of the terminal.
+            ui.ctx().request_repaint();
         }
         self.handle_terminal_input(ui, &response, text_rect, char_width, line_height, port);
         self.paint_active(
@@ -862,9 +868,44 @@ impl TerminalView {
             tab.selection_anchor = None;
             tab.selection_end = None;
         }
+        // Clicks select like a real terminal: one click clears (Shift extends), a double click
+        // takes the word, a triple click the line.
+        let clicked = response.clicked() || response.double_clicked() || response.triple_clicked();
+        if clicked
+            && let Some(pos) = response.interact_pointer_pos()
+            && let Some(tab) = self.tabs.get_mut(self.active)
+        {
+            let point = CellPoint {
+                row: ((pos.y - text_rect.top()) / line_height).floor().max(0.0) as usize,
+                col: ((pos.x - text_rect.left()) / char_width).floor().max(0.0) as usize,
+            };
+            let shift = ui.input(|input| input.modifiers.shift);
+            let chars = tab.row_chars(point.row);
+            let selection = click_selection(
+                tab.selection_anchor,
+                point,
+                &chars,
+                ClickCount::from_response(response),
+                shift,
+            );
+            (tab.selection_anchor, tab.selection_end) = selection;
+        }
         if !response.has_focus() {
             return;
         }
+        // Tab, arrows and Escape belong to the shell while the terminal has focus; without this
+        // egui moves focus to the next widget and the terminal stops receiving keys.
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
+        });
         let events = ui.input(|input| input.events.clone());
         for event in events {
             match event {
@@ -891,21 +932,16 @@ impl TerminalView {
                     modifiers,
                     ..
                 } => {
+                    // Ctrl+C copies a selection (and clears it, as Windows Terminal does);
+                    // with nothing selected it goes to the shell as an interrupt.
                     if key == Key::C
                         && modifiers.ctrl
-                        && self
-                            .tabs
-                            .get(self.active)
-                            .and_then(TerminalTab::selection_text)
-                            .is_some()
+                        && let Some(tab) = self.tabs.get_mut(self.active)
+                        && let Some(text) = tab.selection_text()
                     {
-                        if let Some(text) = self
-                            .tabs
-                            .get(self.active)
-                            .and_then(TerminalTab::selection_text)
-                        {
-                            ui.ctx().copy_text(text);
-                        }
+                        ui.ctx().copy_text(text);
+                        tab.selection_anchor = None;
+                        tab.selection_end = None;
                         continue;
                     }
                     if let Some(term_key) = egui_key(key) {
@@ -1024,7 +1060,11 @@ impl TerminalView {
                 tab.model.scroll_to_bottom();
             }
         }
+        // Right click copies a selection and clears it (Windows Terminal behaviour).
         if response.secondary_clicked() {
+            if let Some(text) = tab.selection_text() {
+                ui.ctx().copy_text(text);
+            }
             tab.selection_anchor = None;
             tab.selection_end = None;
         }
@@ -1155,6 +1195,84 @@ fn paint_rows(
             }
             x += width;
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClickCount {
+    Single,
+    Double,
+    Triple,
+}
+
+impl ClickCount {
+    fn from_response(response: &egui::Response) -> Self {
+        if response.triple_clicked() {
+            ClickCount::Triple
+        } else if response.double_clicked() {
+            ClickCount::Double
+        } else {
+            ClickCount::Single
+        }
+    }
+}
+
+/// Characters that end a word for double-click selection (VS Code's terminal set), so paths
+/// such as `C:\src\main.rs` select whole.
+const WORD_SEPARATORS: &str = " ()[]{}',\"`|<>;";
+
+/// The word around `col` as `[start, end)`; a separator or empty cell selects just itself.
+pub fn word_bounds(chars: &[char], col: usize) -> (usize, usize) {
+    let is_word = |c: &char| !WORD_SEPARATORS.contains(*c) && !c.is_whitespace();
+    if col >= chars.len() || !is_word(&chars[col]) {
+        return (col, col + 1);
+    }
+    let start = chars[..col]
+        .iter()
+        .rposition(|c| !is_word(c))
+        .map_or(0, |i| i + 1);
+    let end = chars[col..]
+        .iter()
+        .position(|c| !is_word(c))
+        .map_or(chars.len(), |i| col + i);
+    (start, end)
+}
+
+/// The selection after a click as `(anchor, end)`: a single click clears it (or extends it with
+/// Shift), a double click takes the word, a triple click the whole row.
+fn click_selection(
+    anchor: Option<CellPoint>,
+    point: CellPoint,
+    row_chars: &[char],
+    count: ClickCount,
+    shift: bool,
+) -> (Option<CellPoint>, Option<CellPoint>) {
+    match count {
+        ClickCount::Triple => (
+            Some(CellPoint {
+                row: point.row,
+                col: 0,
+            }),
+            Some(CellPoint {
+                row: point.row,
+                col: row_chars.len().max(1),
+            }),
+        ),
+        ClickCount::Double => {
+            let (start, end) = word_bounds(row_chars, point.col);
+            (
+                Some(CellPoint {
+                    row: point.row,
+                    col: start,
+                }),
+                Some(CellPoint {
+                    row: point.row,
+                    col: end,
+                }),
+            )
+        }
+        ClickCount::Single if shift && anchor.is_some() => (anchor, Some(point)),
+        ClickCount::Single => (None, None),
     }
 }
 
@@ -1343,6 +1461,111 @@ mod tests {
         );
         let resolved = run_color(&theme, truecolour.flatten(), true, false);
         assert_eq!((resolved.r(), resolved.g(), resolved.b()), (1, 2, 3));
+    }
+
+    fn run_frame(
+        ctx: &egui::Context,
+        view: &mut TerminalView,
+        port: &mut FakePort,
+        events: Vec<Event>,
+        time: f64,
+    ) {
+        let theme = Theme::forge_dark();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let rect = ui.max_rect();
+            view.show(ui, &theme, rect, port);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn tab_goes_to_the_shell_and_the_terminal_keeps_focus() {
+        let (mut view, remote) = attached_view();
+        let mut port = FakePort::new();
+        let ctx = egui::Context::default();
+        let at = Pos2::new(200.0, 200.0);
+        let mut time = 0.0;
+        let mut frame = |view: &mut TerminalView, port: &mut FakePort, events: Vec<Event>| {
+            time += 0.05;
+            run_frame(&ctx, view, port, events, time);
+        };
+        frame(&mut view, &mut port, vec![Event::PointerMoved(at)]);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut view, &mut port, vec![button(true)]);
+        frame(&mut view, &mut port, vec![button(false)]);
+        // The click asks for one more frame (eframe runs it at once); egui sets the Tab lock there.
+        frame(&mut view, &mut port, vec![]);
+        let tab = |pressed| Event::Key {
+            key: Key::Tab,
+            physical_key: Some(Key::Tab),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for _ in 0..2 {
+            frame(&mut view, &mut port, vec![tab(true)]);
+            frame(&mut view, &mut port, vec![tab(false)]);
+        }
+        frame(&mut view, &mut port, vec![Event::Text("x".to_owned())]);
+        let sent: Vec<u8> = port
+            .term_inputs()
+            .iter()
+            .filter(|(id, _)| *id == remote)
+            .flat_map(|(_, bytes)| bytes.clone())
+            .collect();
+        assert_eq!(
+            sent,
+            b"\t\tx".to_vec(),
+            "both Tabs and the next key reach the shell"
+        );
+    }
+
+    #[test]
+    fn double_click_selects_a_whole_path_and_single_click_clears() {
+        let chars: Vec<char> = r"PS C:\src\forge\main.rs> ls".chars().collect();
+        assert_eq!(word_bounds(&chars, 8), (3, 23));
+        assert_eq!(
+            word_bounds(&chars, 2),
+            (2, 3),
+            "a space selects only itself"
+        );
+        let point = CellPoint { row: 4, col: 8 };
+        let (anchor, end) = click_selection(None, point, &chars, ClickCount::Double, false);
+        assert_eq!(anchor, Some(CellPoint { row: 4, col: 3 }));
+        assert_eq!(end, Some(CellPoint { row: 4, col: 23 }));
+        // A plain click anywhere clears.
+        assert_eq!(
+            click_selection(anchor, point, &chars, ClickCount::Single, false),
+            (None, None)
+        );
+        // Shift+click extends from the anchor.
+        let far = CellPoint { row: 6, col: 1 };
+        assert_eq!(
+            click_selection(anchor, far, &chars, ClickCount::Single, true),
+            (anchor, Some(far))
+        );
+        // Triple click takes the row.
+        assert_eq!(
+            click_selection(None, point, &chars, ClickCount::Triple, false),
+            (
+                Some(CellPoint { row: 4, col: 0 }),
+                Some(CellPoint {
+                    row: 4,
+                    col: chars.len()
+                })
+            )
+        );
     }
 
     #[test]

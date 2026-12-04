@@ -14,6 +14,7 @@ Status: ☐ not started · ◐ in progress · ☑ done
 | M5 | IDE mode | 3 | ◐ |
 | M6 | Code index + benchmark harness | 2 | ◐ |
 | M7 | Agent browser | 2 | ◐ |
+| M7.5 | Stabilize what exists (fix, finish, measure; user sign-off in the real exe) | 3 | ◐ |
 | M8 | Settings, themes, MCP manager, Planner | 2 | ☐ |
 | M9 | Artifacts (live canvas) | 3 | ☐ |
 | M10 | Evidence + REA | 2 | ☐ |
@@ -23,9 +24,11 @@ Status: ☐ not started · ◐ in progress · ☑ done
 | M14 | Packaging, updates, doctor | 1 | ☐ |
 | M15 | Emulators (Android; iOS on macOS) | 2 | ☐ |
 | M16 | 3D LOD index + benchmark vs CodeGraph | 3–4 | ☐ |
-| | **Total** | **≈ 39** | |
+| | **Total** | **≈ 42** | |
 
 Dogfooding: from M4 on, use Forge to build Forge where it helps.
+
+**M3–M7 are not done until the user signs them off in the real exe (D131).** The user's first real use (2026-12-03) found broken or missing basics in each; M7.5 fixes them before M8 starts.
 
 ◐ on M3–M7 means built and proven by tests on Windows, waiting for the user's own screenshot sign-off (and, for M4–M6, a real-engine run that has not been done yet; for M7, the real-exe checkpoint and the unmeasured real-Chrome latency). Nothing about macOS is proven for any of them.
 
@@ -177,6 +180,10 @@ Dogfooding: from M4 on, use Forge to build Forge where it helps.
 - Review (one independent pass, 12 findings; `docs/evidence/M7/review.txt`): 11 fixed with tests that failed first (1 steer consumed by screenshot/assert, 2 screencast start failure leaked a subscriber, 3 steer read state lost on a dropped push, 4 failed network requests never completed and pending rows unbounded, 5 publish high-water mark not reset after reinstall, 7 URL secrets in durable rows, 8 screenshot png serialized as a number array, 9 a full input queue could drop a key-up and a queue error was silent: `full_input_queue_never_drops_key_up`, `input_queue_error_becomes_a_visible_banner`; 10 link reconnect loops spun without backoff: `durable_worker_backs_off_when_daemon_is_down`, capped backoff 250 ms to 3 s on all link reconnect loops and the durable worker subscribes only to the open project's topic; 11 Back availability; 12 closed or vanished tabs kept stale subscriptions: `closed_tab_leaves_desired_set`, `vanished_selected_tab_unsubscribes_stale_subscription`); 6 (`control()` has no project check) is deferred to the final security audit (D128).
 - Gaps: the per-project persisted `browser.tools` setting is not built (only runtime `BrowserAdmin::SetEnabled`); the Elements and Recording panes are placeholders (recording was cut first, as planned); popup folding, JS dialogs and file choosers were never exercised on real Chrome (only `FakeCdp`); R3 (idle frame flicker), R4 (Chrome background traffic) and `DevToolsActivePort` split timing were not recorded separately; the post-M7 real-exe checkpoint has not run.
 - Not proven: macOS (`.app` symlink extraction, exec bits, `mock-keychain`), a real agent driving a real page through a real engine, the user's own sign-off.
+
+### M7.5 — Stabilize what exists (plan `docs/plans/M7.5-stabilize.md`, D131)
+- No new features: finish and fix what is on screen. S0 measure in the real exe; S1 instant project open; S2 a real terminal; S3 every failure visible (banner, log line, timeout + Retry), browser reopen and `+`; S4 agent picker v2 with real model names and IDs (canvas first); S5 Ctrl+K command palette (canvas first); S6 source control at IDE level (canvas first); S7 lightness pass; S8 dead-control sweep; S9 canvas match; S10 user acceptance.
+**Accept:** every budget in the plan met in the release exe (open project < 150 ms, keystroke echo < 30 ms, frame p95 < 8 ms, idle CPU ~0%); every visible control works or says why not; the user signs off each area in the real exe.
 
 ### M8 — Settings, themes, MCP manager, Planner
 - Settings pages per `docs/PRODUCT.md` §11. Zed theme JSON + icon-theme import (search the Zed store on request), installed list with live preview (`SettingsAppearance.dc.html`). MCP: install-from-list + manual JSON + Test. Skills and agent roles editors. Planner board (`Planner.dc.html`).

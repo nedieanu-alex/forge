@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use forge_core::acp::{AgentId, UserAgent};
 use forge_core::agent::{SessionPatch, StartTurn, TurnId};
 use forge_core::hydra::HeadCall;
 use forge_core::index::IndexCall;
@@ -23,6 +24,16 @@ use forge_ui::agent::{
 use tokio::sync::mpsc;
 
 const CONNECT_RETRY: Duration = Duration::from_millis(250);
+
+#[derive(Debug)]
+enum AgentListCall {
+    Read {
+        agent: AgentId,
+        project: Option<ProjectId>,
+    },
+    Add(UserAgent),
+    Remove(AgentId),
+}
 
 enum LinkCommand {
     Stop,
@@ -56,6 +67,12 @@ enum LinkCommand {
     },
     Engines {
         id: PortCommandId,
+        /// Set the "Update model lists" switch first.
+        set_updates: Option<bool>,
+    },
+    AgentList {
+        id: PortCommandId,
+        call: AgentListCall,
     },
     UpdateSession {
         id: PortCommandId,
@@ -84,7 +101,6 @@ enum LinkCommand {
         root: PathBuf,
         json: String,
     },
-    // Terminal operations (M5 S5); keep this group additive because another worker adds head calls below.
     TermOpen {
         id: PortCommandId,
         spec: TermSpec,
@@ -115,18 +131,15 @@ enum LinkCommand {
         id: PortCommandId,
         terminal: TermId,
     },
-    // Hydra head operations (M4 S5); grouped and additive beside the terminal group.
     Heads {
         id: PortCommandId,
         lead: SessionId,
         call: HeadCall,
     },
-    // Code-index operations (M6 S5); user-scoped like the head group.
     Index {
         id: PortCommandId,
         call: IndexCall,
     },
-    // Source-control operations (M5 S6).
     Repo {
         id: PortCommandId,
         request: RepoRequest,
@@ -145,6 +158,11 @@ impl LinkCommand {
             LinkCommand::InterruptTurn { .. } => PortOperation::InterruptTurn,
             LinkCommand::Rewind { .. } => PortOperation::Rewind,
             LinkCommand::Engines { .. } => PortOperation::Engines,
+            LinkCommand::AgentList { call, .. } => match call {
+                AgentListCall::Read { .. } => PortOperation::ReadAgentOptions,
+                AgentListCall::Add(_) => PortOperation::AddAgent,
+                AgentListCall::Remove(_) => PortOperation::RemoveAgent,
+            },
             LinkCommand::UpdateSession { .. } => PortOperation::UpdateSession,
             LinkCommand::DeleteSession { .. } => PortOperation::DeleteSession,
             LinkCommand::LoadTranscript { .. } => PortOperation::LoadTranscript,
@@ -190,7 +208,8 @@ impl LinkCommand {
             | LinkCommand::Heads { id, .. }
             | LinkCommand::Repo { id, .. }
             | LinkCommand::Index { id, .. }
-            | LinkCommand::Engines { id } => *id,
+            | LinkCommand::AgentList { id, .. }
+            | LinkCommand::Engines { id, .. } => *id,
             LinkCommand::SaveLastProject { .. } | LinkCommand::SaveProjectLayout { .. } => {
                 PortCommandId(0)
             }
@@ -234,7 +253,6 @@ fn outcome(
     );
 }
 
-/// The store key of the last opened project root.
 const LAST_PROJECT_KEY: &str = "ui.last_project_root";
 
 fn read_last_project(data: &DataDir) -> Option<PathBuf> {
@@ -461,7 +479,38 @@ impl AgentPort for AgentLink {
     }
 
     fn engines(&mut self) -> PortCommandId {
-        self.issue(|id| LinkCommand::Engines { id })
+        self.issue(|id| LinkCommand::Engines {
+            id,
+            set_updates: None,
+        })
+    }
+
+    fn set_model_updates(&mut self, on: bool) -> PortCommandId {
+        self.issue(|id| LinkCommand::Engines {
+            id,
+            set_updates: Some(on),
+        })
+    }
+
+    fn read_agent_options(&mut self, agent: AgentId, project: Option<ProjectId>) -> PortCommandId {
+        self.issue(|id| LinkCommand::AgentList {
+            id,
+            call: AgentListCall::Read { agent, project },
+        })
+    }
+
+    fn add_agent(&mut self, agent: UserAgent) -> PortCommandId {
+        self.issue(|id| LinkCommand::AgentList {
+            id,
+            call: AgentListCall::Add(agent),
+        })
+    }
+
+    fn remove_agent(&mut self, agent: AgentId) -> PortCommandId {
+        self.issue(|id| LinkCommand::AgentList {
+            id,
+            call: AgentListCall::Remove(agent),
+        })
     }
 
     fn update_session(&mut self, session: SessionId, patch: SessionPatch) -> PortCommandId {
@@ -481,7 +530,6 @@ impl AgentPort for AgentLink {
     }
 
     fn save_last_project(&mut self, root: PathBuf) {
-        // Fire-and-forget: the write does not report back. A stopped link is a no-op.
         let _ = self.tx.send(LinkCommand::SaveLastProject { root });
     }
 
@@ -608,11 +656,17 @@ async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, que
             continue;
         }
         let commands = Arc::new(commands);
+        let term_input = spawn_term_writer(Arc::clone(&commands), Arc::clone(&queue));
         loop {
             tokio::select! {
                 command = rx.recv() => {
                     let Some(command) = command else { return };
                     if matches!(command, LinkCommand::Stop) { return; }
+                    if let LinkCommand::TermInput { id, terminal, data } = command {
+                        // Keystrokes go through one ordered writer, never one task per key.
+                        let _ = term_input.send((id, terminal, data));
+                        continue;
+                    }
                     if let LinkCommand::LoadTranscript { id, session } = &command {
                         let result = read_transcript(&data, *session)
                             .map(|events| PortOutcome::TranscriptLoaded { session: *session, events });
@@ -647,6 +701,41 @@ async fn worker(data: DataDir, mut rx: mpsc::UnboundedReceiver<LinkCommand>, que
             }
         }
     }
+}
+
+/// The single writer for terminal input. Keys reach the shell in the order they were typed;
+/// input already queued for the same terminal is sent as one write. Only failures report back.
+fn spawn_term_writer(
+    client: Arc<Client>,
+    queue: EventQueue,
+) -> tokio::sync::mpsc::UnboundedSender<(PortCommandId, TermId, Vec<u8>)> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(PortCommandId, TermId, Vec<u8>)>();
+    tokio::spawn(async move {
+        let mut held: Option<(PortCommandId, TermId, Vec<u8>)> = None;
+        loop {
+            let next = match held.take() {
+                Some(item) => item,
+                None => match rx.recv().await {
+                    Some(item) => item,
+                    None => return,
+                },
+            };
+            let (id, terminal, mut data) = next;
+            while let Ok(more) = rx.try_recv() {
+                if more.1 == terminal {
+                    data.extend_from_slice(&more.2);
+                } else {
+                    held = Some(more);
+                    break;
+                }
+            }
+            if let Err(err) = client.term_input(terminal, data).await {
+                tracing::warn!(%err, "terminal input failed");
+                outcome(&queue, id, PortOperation::TermInput, Err(err.to_string()));
+            }
+        }
+    });
+    tx
 }
 
 /// One terminal subscription owns one daemon connection, so streamed output never shares a
@@ -716,6 +805,7 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
     let id = command.id();
     let operation = command.operation();
     tokio::spawn(async move {
+        let started = std::time::Instant::now();
         let result = match command {
             LinkCommand::Stop => unreachable!("stop is handled by the worker"),
             LinkCommand::OpenProject { root, .. } => client
@@ -760,11 +850,27 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
                     checkpoint,
                 })
                 .map_err(|e| e.to_string()),
-            LinkCommand::Engines { .. } => client
-                .engines()
-                .await
-                .map(|engines| PortOutcome::Engines { engines })
-                .map_err(|e| e.to_string()),
+            LinkCommand::Engines { set_updates, .. } => match set_updates {
+                Some(on) => client.set_model_updates(on).await,
+                None => client.engine_list().await,
+            }
+            .map(|(engines, model_updates)| PortOutcome::Engines {
+                engines,
+                model_updates,
+            })
+            .map_err(|e| e.to_string()),
+            LinkCommand::AgentList { call, .. } => match call {
+                AgentListCall::Read { agent, project } => {
+                    client.read_agent_options(agent, project).await
+                }
+                AgentListCall::Add(agent) => client.add_agent(agent).await,
+                AgentListCall::Remove(agent) => client.remove_agent(agent).await,
+            }
+            .map(|(engines, model_updates)| PortOutcome::Engines {
+                engines,
+                model_updates,
+            })
+            .map_err(|e| e.to_string()),
             LinkCommand::UpdateSession { session, patch, .. } => client
                 .update_session(session, patch)
                 .await
@@ -836,6 +942,10 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
                 unreachable!("store-backed commands are answered by the worker")
             }
         };
+        crate::perf::log_request(&operation, started.elapsed());
+        if let Err(error) = &result {
+            tracing::warn!(?operation, %error, "daemon request failed");
+        }
         outcome(&queue, id, operation, result);
     });
 }
@@ -931,7 +1041,10 @@ mod tests {
                             plan_usage: false,
                             effort: true,
                         },
+                        models: Vec::new(),
+                        models_source: None,
                         model_choices: Vec::new(),
+                        acp: None,
                     })
                     .collect()
             })
@@ -1116,6 +1229,7 @@ mod tests {
             effort: None,
             attachments: Vec::new(),
             approves_plan: None,
+            acp: None,
         });
         let started = wait_for_outcome(&mut port, PortOperation::StartTurn);
         assert!(matches!(started, PortOutcome::TurnStarted { turn } if turn.0 > 0));
@@ -1342,7 +1456,6 @@ mod tests {
         let mut port = AgentLink::connect(&data);
         let mut state = forge_ui::agent::state::AgentState::default();
 
-        // Open project → session list follows.
         port.open_project(project_root.clone());
         assert!(
             pump(&mut port, &mut state, 15, |s| s.project.is_some()),
@@ -1360,7 +1473,6 @@ mod tests {
         assert!(forge_ui::agent::state::effort_visible(Some(claude)));
         assert!(!forge_ui::agent::state::effort_levels(Some(claude)).is_empty());
 
-        // New session → selected.
         let project = state.project.as_ref().expect("project").id;
         port.create_session(project);
         assert!(

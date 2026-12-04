@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::acp::AgentId;
 use crate::agent::{EffortLevel, ModelId, TurnRow};
 use crate::browser::BrowserAccess;
 use crate::engine::EngineKind;
@@ -233,6 +234,8 @@ pub struct EngineSpec {
     pub engine: EngineKind,
     pub model: Option<ModelId>,
     pub effort: Option<EffortLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,6 +326,7 @@ fn spec(engine: EngineKind, model: Option<ModelId>, effort: Option<EffortLevel>)
         engine,
         model,
         effort,
+        agent: None,
     }
 }
 
@@ -356,7 +360,10 @@ static RECIPES: LazyLock<Vec<HydraPair>> = LazyLock::new(|| {
             id: RecipeId::borrowed("opus-opencode"),
             label: "Opus leads OpenCode ×2".to_owned(),
             lead,
-            heads: HeadsConfig::Uniform(spec(EngineKind::Opencode, None, None)),
+            heads: HeadsConfig::Uniform(EngineSpec {
+                agent: AgentId::try_from("opencode").ok(),
+                ..spec(EngineKind::Acp, None, None)
+            }),
             max_heads: 2,
         },
     ]

@@ -74,19 +74,5 @@ expression: "serde_json::Value::Object(out.clone())"
       "mcp_servers.forge.tools.browser_set_device.approval_mode=\"approve\""
     ],
     "env": []
-  },
-  "Opencode": {
-    "argv": [
-      "run",
-      "--standalone",
-      "--format",
-      "json",
-      "--agent",
-      "build",
-      "say pong"
-    ],
-    "env": [
-      "OPENCODE_CONFIG_CONTENT={\"mcp\":{\"servers\":{\"forge\":{\"command\":[\"C:/Forge/forge.exe\",\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--tool-groups\",\"heads,index,browser_full\",\"--max-wait-s\",\"55\"],\"type\":\"local\"}}},\"permissions\":[{\"action\":\"forge_subagent_create\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_wait\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_send\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_list\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_interrupt\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_close\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_merge\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_codegraph_explore\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_navigate\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_back\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_snapshot\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_click\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_type\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_press_key\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_wait_for\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_assert\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_screenshot\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_console\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_network\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_browser_set_device\",\"effect\":\"allow\",\"resource\":\"*\"}]}"
-    ]
   }
 }

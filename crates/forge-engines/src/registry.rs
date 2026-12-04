@@ -1,10 +1,5 @@
 //! The CLI registry: a data table keyed by `EngineKind` describing how each engine CLI
 //! is launched, plus construction of a [`LaunchSpec`] from a detection and a request.
-//!
-//! Research evidence lives in `docs/plans/M2-engine-cli-notes.md`. The cursor-agent row
-//! is unverified: the CLI is not installed on the dev PC, so its flags come from the
-//! vendor docs (<https://cursor.com/docs/cli/reference/parameters>,
-//! <https://cursor.com/docs/cli/headless>) and have never been probed.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -27,27 +22,20 @@ pub const EFFORT_PLACEHOLDER: &str = "{effort}";
 /// lines cap near 32767; Forge rejects earlier rather than relying on the OS error.
 pub const MAX_ARGV_PROMPT_UTF16: usize = 30000;
 
-/// How a CLI is driven non-interactively.
 pub enum NonInteractiveMode {
     /// Exact argument prefix for a headless streaming turn.
     EngineArgs(&'static [&'static str]),
 }
 
-/// How the prompt reaches the engine.
 pub enum PromptMode {
-    /// Written to the child's stdin.
     Stdin {
         /// Close stdin after writing (most CLIs read to EOF).
         close_after_write: bool,
     },
     /// Passed as an argument: positional when `flag` is `None`, or after a flag.
-    Argv {
-        /// The flag before the prompt, if the CLI uses one.
-        flag: Option<&'static str>,
-    },
+    Argv { flag: Option<&'static str> },
 }
 
-/// How a session is resumed.
 pub enum ResumeMode {
     /// The CLI cannot resume headlessly.
     Unsupported,
@@ -56,9 +44,7 @@ pub enum ResumeMode {
     EngineArgs(&'static [&'static str]),
 }
 
-/// The stdout stream shape.
 pub enum StreamFormat {
-    /// Newline-delimited JSON.
     Ndjson,
 }
 
@@ -75,29 +61,19 @@ pub enum PlanUsageMode {
 /// `--dangerously-bypass-approvals-and-sandbox`, `--yolo` and `--auto` approvals are
 /// banned in both modes.
 pub struct ModeArgs {
-    /// Arguments for [`crate::backend::TurnMode::ReadOnly`].
     pub read_only: &'static [&'static str],
-    /// Arguments for [`crate::backend::TurnMode::Build`].
     pub build: &'static [&'static str],
 }
 
-/// One row of the registry data table.
 pub struct CliSpec {
-    /// Which engine.
     pub kind: EngineKind,
     /// The command name resolved on PATH.
     pub command: &'static str,
-    /// What the engine can report or do.
     pub capabilities: Capabilities,
-    /// Arguments that print the version.
     pub version_args: &'static [&'static str],
-    /// Headless streaming invocation.
     pub noninteractive: NonInteractiveMode,
-    /// Prompt transport.
     pub prompt: PromptMode,
-    /// Resume invocation.
     pub resume: ResumeMode,
-    /// Stdout stream shape.
     pub stream: StreamFormat,
     /// Mode selection arguments, appended to both fresh and resumed turns.
     pub mode_args: ModeArgs,
@@ -109,52 +85,11 @@ pub struct CliSpec {
     /// Engine-specific environment additions. Never fence variables: `ProcessFence`
     /// owns the baseline and these must not replace it.
     pub extra_env: &'static [(&'static str, &'static str)],
-    /// How this CLI receives the per-turn Forge MCP server.
     pub mcp: McpMode,
-    /// Plan/quota reader.
     pub plan_usage: PlanUsageMode,
 }
 
-// Evidence for each row, from `docs/plans/M2-engine-cli-notes.md` plus local `--help`
-// probes run 2026-12-03 on the dev PC (claude 2.1.280, codex 0.165.0, opencode 2.2.5):
-//
-// claude: headless `claude -p --output-format stream-json --verbose` (notes "Invocation
-//   shapes"); resume `--resume <id>` measured in `claude/resume.ndjson`. Prompt is
-//   positional argv: raw stdin did not substitute for a positional prompt in the probe
-//   (notes open question 2), so stdin is not proven for this CLI. Mode: `plan` and
-//   `acceptEdits` are both measured choices of `--permission-mode` in the local
-//   `claude --help`. Effort: `low medium high xhigh max` measured in the same help.
-//
-// codex: `codex exec --json` measured in `codex/ping.ndjson`; `--skip-git-repo-check`
-//   was used in the probes so a turn does not depend on a git repo. Resume
-//   `codex exec resume --json <id>` measured in `codex/resume.ndjson`. Prompt via stdin:
-//   the vendor docs say stdin is the prompt when the positional argument is omitted, and
-//   the measured fixtures prove the CLI consumes stdin in exec mode; a direct stdin-only
-//   prompt probe has not been run. Mode: `--sandbox` exists on `exec` but NOT on
-//   `exec resume` (measured local `--help` of both), so the mode is passed uniformly as
-//   `-c sandbox_mode='"<mode>"'`; `sandbox_mode` is the documented config key
-//   (learn.chatgpt.com config docs) and `-c` overrides have the highest precedence.
-//   Effort `-c model_reasoning_effort='"<level>"'` is the measured quoting pattern from
-//   the notes. The `windows.sandbox` elevated workaround is deliberately NOT baked in.
-//
-// opencode: `opencode run --format json` measured in `opencode/ping.ndjson`.
-//   `--standalone` is included because the notes show it runs a private server child
-//   instead of connecting to the user's background service; a turn owns its process
-//   tree, so the private tree is the containable shape. Resume `--session <id>` measured
-//   in `opencode/resume.ndjson`. Prompt is positional argv: the notes found no stdin
-//   prompt mode in `opencode run --help`. Mode: `--agent plan` is documented in the
-//   notes; `--agent build` is measured in `opencode debug agents` output on the dev PC
-//   ("The default agent. Executes tools based on configured permissions."). No `--auto`
-//   in either mode because it auto-approves permissions. Effort: no flag exists in
-//   `opencode run --help` (measured); the `#variant` model suffix is not an effort
-//   contract, so effort is ignored for this engine.
-//
-// cursor-agent: UNVERIFIED (not installed). Vendor docs: `-p` print mode,
-//   `--output-format stream-json`, `--resume [chatId]`, `--model`. Mode: `--mode plan`
-//   is documented read-only (plan/ask are the read-only modes; plan matches the
-//   cross-engine intent). Build uses the default agent mode with no extra flags: the
-//   docs say `--force` also allows shell commands, so Forge does not pass it. Effort:
-//   no flag, the effort is baked into the model id per the docs, so effort is ignored.
+// D146: where each row's flags come from.
 fn builtin_specs() -> Vec<CliSpec> {
     vec![
         CliSpec {
@@ -237,94 +172,15 @@ fn builtin_specs() -> Vec<CliSpec> {
             mcp: McpMode::TomlConfig,
             plan_usage: PlanUsageMode::Unsupported,
         },
-        CliSpec {
-            kind: EngineKind::CursorAgent,
-            command: "cursor-agent",
-            capabilities: Capabilities {
-                streaming_text: true,
-                thinking: false,
-                tool_calls: true,
-                usage: false,
-                exact_cost: false,
-                resume: true,
-                plan_usage: false,
-                effort: false,
-            },
-            version_args: &["--version"],
-            noninteractive: NonInteractiveMode::EngineArgs(&[
-                "-p",
-                "--output-format",
-                "stream-json",
-            ]),
-            prompt: PromptMode::Argv { flag: None },
-            resume: ResumeMode::EngineArgs(&[
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--resume",
-                RESUME_PLACEHOLDER,
-            ]),
-            stream: StreamFormat::Ndjson,
-            mode_args: ModeArgs {
-                read_only: &["--mode", "plan"],
-                build: &[],
-            },
-            model_args: &["--model", MODEL_PLACEHOLDER],
-            effort_args: &[],
-            extra_env: &[],
-            mcp: McpMode::Unsupported,
-            plan_usage: PlanUsageMode::Unsupported,
-        },
-        CliSpec {
-            kind: EngineKind::Opencode,
-            command: "opencode",
-            capabilities: Capabilities {
-                streaming_text: true,
-                thinking: false,
-                tool_calls: true,
-                usage: true,
-                exact_cost: true,
-                resume: true,
-                plan_usage: false,
-                effort: false,
-            },
-            version_args: &["--version"],
-            noninteractive: NonInteractiveMode::EngineArgs(&[
-                "run",
-                "--standalone",
-                "--format",
-                "json",
-            ]),
-            prompt: PromptMode::Argv { flag: None },
-            resume: ResumeMode::EngineArgs(&[
-                "run",
-                "--standalone",
-                "--format",
-                "json",
-                "--session",
-                RESUME_PLACEHOLDER,
-            ]),
-            stream: StreamFormat::Ndjson,
-            mode_args: ModeArgs {
-                read_only: &["--agent", "plan"],
-                build: &["--agent", "build"],
-            },
-            model_args: &["--model", MODEL_PLACEHOLDER],
-            effort_args: &[],
-            extra_env: &[],
-            mcp: McpMode::EnvJson,
-            plan_usage: PlanUsageMode::Unsupported,
-        },
     ]
 }
 
-/// The data table of all CLI engines, keyed by kind.
 pub struct CliRegistry {
     specs: BTreeMap<EngineKind, CliSpec>,
 }
 
 impl CliRegistry {
-    /// The builtin table: claude, codex, cursor-agent, opencode.
+    /// The builtin table: claude, codex (D145).
     pub fn builtin() -> Self {
         CliRegistry {
             specs: builtin_specs().into_iter().map(|s| (s.kind, s)).collect(),
@@ -339,12 +195,10 @@ impl CliRegistry {
         }
     }
 
-    /// Every engine kind in the table.
     pub fn kinds(&self) -> impl Iterator<Item = EngineKind> + '_ {
         self.specs.keys().copied()
     }
 
-    /// One row.
     pub fn spec(&self, kind: EngineKind) -> Option<&CliSpec> {
         self.specs.get(&kind)
     }
@@ -472,7 +326,7 @@ impl CliRegistry {
                         )));
                     }
                 }
-                McpMode::EnvJson | McpMode::Unsupported => {}
+                McpMode::AcpSession | McpMode::Unsupported => {}
             }
             if spec.mcp == McpMode::Unsupported {
                 return Err(EngineError::Unsupported(
@@ -533,22 +387,11 @@ impl CliRegistry {
         };
         prefix.extend(args);
 
-        let mut env: Vec<(OsString, OsString)> = spec
+        let env: Vec<(OsString, OsString)> = spec
             .extra_env
             .iter()
             .map(|(k, v)| (OsString::from(k), OsString::from(v)))
             .collect();
-        if let Some(mcp) = &req.mcp
-            && spec.mcp == McpMode::EnvJson
-        {
-            // Documented OpenCode mechanism (v2 schema). On opencode 2.2.5 the local
-            // probe accepted project config but did not show this env override in
-            // `debug config`; see docs/plans/M2-engine-cli-notes.md before relying on it.
-            env.push((
-                OsString::from("OPENCODE_CONFIG_CONTENT"),
-                OsString::from(opencode_mcp_json(mcp)),
-            ));
-        }
 
         Ok(LaunchSpec {
             program,
@@ -567,35 +410,6 @@ fn claude_mcp_json(mcp: &McpAttach) -> String {
                 "args": mcp.server_args(),
             }
         }
-    })
-    .to_string()
-}
-
-fn opencode_mcp_json(mcp: &McpAttach) -> String {
-    let mut command = vec![mcp.exe.to_string_lossy().into_owned()];
-    command.extend(mcp.server_args());
-    let permissions = mcp
-        .scope
-        .tool_names()
-        .into_iter()
-        .map(|tool| {
-            serde_json::json!({
-                "action": format!("forge_{tool}"),
-                "resource": "*",
-                "effect": "allow",
-            })
-        })
-        .collect::<Vec<_>>();
-    serde_json::json!({
-        "mcp": {
-            "servers": {
-                "forge": {
-                    "type": "local",
-                    "command": command,
-                }
-            }
-        },
-        "permissions": permissions,
     })
     .to_string()
 }
@@ -624,7 +438,7 @@ fn toml_basic_string(value: &str) -> String {
 
 /// `cmd.exe` resolved through the system root, never through PATH or the working
 /// directory, so a project-local `cmd.exe` cannot be picked up.
-fn cmd_exe_path() -> PathBuf {
+pub(crate) fn cmd_exe_path() -> PathBuf {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from(r"C:\Windows"));
     PathBuf::from(root).join(r"System32\cmd.exe")
 }

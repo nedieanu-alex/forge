@@ -1,11 +1,12 @@
 ---
 source: crates/forge-core/src/ipc.rs
+assertion_line: 804
 expression: msgs
 ---
 [
   {
     "t": "welcome",
-    "protocol": 10,
+    "protocol": 12,
     "daemon_pid": 42
   },
   {
@@ -190,8 +191,57 @@ expression: msgs
                 "choice": "custom"
               }
             ]
+          },
+          {
+            "kind": "acp",
+            "command": "opencode",
+            "installed": true,
+            "version": "2.2.5",
+            "capabilities": {
+              "streaming_text": true,
+              "thinking": true,
+              "tool_calls": true,
+              "usage": true,
+              "exact_cost": true,
+              "resume": true,
+              "plan_usage": false,
+              "effort": true
+            },
+            "model_choices": [],
+            "models_source": "engine",
+            "acp": {
+              "agent": "opencode",
+              "name": "OpenCode",
+              "origin": "registry",
+              "state": {
+                "state": "not_signed_in",
+                "detail": {
+                  "methods": [
+                    "opencode-login"
+                  ]
+                }
+              },
+              "options": [
+                {
+                  "id": "mode",
+                  "name": "Mode",
+                  "category": "mode",
+                  "current": "build",
+                  "values": [
+                    {
+                      "value": "plan",
+                      "name": "Plan",
+                      "description": null
+                    }
+                  ]
+                }
+              ],
+              "options_read_at_ms": 3000,
+              "website": null
+            }
           }
-        ]
+        ],
+        "model_updates": true
       }
     }
   },

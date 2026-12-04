@@ -32,7 +32,6 @@ pub use toolbar::{ControlButtons, control_buttons, control_label, may_forward_in
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BrowserCommandId(pub u64);
 
-/// Which browser operation a command asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrowserPortOperation {
     View,
@@ -50,7 +49,6 @@ pub enum BrowserPortOperation {
 /// Something the browser UI can apply after a frame-bounded drain.
 #[derive(Clone, Debug)]
 pub enum BrowserPortEvent {
-    /// A fresh derived browser view.
     View(BrowserView),
     /// The newest decoded frame for one tab. Older frames never reach the UI.
     Frame {
@@ -58,16 +56,18 @@ pub enum BrowserPortEvent {
         seq: u64,
         image: ColorImage,
     },
-    /// One console line.
-    Console { tab: TabId, line: ConsoleLine },
-    /// One redacted network row.
-    Network { tab: TabId, row: NetworkRow },
-    /// Steer read state changed.
+    Console {
+        tab: TabId,
+        line: ConsoleLine,
+    },
+    Network {
+        tab: TabId,
+        row: NetworkRow,
+    },
     Steer {
         session: SessionId,
         read_at: Option<UnixMs>,
     },
-    /// A command outcome.
     Command {
         id: BrowserCommandId,
         operation: BrowserPortOperation,
@@ -78,35 +78,27 @@ pub enum BrowserPortEvent {
 /// What the browser UI needs from the app-side browser link. Every method is fire-and-forget;
 /// replies and pushes arrive through `drain_events` so the UI thread never waits on IPC.
 pub trait BrowserPort: Send + 'static {
-    /// Read the derived view for one project.
     fn view(&mut self, project: ProjectId) -> BrowserCommandId;
-    /// Send a user control command for one tab.
     fn control(&mut self, tab: TabId, cmd: ControlCmd) -> BrowserCommandId;
     /// Forward user input. The UI sends this only while the tab is user-controlled.
     fn input(&mut self, tab: TabId, input: forge_core::browser::BrowserInput);
     /// Steer the owning agent before its next browser result.
     fn steer(&mut self, session: SessionId, text: String) -> BrowserCommandId;
-    /// Open a persistent user tab.
     fn open_user_tab(&mut self, project: ProjectId, url: Option<HttpUrl>) -> BrowserCommandId;
-    /// Close one tab.
     fn close_tab(&mut self, tab: TabId) -> BrowserCommandId;
     /// Navigate one user-controlled tab.
     fn navigate(&mut self, tab: TabId, url: HttpUrl) -> BrowserCommandId;
-    /// Change device emulation for one tab.
     fn set_device(&mut self, tab: TabId, preset: DevicePreset) -> BrowserCommandId;
     /// Plan an install into a user-chosen folder. No network or disk write happens here.
     fn install_plan(&mut self, dest: PathBuf) -> BrowserCommandId;
-    /// Install the pinned browser into a user-chosen folder.
     fn install(&mut self, dest: PathBuf, version: String, c_confirmed: bool) -> BrowserCommandId;
     /// Subscribe to one tab's page state and frames at a desired physical pixel size.
     fn subscribe(&mut self, tab: TabId, hint: ViewportHint);
-    /// Stop one tab subscription.
     fn unsubscribe(&mut self, tab: TabId);
     /// Drain at most one frame's worth of events.
     fn drain_events(&mut self, budget: Duration) -> Vec<BrowserPortEvent>;
 }
 
-/// One command recorded by `FakeBrowserPort`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordedBrowserCommand {
     View {
@@ -166,7 +158,6 @@ pub struct FakeBrowserPort {
 }
 
 impl FakeBrowserPort {
-    /// Empty, not-installed fake.
     pub fn new() -> Self {
         Self {
             view: BrowserView {
@@ -254,7 +245,6 @@ impl FakeBrowserPort {
         fake
     }
 
-    /// Replace the fake's view.
     pub fn with_view(mut self, view: BrowserView) -> Self {
         self.view = view;
         self
@@ -265,12 +255,10 @@ impl FakeBrowserPort {
         self.events.push_back(event);
     }
 
-    /// Queue a decoded frame push.
     pub fn push_frame(&mut self, tab: TabId, seq: u64, image: ColorImage) {
         self.push_event(BrowserPortEvent::Frame { tab, seq, image });
     }
 
-    /// Commands and subscriptions recorded so far.
     pub fn recorded(&self) -> &[RecordedBrowserCommand] {
         &self.recorded
     }
@@ -377,17 +365,14 @@ impl BrowserPort for FakeBrowserPort {
     }
 }
 
-/// Bottom developer-tools tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DevtoolsTab {
-    /// Console lines.
     #[default]
     Console,
     /// Redacted network rows.
     Network,
     /// The agent snapshot tree approximation.
     Elements,
-    /// Optional recording pane.
     Recording,
 }
 
@@ -400,7 +385,6 @@ impl DevtoolsTab {
         DevtoolsTab::Recording,
     ];
 
-    /// Label.
     pub fn label(self) -> &'static str {
         match self {
             DevtoolsTab::Console => "Console",
@@ -414,7 +398,6 @@ impl DevtoolsTab {
 /// Agent-tabs or My-tabs segment of the browser view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BrowserTabSegment {
-    /// Tabs owned by agent sessions.
     #[default]
     Agent,
     /// Persistent user tabs.
@@ -422,7 +405,6 @@ pub enum BrowserTabSegment {
 }
 
 impl BrowserTabSegment {
-    /// Whether one tab belongs in this segment.
     pub fn contains(self, tab: &BrowserTabView) -> bool {
         match self {
             BrowserTabSegment::Agent => matches!(tab.owner, TabOwner::Agent { .. }),
@@ -441,7 +423,6 @@ pub fn tab_segment_counts(view: &BrowserView) -> (usize, usize) {
     (agent, view.tabs.len().saturating_sub(agent))
 }
 
-/// One decoded frame retained for a tab.
 #[derive(Clone, Debug)]
 pub struct TabFrame {
     pub seq: u64,
@@ -467,7 +448,6 @@ impl FrameInbox {
         true
     }
 
-    /// Newest frame for one tab.
     pub fn get(&self, tab: TabId) -> Option<&TabFrame> {
         self.frames.get(&tab)
     }
@@ -549,12 +529,20 @@ pub struct BrowserPane {
     pub coalescer: MoveCoalescer,
     pub viewport_hints: ViewportHintDebouncer,
     pub subscribed_tab: Option<TabId>,
+    /// Whether a project is open; without one there is no browser to reach. Set by the shell.
+    pub project_open: bool,
     view_requested: bool,
     view_received: bool,
+    /// Why the last view request failed, shown with Retry instead of a spinner.
+    view_error: Option<String>,
+    /// egui time the current wait for a view started.
+    view_wait_since: Option<f64>,
 }
 
+/// How long the pane waits for its first view before it offers Retry.
+pub const VIEW_TIMEOUT_S: f64 = 10.0;
+
 impl BrowserPane {
-    /// Empty browser pane.
     pub fn new() -> Self {
         Self {
             view: BrowserView {
@@ -580,8 +568,11 @@ impl BrowserPane {
             coalescer: MoveCoalescer::default(),
             viewport_hints: ViewportHintDebouncer::default(),
             subscribed_tab: None,
+            project_open: true,
             view_requested: false,
             view_received: false,
+            view_error: None,
+            view_wait_since: None,
         }
     }
 
@@ -616,12 +607,10 @@ impl BrowserPane {
         pane
     }
 
-    /// Title-bar counts.
     pub fn tab_counts(&self) -> (usize, usize) {
         tab_segment_counts(&self.view)
     }
 
-    /// Tabs in the active segment.
     pub fn segment_tabs(&self) -> Vec<&BrowserTabView> {
         self.view
             .tabs
@@ -655,6 +644,8 @@ impl BrowserPane {
                 BrowserPortEvent::View(view) => {
                     self.view = view;
                     self.view_received = true;
+                    self.view_error = None;
+                    self.view_wait_since = None;
                 }
                 BrowserPortEvent::Frame { tab, seq, image } => {
                     self.frames.insert(tab, seq, image);
@@ -726,8 +717,19 @@ impl BrowserPane {
                         self.install.installing = false;
                         self.install.error = Some(error);
                     }
-                    (BrowserPortOperation::Control | BrowserPortOperation::Input, Err(error)) => {
-                        self.blocked_notice = Some(error);
+                    (BrowserPortOperation::View, Err(error)) => {
+                        if !self.view_received {
+                            self.view_error = Some(error);
+                        }
+                    }
+                    (BrowserPortOperation::OpenUserTab, Ok(BrowserServiceReply::Tab { tab })) => {
+                        // Show the tab `+` just opened.
+                        self.segment = BrowserTabSegment::User;
+                        self.selected = Some(tab);
+                        self.blocked_notice = None;
+                    }
+                    (operation, Err(error)) => {
+                        self.blocked_notice = Some(command_failure_text(operation, &error));
                     }
                     _ => {}
                 },
@@ -736,7 +738,14 @@ impl BrowserPane {
         self.frames.take_dirty()
     }
 
-    /// Whether the shell should ask the port for a view.
+    /// Ask for the view again (Retry, or the pane was reopened). A view already on screen
+    /// stays there until the fresh one arrives.
+    pub fn refresh_view(&mut self) {
+        self.view_requested = false;
+        self.view_error = None;
+        self.view_wait_since = None;
+    }
+
     pub fn take_view_needed(&mut self) -> bool {
         if self.view_requested {
             false
@@ -753,7 +762,6 @@ impl Default for BrowserPane {
     }
 }
 
-/// One action the browser view asks the shell/port layer to perform.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrowserAction {
     Control {
@@ -798,14 +806,12 @@ pub enum BrowserAction {
     },
 }
 
-/// What the browser view resolved during one frame.
 #[derive(Clone, Debug, Default)]
 pub struct BrowserOutput {
     pub actions: Vec<BrowserAction>,
 }
 
-/// Format unix milliseconds as the canvas's compact HH:MM:SS clock (UTC; local-time formatting
-/// belongs to the app-side platform layer once it exists).
+/// Unix milliseconds as the canvas's compact HH:MM:SS clock, in UTC.
 pub fn clock_hms(at_ms: UnixMs) -> String {
     let seconds = at_ms.div_euclid(1_000).rem_euclid(86_400);
     let h = seconds / 3_600;
@@ -822,7 +828,6 @@ pub fn steer_status(read_at: Option<UnixMs>) -> String {
     }
 }
 
-/// Draw the complete browser view into `ui`.
 pub fn show_browser(
     ui: &mut egui::Ui,
     theme: &crate::theme::Theme,
@@ -830,13 +835,7 @@ pub fn show_browser(
 ) -> BrowserOutput {
     let mut out = BrowserOutput::default();
     if !pane.view_received {
-        ui.centered_and_justified(|ui| {
-            ui.label(
-                egui::RichText::new("Connecting to the browser…")
-                    .font(crate::theme::font_regular(theme.text.page_title))
-                    .color(theme.colors.text_muted),
-            );
-        });
+        show_waiting(ui, theme, pane);
         return out;
     }
     if matches!(
@@ -880,6 +879,103 @@ pub fn show_browser(
     side_ui.shrink_clip_rect(side_rect);
     side::show_side(&mut side_ui, theme, pane, &mut out);
     out
+}
+
+/// What the pane shows before its first view: never an endless spinner.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WaitingState {
+    NoProject,
+    Connecting { retry_in_s: f64 },
+    Failed(String),
+    TimedOut,
+}
+
+/// Decide the waiting state at egui time `now`; starts the wait clock on first call.
+pub fn waiting_state(pane: &mut BrowserPane, now: f64) -> WaitingState {
+    if !pane.project_open {
+        return WaitingState::NoProject;
+    }
+    if let Some(error) = &pane.view_error {
+        return WaitingState::Failed(error.clone());
+    }
+    let since = *pane.view_wait_since.get_or_insert(now);
+    let waited = now - since;
+    if waited >= VIEW_TIMEOUT_S {
+        WaitingState::TimedOut
+    } else {
+        WaitingState::Connecting {
+            retry_in_s: VIEW_TIMEOUT_S - waited,
+        }
+    }
+}
+
+fn show_waiting(ui: &mut egui::Ui, theme: &crate::theme::Theme, pane: &mut BrowserPane) {
+    let c = theme.colors;
+    let now = ui.input(|input| input.time);
+    let state = waiting_state(pane, now);
+    let (title, detail, retry) = match &state {
+        WaitingState::NoProject => (
+            "No project open".to_owned(),
+            "Open a project to use the agent browser.".to_owned(),
+            false,
+        ),
+        WaitingState::Connecting { retry_in_s } => {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f64(retry_in_s.max(0.1)));
+            (
+                "Connecting to the browser…".to_owned(),
+                String::new(),
+                false,
+            )
+        }
+        WaitingState::Failed(error) => ("Can't reach the browser".to_owned(), error.clone(), true),
+        WaitingState::TimedOut => (
+            "The browser isn't answering".to_owned(),
+            format!(
+                "No reply from the Forge daemon after {} seconds.",
+                VIEW_TIMEOUT_S as u32
+            ),
+            true,
+        ),
+    };
+    ui.centered_and_justified(|ui| {
+        ui.vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new(title)
+                    .font(crate::theme::font_regular(theme.text.page_title))
+                    .color(if retry { c.text } else { c.text_muted }),
+            );
+            if !detail.is_empty() {
+                ui.add_space(theme.space.s8);
+                ui.label(
+                    egui::RichText::new(detail)
+                        .font(crate::theme::font_regular(theme.text.base))
+                        .color(c.text_muted),
+                );
+            }
+            if retry {
+                ui.add_space(theme.space.s16);
+                if install::small_button(ui, theme, "Retry", true, true).clicked() {
+                    pane.refresh_view();
+                }
+            }
+        });
+    });
+}
+
+pub fn command_failure_text(operation: BrowserPortOperation, error: &str) -> String {
+    let what = match operation {
+        BrowserPortOperation::OpenUserTab => "Couldn't open a tab",
+        BrowserPortOperation::CloseTab => "Couldn't close the tab",
+        BrowserPortOperation::Navigate => "Couldn't open that address",
+        BrowserPortOperation::SetDevice => "Couldn't switch the device",
+        BrowserPortOperation::Steer => "Couldn't send the note to the agent",
+        BrowserPortOperation::Control | BrowserPortOperation::Input => return error.to_owned(),
+        BrowserPortOperation::View
+        | BrowserPortOperation::InstallPlan
+        | BrowserPortOperation::Install => "Browser request failed",
+    };
+    format!("{what}: {error}")
 }
 
 fn show_browser_main(

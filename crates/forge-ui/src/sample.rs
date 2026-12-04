@@ -67,6 +67,8 @@ fn engines() -> Vec<EngineInfo> {
             installed: true,
             version: Some("2.0.1".to_owned()),
             capabilities,
+            models: Vec::new(),
+            models_source: None,
             model_choices: vec![
                 forge_core::agent::ModelChoice::Default,
                 forge_core::agent::ModelChoice::Model {
@@ -74,6 +76,7 @@ fn engines() -> Vec<EngineInfo> {
                         .unwrap_or_else(|_| unreachable!("static valid id")),
                 },
             ],
+            acp: None,
         },
         EngineInfo {
             kind: EngineKind::Codex,
@@ -81,7 +84,10 @@ fn engines() -> Vec<EngineInfo> {
             installed: false,
             version: None,
             capabilities,
+            models: Vec::new(),
+            models_source: None,
             model_choices: vec![],
+            acp: None,
         },
     ]
 }
@@ -120,6 +126,7 @@ fn sample_events(session: SessionId) -> Vec<Event> {
         prompt: "Add pagination to the blog list, 10 posts per page, with tests. Keep the URL shareable. Give each part its own head.".to_owned(),
         attachments: vec![],
         approves_plan: None,
+        agent: None,
     };
     let tool = EngineEvent::ToolCallStarted {
         id: "t1".to_owned(),
@@ -170,6 +177,7 @@ fn sample_spec(engine: EngineKind) -> EngineSpec {
         engine,
         model: None,
         effort: forge_core::agent::EffortLevel::try_from("medium").ok(),
+        agent: None,
     }
 }
 

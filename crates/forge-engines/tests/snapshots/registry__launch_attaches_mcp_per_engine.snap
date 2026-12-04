@@ -50,19 +50,5 @@ expression: "serde_json::Value::Object(out.clone())"
       "mcp_servers.forge.tools.codegraph_explore.approval_mode=\"approve\""
     ],
     "env": []
-  },
-  "Opencode": {
-    "argv": [
-      "run",
-      "--standalone",
-      "--format",
-      "json",
-      "--agent",
-      "build",
-      "say pong"
-    ],
-    "env": [
-      "OPENCODE_CONFIG_CONTENT={\"mcp\":{\"servers\":{\"forge\":{\"command\":[\"C:/Forge/forge.exe\",\"mcp-serve\",\"--data-dir\",\"G:/Forge/data\",\"--cap\",\"0123456789abcdef0123456789abcdef\",\"--tool-groups\",\"heads,index\",\"--max-wait-s\",\"55\"],\"type\":\"local\"}}},\"permissions\":[{\"action\":\"forge_subagent_create\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_wait\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_send\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_list\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_interrupt\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_close\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_subagent_merge\",\"effect\":\"allow\",\"resource\":\"*\"},{\"action\":\"forge_codegraph_explore\",\"effect\":\"allow\",\"resource\":\"*\"}]}"
-    ]
   }
 }

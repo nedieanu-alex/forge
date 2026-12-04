@@ -3,8 +3,10 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use forge_core::acp::{AcpAgentInfo, AgentId, AgentOrigin, AgentState, UserAgent};
 use forge_core::agent::{
     SessionPatch, SessionRow, SessionSettings, SessionStatus, StartTurn, TurnId,
 };
@@ -27,7 +29,6 @@ pub const DRAIN_MAX_EVENTS: usize = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PortCommandId(pub u64);
 
-/// Which port operation a command asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PortOperation {
     OpenProject,
@@ -38,38 +39,28 @@ pub enum PortOperation {
     InterruptTurn,
     Rewind,
     Engines,
+    ReadAgentOptions,
+    AddAgent,
+    RemoveAgent,
     UpdateSession,
     DeleteSession,
     LoadTranscript,
     /// Read the last opened project root from the store kv (on the link thread).
     LoadLastProject,
-    /// Read one project's layout from the store kv.
     LoadProjectLayout,
-    /// Write one project's layout to the store kv.
     SaveProjectLayout,
-    /// Open a terminal.
     TermOpen,
-    /// Close a terminal.
     TermClose,
-    /// List a project's terminals.
     TermList,
-    /// Write terminal input.
     TermInput,
-    /// Resize a terminal.
     TermResize,
-    /// Subscribe to terminal output.
     TermSubscribe,
-    /// Read a terminal replay snapshot.
     TermSnapshot,
-    /// One user-scoped Hydra head operation.
     Heads,
-    /// One source-control repository request.
     Repo,
-    /// One user-scoped code-index operation.
     Index,
 }
 
-/// A successful command outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PortOutcome {
     ProjectOpened {
@@ -99,6 +90,7 @@ pub enum PortOutcome {
     },
     Engines {
         engines: Vec<EngineInfo>,
+        model_updates: bool,
     },
     SessionUpdated {
         session: SessionRow,
@@ -120,24 +112,19 @@ pub enum PortOutcome {
     SessionDeleted {
         session: SessionId,
     },
-    /// A terminal opened.
     TerminalOpened {
         terminal: TermInfo,
     },
-    /// A terminal closed.
     TerminalClosed {
         terminal: TermId,
     },
-    /// One project's terminals.
     TerminalsListed {
         project: ProjectId,
         terminals: Vec<TermInfo>,
     },
-    /// Terminal input was accepted.
     TerminalWritten {
         terminal: TermId,
     },
-    /// A terminal resize was accepted.
     TerminalResized {
         terminal: TermId,
     },
@@ -153,7 +140,6 @@ pub enum PortOutcome {
         next_seq: u64,
         data: Vec<u8>,
     },
-    /// A Hydra head operation completed.
     Heads {
         lead: SessionId,
         reply: HeadReply,
@@ -172,7 +158,6 @@ pub enum PortOutcome {
     },
 }
 
-/// Connection state of the port's daemon client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PortConnection {
     Connecting,
@@ -189,7 +174,6 @@ pub enum PortEvent {
         operation: PortOperation,
         result: Result<PortOutcome, String>,
     },
-    /// A live daemon event from the subscribed stream.
     Daemon(Event),
     /// Live terminal output; `seq` is the absolute sequence of the first byte.
     TerminalData {
@@ -214,6 +198,12 @@ pub trait AgentPort: Send + 'static {
     fn interrupt_turn(&mut self, turn: TurnId) -> PortCommandId;
     fn rewind(&mut self, session: SessionId, checkpoint: u32) -> PortCommandId;
     fn engines(&mut self) -> PortCommandId;
+    /// Turn the "Update model lists" switch on or off. The reply is `Engines` with the
+    /// refreshed lists.
+    fn set_model_updates(&mut self, on: bool) -> PortCommandId;
+    fn read_agent_options(&mut self, agent: AgentId, project: Option<ProjectId>) -> PortCommandId;
+    fn add_agent(&mut self, agent: UserAgent) -> PortCommandId;
+    fn remove_agent(&mut self, agent: AgentId) -> PortCommandId;
     fn update_session(&mut self, session: SessionId, patch: SessionPatch) -> PortCommandId;
     fn delete_session(&mut self, session: SessionId) -> PortCommandId;
     /// Load the stored session-topic events once. The reply is `TranscriptLoaded`.
@@ -269,6 +259,43 @@ fn drain_queue(queue: &mut VecDeque<PortEvent>, budget: Duration) -> Vec<PortEve
     out
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FakeAgentCall {
+    Read {
+        agent: AgentId,
+        project: Option<ProjectId>,
+    },
+    Add(UserAgent),
+    Remove(AgentId),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FakeLog(Arc<Mutex<FakeLogInner>>);
+
+#[derive(Debug, Default)]
+struct FakeLogInner {
+    turns: Vec<StartTurn>,
+    agent_calls: Vec<FakeAgentCall>,
+}
+
+impl FakeLog {
+    fn with<T>(&self, f: impl FnOnce(&mut FakeLogInner) -> T) -> T {
+        let mut inner = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        f(&mut inner)
+    }
+
+    pub fn started_turns(&self) -> Vec<StartTurn> {
+        self.with(|inner| inner.turns.clone())
+    }
+
+    pub fn agent_calls(&self) -> Vec<FakeAgentCall> {
+        self.with(|inner| inner.agent_calls.clone())
+    }
+}
+
 /// In-memory port for headless tests and screenshots. It completes commands by queueing
 /// their outcomes, so tests exercise the same drain path as the real daemon link.
 #[derive(Debug)]
@@ -280,6 +307,7 @@ pub struct FakePort {
     branch: Option<String>,
     sessions: Vec<SessionRow>,
     engines: Vec<EngineInfo>,
+    model_updates: bool,
     layouts: std::collections::HashMap<PathBuf, String>,
     next_terminal: u64,
     term_opens: Vec<TermSpec>,
@@ -295,6 +323,8 @@ pub struct FakePort {
     blob_replies: Vec<(RepoBlobRef, String, Vec<u8>)>,
     index_calls: Vec<IndexCall>,
     index_view: IndexView,
+    log: FakeLog,
+    agent_read_failure: Option<String>,
 }
 
 impl Default for FakePort {
@@ -304,6 +334,12 @@ impl Default for FakePort {
 }
 
 impl FakePort {
+    /// This fake with these engines; `engines` and `set_model_updates` answer with them.
+    pub fn with_engines(mut self, engines: Vec<EngineInfo>) -> Self {
+        self.engines = engines;
+        self
+    }
+
     /// An empty fake with no project, sessions or engines.
     pub fn new() -> Self {
         Self {
@@ -314,6 +350,7 @@ impl FakePort {
             branch: None,
             sessions: Vec::new(),
             engines: Vec::new(),
+            model_updates: true,
             layouts: std::collections::HashMap::new(),
             next_terminal: 0,
             term_opens: Vec::new(),
@@ -334,7 +371,30 @@ impl FakePort {
                 auto: true,
                 projects: Vec::new(),
             },
+            log: FakeLog::default(),
+            agent_read_failure: None,
         }
+    }
+
+    pub fn log(&self) -> FakeLog {
+        self.log.clone()
+    }
+
+    pub fn with_agent_read_failure(mut self, message: &str) -> Self {
+        self.agent_read_failure = Some(message.to_owned());
+        self
+    }
+
+    fn engines_reply(&mut self, operation: PortOperation) -> PortCommandId {
+        let engines = self.engines.clone();
+        let model_updates = self.model_updates;
+        self.issue(
+            operation,
+            PortOutcome::Engines {
+                engines,
+                model_updates,
+            },
+        )
     }
 
     /// Seed the fake's successful command responses.
@@ -362,27 +422,22 @@ impl FakePort {
         self.queued.len()
     }
 
-    /// Terminal specs the UI asked to open.
     pub fn term_opens(&self) -> &[TermSpec] {
         &self.term_opens
     }
 
-    /// Terminal input writes in order.
     pub fn term_inputs(&self) -> &[(TermId, Vec<u8>)] {
         &self.term_inputs
     }
 
-    /// Terminal resize requests in order.
     pub fn term_resizes(&self) -> &[(TermId, TermSize)] {
         &self.term_resizes
     }
 
-    /// Terminal close requests in order.
     pub fn term_closes(&self) -> &[TermId] {
         &self.term_closes
     }
 
-    /// Terminal subscription requests in order.
     pub fn term_subscriptions(&self) -> &[TermId] {
         &self.term_subscriptions
     }
@@ -393,18 +448,15 @@ impl FakePort {
         self
     }
 
-    /// Seed one diff reply.
     pub fn with_head_diff(mut self, diff: forge_core::hydra::HeadDiff) -> Self {
         self.head_diffs.insert(diff.head, diff);
         self
     }
 
-    /// Head calls the UI issued, in order.
     pub fn head_calls(&self) -> &[(SessionId, HeadCall)] {
         &self.head_calls
     }
 
-    /// Repo requests in the order the UI sent them.
     pub fn repo_requests(&self) -> &[RepoRequest] {
         &self.repo_requests
     }
@@ -427,7 +479,6 @@ impl FakePort {
         self
     }
 
-    /// Index calls the UI issued, in order.
     pub fn index_calls(&self) -> &[IndexCall] {
         &self.index_calls
     }
@@ -555,7 +606,8 @@ impl AgentPort for FakePort {
         )
     }
 
-    fn start_turn(&mut self, _start: StartTurn) -> PortCommandId {
+    fn start_turn(&mut self, start: StartTurn) -> PortCommandId {
+        self.log.with(|inner| inner.turns.push(start));
         self.next_turn += 1;
         let turn = TurnId(self.next_turn);
         self.issue(PortOperation::StartTurn, PortOutcome::TurnStarted { turn })
@@ -601,7 +653,97 @@ impl AgentPort for FakePort {
 
     fn engines(&mut self) -> PortCommandId {
         let engines = self.engines.clone();
-        self.issue(PortOperation::Engines, PortOutcome::Engines { engines })
+        let model_updates = self.model_updates;
+        self.issue(
+            PortOperation::Engines,
+            PortOutcome::Engines {
+                engines,
+                model_updates,
+            },
+        )
+    }
+
+    fn set_model_updates(&mut self, on: bool) -> PortCommandId {
+        self.model_updates = on;
+        self.engines()
+    }
+
+    fn read_agent_options(&mut self, agent: AgentId, project: Option<ProjectId>) -> PortCommandId {
+        self.log.with(|inner| {
+            inner.agent_calls.push(FakeAgentCall::Read {
+                agent: agent.clone(),
+                project,
+            })
+        });
+        let state = match &self.agent_read_failure {
+            Some(message) => AgentState::Failed {
+                message: message.clone(),
+            },
+            None => AgentState::Ready,
+        };
+        for info in &mut self.engines {
+            if let Some(acp) = info.acp.as_mut().filter(|acp| acp.agent == agent) {
+                if state == AgentState::Ready {
+                    acp.options_read_at_ms = Some(now_ms());
+                }
+                acp.state = state.clone();
+            }
+        }
+        self.engines_reply(PortOperation::ReadAgentOptions)
+    }
+
+    fn add_agent(&mut self, agent: UserAgent) -> PortCommandId {
+        self.log
+            .with(|inner| inner.agent_calls.push(FakeAgentCall::Add(agent.clone())));
+        let slug: String = agent
+            .name
+            .to_lowercase()
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+            .collect();
+        let Ok(id) = AgentId::try_from(format!("user-{}", slug.trim_matches('-'))) else {
+            return self.issue_result(
+                PortOperation::AddAgent,
+                Err(format!("{} is not a usable agent name", agent.name)),
+            );
+        };
+        self.engines.push(EngineInfo {
+            kind: forge_core::engine::EngineKind::Acp,
+            command: agent.command.clone(),
+            installed: true,
+            version: None,
+            capabilities: forge_core::engine::Capabilities {
+                streaming_text: true,
+                thinking: true,
+                tool_calls: true,
+                usage: true,
+                exact_cost: false,
+                resume: true,
+                plan_usage: false,
+                effort: true,
+            },
+            model_choices: Vec::new(),
+            models: Vec::new(),
+            models_source: None,
+            acp: Some(AcpAgentInfo {
+                agent: id,
+                name: agent.name,
+                origin: AgentOrigin::User,
+                state: AgentState::Unread,
+                options: Vec::new(),
+                options_read_at_ms: None,
+                website: None,
+            }),
+        });
+        self.engines_reply(PortOperation::AddAgent)
+    }
+
+    fn remove_agent(&mut self, agent: AgentId) -> PortCommandId {
+        self.log
+            .with(|inner| inner.agent_calls.push(FakeAgentCall::Remove(agent.clone())));
+        self.engines
+            .retain(|info| info.acp.as_ref().is_none_or(|acp| acp.agent != agent));
+        self.engines_reply(PortOperation::RemoveAgent)
     }
 
     fn update_session(&mut self, session: SessionId, patch: SessionPatch) -> PortCommandId {

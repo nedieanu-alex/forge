@@ -286,3 +286,50 @@ async fn frames_never_reach_the_hub_store() {
         "ephemeral frame reached the store: {events:?}"
     );
 }
+
+/// A refused browser request must come back as an error and leave the connection usable.
+/// (D132). A dead writer would lose every later reply, such as the `+` tab.
+#[tokio::test]
+async fn browser_error_reply_arrives_and_the_connection_survives() {
+    let data = data_dir("error-survives");
+    let store = Arc::new(SqliteStore::open(&data.db_path()).expect("store"));
+    let project_root = root("error-survives");
+    let project = store
+        .upsert_project(&project_root, "error-survives")
+        .expect("project");
+    let fake = Arc::new(FakeCdp::new());
+    let mut daemon_config = config(&data);
+    daemon_config.browser_factory = Some(Arc::new(Factory { fake }));
+    let _daemon = start(daemon_config, store.clone()).await;
+    let client = Client::connect(&data, "browser-error")
+        .await
+        .expect("client");
+
+    let refused = client
+        .browser(
+            None,
+            BrowserRequest::Navigate {
+                tab: forge_core::browser::TabId(999),
+                url: url("https://example.com/"),
+            },
+        )
+        .await
+        .expect("error reply arrives");
+    assert!(
+        matches!(
+            refused.result,
+            Err(forge_core::browser::BrowserError::Refused(_))
+        ),
+        "{refused:?}"
+    );
+    let view = client
+        .browser(
+            None,
+            BrowserRequest::View {
+                project: project.id,
+            },
+        )
+        .await
+        .expect("the same connection still answers");
+    assert!(matches!(view.result, Ok(BrowserServiceReply::View { .. })));
+}

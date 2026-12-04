@@ -1,4 +1,4 @@
-//! Process runner: stdin writing, stdout/stderr draining, timeout enforcement, tree termination. Owned by M2 slice B.
+//! Process runner: stdin writing, stdout/stderr draining, timeout enforcement, tree termination.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -32,7 +32,6 @@ pub struct ProcessRunner {
 }
 
 impl ProcessRunner {
-    /// Build a runner over one process fence.
     pub fn new(fence: ProcessFence) -> Self {
         ProcessRunner { fence }
     }

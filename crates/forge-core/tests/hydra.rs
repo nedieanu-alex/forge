@@ -66,6 +66,7 @@ fn turn(outcome: Option<TurnEnd>, ended_ms: Option<UnixMs>) -> TurnRow {
         engine: EngineKind::Codex,
         model: None,
         effort: None,
+        agent: None,
         started_ms: 100,
         ended_ms,
         outcome,

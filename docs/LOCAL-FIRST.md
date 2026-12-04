@@ -23,7 +23,7 @@ Everything the build needs lives inside `G:\Forge`:
 ### First run
 - The installer asks for the install folder (Velopack `Setup.exe --installto <dir>`, or the MSI's folder picker). Default suggestion is a folder on the same drive as the user's projects, not `%LocalAppData%`.
 - `forge.exe` opens directly. There is no first-run data-folder picker. Its data folder defaults to `%LocalAppData%\Forge` on Windows and `~/Library/Application Support/Forge` on macOS. `--data-dir` overrides it for one run, and a `forge-data-dir.txt` pointer next to the exe overrides it for every run; neither writes anything for the default. An explicit pointer to a folder on C: still gets one "are you sure?" box, remembered in that file.
-- The data folder is small state only: settings, the daemon pipe/token/lock, the SQLite store, and logs. Logs roll by size (at most five files of 2 MiB for each process kind). Non-project process temp is the bounded, disposable `<data>/tmp`, emptied when the daemon starts. Caches, toolchains, downloads and browser profiles never default here.
+- The data folder is small state only: settings, the daemon pipe/token/lock, the SQLite store, logs, and the small agent files under `<data>/acp/` (D145): the kept ACP registry copy `registry.json`, one options file per agent in `options/`, and `scratch/`, the empty folder an agent's options probe runs in when no project is open. Logs roll by size (at most five files of 2 MiB for each process kind). Non-project process temp is the bounded, disposable `<data>/tmp`, emptied when the daemon starts. Caches, toolchains, downloads and browser profiles never default here.
 
 ### Per project
 Each project gets a git-ignored `.forge/` folder:
@@ -60,5 +60,6 @@ After each agent turn Forge scans the usual system locations (`%AppData%`, `%Loc
 ## 3. Network
 - No telemetry, ever. Tools Forge starts get their telemetry switched off (e.g. `CODEGRAPH_TELEMETRY=0`).
 - Update check only when the user enabled "Check for updates".
+- Model lists (models.dev) and the ACP agent registry (`https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`) are fetched over HTTPS only while **Update model lists** is on, each at most once a day; a failed fetch keeps the last copy, and with the switch off Forge uses the copy compiled into the app (D134, D145). Forge never runs an agent through npx or uvx.
 - Downloads only from Settings or when the user asks the agent; each shows source, size and destination first.
 - Remote access is off by default (see `docs/PRODUCT.md` › Remote access).

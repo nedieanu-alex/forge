@@ -1,9 +1,0 @@
----
-source: crates/forge-ui/tests/transcript.rs
-expression: "fold_fixture_snapshot(EngineKind::CursorAgent,\n\"cursor_agent/read-tool.ndjson\")"
----
-user: prompt 1
-tools: Explored the code · 1 file read · 0.0 s
-  tool readToolCall [file read] error=false
-assistant: The first word is **hello**.
-checkpoint: n=1 tracked=true

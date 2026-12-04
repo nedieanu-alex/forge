@@ -22,7 +22,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
 use crate::browser_wire::BrowserServices;
-use crate::frame::{FrameRead, read_frame, write_frame};
+use crate::frame::{FrameRead, read_frame, write_frame, write_line};
 use crate::hub::{EventHub, blocking};
 use crate::hydra_wire::{DaemonHeadTurns, HubHeadEvents, McpCaps};
 use crate::index_wire::{
@@ -54,10 +54,11 @@ struct Shared {
     browser: BrowserServices,
     store: Arc<dyn Store>,
     data: forge_paths::DataDir,
+    /// Whether the model catalogue may be fetched (the real daemon only).
+    model_lists_online: bool,
     token: Token,
     started_at_ms: i64,
     data_dir: PathBuf,
-    /// Authenticated clients.
     clients: AtomicU32,
     /// Open connections, authenticated or not (drained on shutdown).
     conns: AtomicU32,
@@ -151,7 +152,10 @@ pub async fn serve_locked(
     let driver = config
         .turn_driver
         .clone()
-        .unwrap_or_else(|| Arc::new(CliTurnDriver::new(config.data.clone())));
+        .unwrap_or_else(|| Arc::new(CliTurnDriver::new(config.data.clone(), Arc::clone(&store))));
+    if config.model_lists_online {
+        crate::model_lists::spawn_refresher(config.data.clone(), Arc::clone(&store));
+    }
     let git_fence = ProcessFence::for_data(&config.data)?;
     let git_scratch = config.data.tmp_dir()?.join("git");
     let checkpointer = Checkpointer::new(git_fence.clone(), git_scratch.clone())?;
@@ -217,6 +221,7 @@ pub async fn serve_locked(
         index,
         browser,
         data: config.data.clone(),
+        model_lists_online: config.model_lists_online,
         store,
         token,
         started_at_ms: now_ms(),
@@ -306,6 +311,15 @@ fn store_error(err: &StoreError) -> IpcError {
     ipc_error(IpcErrorCode::Store, err.to_string())
 }
 
+async fn engines_reply(shared: &Shared) -> Reply {
+    let engines = shared.turns.engines().await;
+    let model_updates = crate::model_lists::switch_on(&shared.store).await;
+    Reply::Engines {
+        engines,
+        model_updates,
+    }
+}
+
 fn turn_error(err: &TurnError) -> IpcError {
     match err {
         TurnError::SessionBusy(_) => ipc_error(IpcErrorCode::SessionBusy, err.to_string()),
@@ -315,7 +329,10 @@ fn turn_error(err: &TurnError) -> IpcError {
         | TurnError::Driver(TurnDriverError::NoEngine) => {
             ipc_error(IpcErrorCode::NoEngine, err.to_string())
         }
-        TurnError::BadInput(_) => ipc_error(IpcErrorCode::BadInput, err.to_string()),
+        TurnError::BadInput(_)
+        | TurnError::Driver(TurnDriverError::Agent(crate::acp_agents::AgentError::BadInput(_))) => {
+            ipc_error(IpcErrorCode::BadInput, err.to_string())
+        }
         TurnError::Store(store) => store_error(store),
         TurnError::Driver(_) | TurnError::Git(_) => {
             ipc_error(IpcErrorCode::Internal, err.to_string())
@@ -410,7 +427,32 @@ async fn handle_connection(io: BoxIo, shared: Arc<Shared>) {
     let (out, mut outbox) = mpsc::channel::<ServerMsg>(OUTBOX);
     let writer_task = tokio::spawn(async move {
         while let Some(msg) = outbox.recv().await {
-            if write_frame(&mut writer, &msg).await.is_err() {
+            // A reply that cannot be serialized must not kill the connection: the caller
+            // gets an Internal error instead and every later reply still arrives.
+            let line = match serde_json::to_vec(&msg) {
+                Ok(line) => line,
+                Err(err) => match msg {
+                    ServerMsg::Response { id, .. } => {
+                        tracing::error!(%err, id, "daemon reply could not be serialized");
+                        let fallback = ServerMsg::Response {
+                            id,
+                            result: Err(ipc_error(
+                                IpcErrorCode::Internal,
+                                format!("the daemon could not encode its reply: {err}"),
+                            )),
+                        };
+                        match serde_json::to_vec(&fallback) {
+                            Ok(line) => line,
+                            Err(_) => break,
+                        }
+                    }
+                    _ => {
+                        tracing::error!(%err, "daemon push could not be serialized; dropped");
+                        continue;
+                    }
+                },
+            };
+            if write_line(&mut writer, line).await.is_err() {
                 break;
             }
         }
@@ -612,11 +654,16 @@ async fn handle_request(
         }
         Request::OpenProject { root } => match shared.turns.open_project(root).await {
             Ok((project, branch)) => {
+                // The reply never waits for the index: registering it may walk the tree.
                 match forge_core::index::RepoRoot::new(project.root.clone()) {
                     Ok(index_root) => {
-                        if let Err(err) = shared.index.ensure(project.id, index_root).await {
-                            tracing::warn!(%err, "project index ensure failed");
-                        }
+                        let index = shared.index.clone();
+                        let id = project.id;
+                        tokio::spawn(async move {
+                            if let Err(err) = index.ensure(id, index_root).await {
+                                tracing::warn!(%err, "project index ensure failed");
+                            }
+                        });
                     }
                     Err(err) => tracing::warn!(%err, "project root is not indexable"),
                 }
@@ -652,9 +699,46 @@ async fn handle_request(
             .await
             .map(|()| (Reply::SessionDeleted, None))
             .map_err(|err| turn_error(&err)),
-        Request::Engines => {
+        Request::Engines => Ok((engines_reply(shared).await, None)),
+        Request::SetModelUpdates { on } => {
+            crate::model_lists::set_switch(&shared.store, on)
+                .await
+                .map_err(|err| store_error(&err))?;
+            if on && shared.model_lists_online {
+                crate::model_lists::refresh_if_due(&shared.data, &shared.store).await;
+            }
             let engines = shared.turns.engines().await;
-            Ok((Reply::Engines { engines }, None))
+            Ok((
+                Reply::Engines {
+                    engines,
+                    model_updates: on,
+                },
+                None,
+            ))
+        }
+        Request::ReadAgentOptions { agent, project } => {
+            shared
+                .turns
+                .read_agent_options(agent, project)
+                .await
+                .map_err(|err| turn_error(&err))?;
+            Ok((engines_reply(shared).await, None))
+        }
+        Request::AddAgent { agent } => {
+            shared
+                .turns
+                .add_agent(agent)
+                .await
+                .map_err(|err| turn_error(&err))?;
+            Ok((engines_reply(shared).await, None))
+        }
+        Request::RemoveAgent { agent } => {
+            shared
+                .turns
+                .remove_agent(agent)
+                .await
+                .map_err(|err| turn_error(&err))?;
+            Ok((engines_reply(shared).await, None))
         }
         Request::StartTurn(start) => shared
             .turns

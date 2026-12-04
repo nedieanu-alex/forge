@@ -7,6 +7,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::acp::{AcpSelection, AgentId};
 use crate::engine::{EngineKind, ResumeToken, TokenUsage, TurnEnd};
 use crate::hydra::{EngineSpec, RecipeId, builtin_recipe};
 use crate::{NewEvent, Session, SessionId, Topic, UnixMs};
@@ -167,6 +168,14 @@ pub struct StartTurn {
     pub attachments: Vec<PathBuf>,
     /// The plan turn number this Build turn approves.
     pub approves_plan: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpSelection>,
+}
+
+impl StartTurn {
+    pub fn agent(&self) -> Option<&AgentId> {
+        self.acp.as_ref().map(|acp| &acp.agent)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +196,8 @@ pub struct SessionSettings {
     pub ask_model: Option<ModelId>,
     pub idle_timeout_s: Option<u32>,
     pub pair: Option<RecipeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpSelection>,
 }
 
 impl Default for SessionSettings {
@@ -199,11 +210,16 @@ impl Default for SessionSettings {
             ask_model: None,
             idle_timeout_s: None,
             pair: None,
+            acp: None,
         }
     }
 }
 
 impl SessionSettings {
+    pub fn agent(&self) -> Option<&AgentId> {
+        self.acp.as_ref().map(|acp| &acp.agent)
+    }
+
     /// The engine configuration a turn in this session uses before mode-specific policy.
     /// A valid pair binding replaces the session's own engine, model and effort with the
     /// recipe lead's binding; without a pair the session's own choices apply.
@@ -215,6 +231,7 @@ impl SessionSettings {
             engine: self.engine,
             model: self.model.clone(),
             effort: self.effort.clone(),
+            agent: self.agent().cloned(),
         }
     }
 }
@@ -244,6 +261,7 @@ pub struct TurnRow {
     pub engine: EngineKind,
     pub model: Option<ModelId>,
     pub effort: Option<EffortLevel>,
+    pub agent: Option<AgentId>,
     pub started_ms: UnixMs,
     pub ended_ms: Option<UnixMs>,
     pub outcome: Option<TurnEnd>,
@@ -284,6 +302,8 @@ pub enum AgentEvent {
         prompt: String,
         attachments: Vec<PathBuf>,
         approves_plan: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentId>,
     },
     TurnEnded {
         turn: TurnId,

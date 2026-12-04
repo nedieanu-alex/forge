@@ -1,20 +1,14 @@
-//! Slice C parser tests: recorded fixtures to typed events, canonical cross-engine
+//! Parser tests: recorded fixtures to typed events, canonical cross-engine
 //! comparison, malformed input handling.
-//!
-//! NOTE on `cursor_agent/ping.ndjson`: it is SYNTHETIC, hand-written to the stream-json
-//! shape the vendor documents (cursor-agent is not installed on the research PC). Unlike
-//! the claude/codex/opencode fixtures it is not a recording of real engine output.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::path::Path;
 
 use forge_core::engine::{EngineEvent, EngineKind, EngineSessionId, ResumeToken};
-use forge_engines::canonical::{CanonicalEvent, canonical_events};
+use forge_engines::canonical::canonical_events;
 use forge_engines::parse_claude::ClaudeParser;
 use forge_engines::parse_codex::CodexParser;
-use forge_engines::parse_cursor_agent::CursorAgentParser;
-use forge_engines::parse_opencode::OpencodeParser;
 use forge_engines::parser::parser_for;
 use forge_engines::stream_parser::StreamParser;
 
@@ -106,28 +100,6 @@ fn codex_fixture_parses_snapshot() {
 }
 
 #[test]
-fn opencode_fixture_parses_snapshot() {
-    snapshot_events(
-        "opencode",
-        parser_for(EngineKind::Opencode).expect("opencode parser"),
-        &[
-            "opencode/ping.ndjson",
-            "opencode/read-tool.ndjson",
-            "opencode/resume.ndjson",
-        ],
-    );
-}
-
-#[test]
-fn cursor_agent_fixture_parses_snapshot() {
-    snapshot_events(
-        "cursor_agent",
-        parser_for(EngineKind::CursorAgent).expect("cursor-agent parser"),
-        &["cursor_agent/ping.ndjson", "cursor_agent/read-tool.ndjson"],
-    );
-}
-
-#[test]
 fn fixtures_parse_to_same_canonical_sequence() {
     let claude = canonical_events(&parse_all(
         &mut ClaudeParser::new(),
@@ -137,24 +109,7 @@ fn fixtures_parse_to_same_canonical_sequence() {
         &mut CodexParser::new(),
         &fixture("codex/ping.ndjson"),
     ));
-    let opencode = canonical_events(&parse_all(
-        &mut OpencodeParser::new(),
-        &fixture("opencode/ping.ndjson"),
-    ));
     assert_eq!(claude, codex, "claude vs codex canonical ping");
-    assert_eq!(codex, opencode, "codex vs opencode canonical ping");
-    // cursor-agent has no documented usage event in stream-json, so its canonical
-    // sequence is the shared one minus Usage facts. Everything else must match exactly.
-    let cursor = canonical_events(&parse_all(
-        &mut CursorAgentParser::new(),
-        &fixture("cursor_agent/ping.ndjson"),
-    ));
-    let without_usage: Vec<CanonicalEvent> = claude
-        .iter()
-        .filter(|e| !matches!(e, CanonicalEvent::Usage))
-        .cloned()
-        .collect();
-    assert_eq!(cursor, without_usage, "cursor canonical ping minus usage");
 }
 
 #[test]
@@ -199,10 +154,6 @@ fn missing_required_field_is_fatal_parse_error() {
     // system/init without session_id cannot produce a session start: fatal.
     let result = parser.feed_line(br#"{"type":"system","subtype":"init"}"#);
     assert!(result.is_err(), "expected fatal ParseError, got {result:?}");
-
-    let mut parser = OpencodeParser::new();
-    let result = parser.feed_line(br#"{"type":"text","sessionID":"s","part":{"type":"text"}}"#);
-    assert!(result.is_err(), "text part without text is fatal");
 }
 
 #[test]
@@ -261,43 +212,6 @@ fn usage_is_cumulative_and_cost_is_exact() {
     assert_eq!(usage.input_tokens, Some(16771));
     assert_eq!(usage.cache_read_tokens, Some(10496));
     assert_eq!(usage.cost_usd_micros, None, "codex exec never reports cost");
-
-    // opencode reports usage per step; a tool turn has two steps and the last usage
-    // event must be their sum, not the second step alone.
-    let events = parse_all(
-        &mut OpencodeParser::new(),
-        &fixture("opencode/read-tool.ndjson"),
-    );
-    let last = events
-        .iter()
-        .rev()
-        .find_map(|e| match e {
-            EngineEvent::Usage { usage } => Some(*usage),
-            _ => None,
-        })
-        .expect("opencode read-tool has usage events");
-    assert_eq!(last.input_tokens, Some(2154 + 167));
-    assert_eq!(last.output_tokens, Some(41 + 12));
-    assert_eq!(last.cache_read_tokens, Some(10560 + 12672));
-    assert_eq!(last.cost_usd_micros, Some(0));
-}
-
-#[test]
-fn opencode_tool_start_is_emitted_once_per_call() {
-    let mut parser = OpencodeParser::new();
-    let running = r#"{"type":"tool_use","sessionID":"s","part":{"id":"c1","tool":"read","state":{"status":"running","input":{"path":"a"}}}}"#;
-    let done = r#"{"type":"tool_use","sessionID":"s","part":{"id":"c1","tool":"read","state":{"status":"completed","input":{"path":"a"},"output":"x"}}}"#;
-    let mut events = parser.feed_line(running.as_bytes()).expect("running");
-    events.extend(parser.feed_line(done.as_bytes()).expect("completed"));
-    let starts = events
-        .iter()
-        .filter(|e| matches!(e, EngineEvent::ToolCallStarted { .. }))
-        .count();
-    let ends = events
-        .iter()
-        .filter(|e| matches!(e, EngineEvent::ToolCallEnded { .. }))
-        .count();
-    assert_eq!((starts, ends), (1, 1));
 }
 
 #[test]
@@ -323,7 +237,6 @@ fn session_resume_token_is_captured() {
             "claude/ping.ndjson",
         ),
         (Box::new(CodexParser::new()), "codex/ping.ndjson"),
-        (Box::new(OpencodeParser::new()), "opencode/ping.ndjson"),
     ] {
         let mut parser = make;
         let events = parse_all(parser.as_mut(), &fixture(path));

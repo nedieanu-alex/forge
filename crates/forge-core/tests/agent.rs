@@ -35,6 +35,7 @@ fn session_row() -> forge_core::agent::SessionRow {
             ask_model: Some(model("haiku")),
             idle_timeout_s: Some(600),
             pair: None,
+            acp: None,
         },
     }
 }
@@ -49,6 +50,7 @@ fn start_turn() -> StartTurn {
         effort: Some(effort("high")),
         attachments: vec!["src/main.rs".into()],
         approves_plan: None,
+        acp: None,
     }
 }
 
@@ -66,6 +68,7 @@ fn agent_wire_json_snapshot() {
             prompt: "fix the failing test".to_string(),
             attachments: vec!["src/main.rs".into()],
             approves_plan: Some(1),
+            agent: None,
         },
         AgentEvent::TurnEnded {
             turn: TurnId(3),

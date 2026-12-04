@@ -37,22 +37,17 @@ const SPAWN_POLL: Duration = Duration::from_millis(50);
 /// Least time between two daemon starts by one `connect_or_spawn`.
 const RESPAWN_GAP: Duration = Duration::from_millis(300);
 
-/// Errors from talking to the daemon.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    /// No daemon is listening for this data folder.
     #[error("the daemon is not running")]
     NotRunning,
-    /// An I/O call failed.
     #[error("i/o: {0}")]
     Io(#[from] std::io::Error),
     /// The daemon sent something unexpected, or the connection closed.
     #[error("protocol: {0}")]
     Protocol(String),
-    /// The daemon refused the request or the connection.
     #[error("rejected: {0}")]
     Rejected(IpcError),
-    /// The daemon did not answer in time.
     #[error("timed out")]
     Timeout,
     /// A daemon-side helper failed (token, paths).
@@ -68,26 +63,18 @@ impl From<PathsError> for ClientError {
 
 type Pending = Arc<Mutex<HashMap<RequestId, oneshot::Sender<Result<Reply, IpcError>>>>>;
 
-/// One streamed terminal message on a subscription.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TermStream {
     /// Output bytes; `seq` is the absolute sequence of the first byte.
     Data {
-        /// Terminal id.
         terminal: TermId,
-        /// First absolute byte sequence.
         seq: u64,
-        /// Raw output bytes.
         data: Vec<u8>,
     },
     /// This attachment lagged or the stream ended; subscribe again from the ring.
-    Dropped {
-        /// Terminal id.
-        terminal: TermId,
-    },
+    Dropped { terminal: TermId },
 }
 
-/// One authenticated connection to the daemon.
 pub struct Client {
     writer: Mutex<WriteHalf<BoxIo>>,
     pending: Pending,
@@ -237,7 +224,6 @@ impl Client {
         }
     }
 
-    /// The daemon's process id.
     pub fn daemon_pid(&self) -> u32 {
         self.pid
     }
@@ -251,7 +237,6 @@ impl Client {
         }
     }
 
-    /// The daemon's status.
     pub async fn status(&self) -> Result<DaemonStatus, ClientError> {
         match self.request(Request::Status).await? {
             Reply::Status(status) => Ok(status),
@@ -259,7 +244,6 @@ impl Client {
         }
     }
 
-    /// Publish an event; returns its sequence number.
     pub async fn publish(&self, event: NewEvent) -> Result<EventSeq, ClientError> {
         match self.request(Request::Publish { event }).await? {
             Reply::Published { seq } => Ok(seq),
@@ -279,7 +263,6 @@ impl Client {
         }
     }
 
-    /// Stop a subscription.
     pub async fn unsubscribe(&self, sub: SubId) -> Result<(), ClientError> {
         match self.request(Request::Unsubscribe { sub }).await? {
             Reply::Unsubscribed => Ok(()),
@@ -287,7 +270,6 @@ impl Client {
         }
     }
 
-    /// Open or create a project.
     pub async fn open_project(
         &self,
         root: impl Into<std::path::PathBuf>,
@@ -309,7 +291,6 @@ impl Client {
         }
     }
 
-    /// List sessions of a project.
     pub async fn list_sessions(&self, project: ProjectId) -> Result<Vec<SessionRow>, ClientError> {
         match self.request(Request::ListSessions { project }).await? {
             Reply::Sessions { sessions } => Ok(sessions),
@@ -317,7 +298,6 @@ impl Client {
         }
     }
 
-    /// Create a session.
     pub async fn create_session(&self, project: ProjectId) -> Result<SessionRow, ClientError> {
         match self.request(Request::CreateSession { project }).await? {
             Reply::SessionCreated { session } => Ok(session),
@@ -325,7 +305,6 @@ impl Client {
         }
     }
 
-    /// Update a session.
     pub async fn update_session(
         &self,
         session: SessionId,
@@ -340,7 +319,6 @@ impl Client {
         }
     }
 
-    /// Delete a session.
     pub async fn delete_session(&self, session: SessionId) -> Result<(), ClientError> {
         match self.request(Request::DeleteSession { session }).await? {
             Reply::SessionDeleted => Ok(()),
@@ -348,15 +326,73 @@ impl Client {
         }
     }
 
-    /// List detected engines.
     pub async fn engines(&self) -> Result<Vec<forge_core::ipc::EngineInfo>, ClientError> {
+        self.engine_list().await.map(|(engines, _)| engines)
+    }
+
+    /// List detected engines with the "Update model lists" switch state.
+    pub async fn engine_list(
+        &self,
+    ) -> Result<(Vec<forge_core::ipc::EngineInfo>, bool), ClientError> {
         match self.request(Request::Engines).await? {
-            Reply::Engines { engines } => Ok(engines),
+            Reply::Engines {
+                engines,
+                model_updates,
+            } => Ok((engines, model_updates)),
             other => unexpected(other),
         }
     }
 
-    /// Start an agent turn.
+    /// Turn the "Update model lists" switch on or off; returns the refreshed engine list.
+    pub async fn set_model_updates(
+        &self,
+        on: bool,
+    ) -> Result<(Vec<forge_core::ipc::EngineInfo>, bool), ClientError> {
+        match self.request(Request::SetModelUpdates { on }).await? {
+            Reply::Engines {
+                engines,
+                model_updates,
+            } => Ok((engines, model_updates)),
+            other => unexpected(other),
+        }
+    }
+
+    pub async fn read_agent_options(
+        &self,
+        agent: forge_core::acp::AgentId,
+        project: Option<forge_core::ProjectId>,
+    ) -> Result<(Vec<forge_core::ipc::EngineInfo>, bool), ClientError> {
+        self.engines_request(Request::ReadAgentOptions { agent, project })
+            .await
+    }
+
+    pub async fn add_agent(
+        &self,
+        agent: forge_core::acp::UserAgent,
+    ) -> Result<(Vec<forge_core::ipc::EngineInfo>, bool), ClientError> {
+        self.engines_request(Request::AddAgent { agent }).await
+    }
+
+    pub async fn remove_agent(
+        &self,
+        agent: forge_core::acp::AgentId,
+    ) -> Result<(Vec<forge_core::ipc::EngineInfo>, bool), ClientError> {
+        self.engines_request(Request::RemoveAgent { agent }).await
+    }
+
+    async fn engines_request(
+        &self,
+        request: Request,
+    ) -> Result<(Vec<forge_core::ipc::EngineInfo>, bool), ClientError> {
+        match self.request(request).await? {
+            Reply::Engines {
+                engines,
+                model_updates,
+            } => Ok((engines, model_updates)),
+            other => unexpected(other),
+        }
+    }
+
     pub async fn start_turn(&self, start: StartTurn) -> Result<TurnId, ClientError> {
         match self.request(Request::StartTurn(start)).await? {
             Reply::TurnStarted { turn } => Ok(turn),
@@ -372,7 +408,6 @@ impl Client {
         }
     }
 
-    /// Rewind a session's files to one checkpoint.
     pub async fn rewind(&self, session: SessionId, checkpoint: u32) -> Result<(), ClientError> {
         match self
             .request(Request::Rewind {
@@ -386,7 +421,6 @@ impl Client {
         }
     }
 
-    /// Run one source-control repository operation.
     pub async fn repo(
         &self,
         request: forge_core::ipc_repo::RepoRequest,
@@ -461,7 +495,6 @@ impl Client {
         }
     }
 
-    /// Current browser view for one project.
     pub async fn browser_view(
         &self,
         project: ProjectId,
@@ -505,7 +538,6 @@ impl Client {
         }
     }
 
-    /// Open a terminal.
     pub async fn term_open(&self, spec: TermSpec) -> Result<TermInfo, ClientError> {
         match self.term_request(TermRequest::Open { spec }).await? {
             TermReply::Opened { terminal } => Ok(terminal),
@@ -521,7 +553,6 @@ impl Client {
         }
     }
 
-    /// List terminals of one project.
     pub async fn term_list(&self, project: ProjectId) -> Result<Vec<TermInfo>, ClientError> {
         match self.term_request(TermRequest::List { project }).await? {
             TermReply::Listed { terminals } => Ok(terminals),
@@ -529,7 +560,6 @@ impl Client {
         }
     }
 
-    /// Write terminal input bytes.
     pub async fn term_input(&self, terminal: TermId, data: Vec<u8>) -> Result<(), ClientError> {
         let data = forge_core::ipc_term::TermBytes::new(data);
         match self
@@ -541,7 +571,6 @@ impl Client {
         }
     }
 
-    /// Resize a terminal.
     pub async fn term_resize(&self, terminal: TermId, size: TermSize) -> Result<(), ClientError> {
         match self
             .term_request(TermRequest::Resize { terminal, size })
@@ -599,7 +628,6 @@ impl Client {
             .ok_or_else(|| ClientError::Protocol("connection closed".into()))
     }
 
-    /// The next streamed event of any subscription.
     pub async fn next_event(&mut self) -> Result<(SubId, Event), ClientError> {
         self.events
             .recv()
@@ -607,7 +635,6 @@ impl Client {
             .ok_or_else(|| ClientError::Protocol("connection closed".into()))
     }
 
-    /// Ask the daemon to exit.
     pub async fn shutdown(self) -> Result<(), ClientError> {
         match self.request(Request::Shutdown).await? {
             Reply::ShuttingDown => Ok(()),

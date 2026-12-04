@@ -165,6 +165,7 @@ pub enum Block {
     },
     AskFooter {
         engine: EngineKind,
+        agent: Option<String>,
         model: Option<String>,
         usage: TokenUsage,
         /// Whether a later rewind made this turn inactive.
@@ -249,8 +250,13 @@ fn tool_group_block(ui: &mut Ui, group: &mut ToolGroup, rewound: bool, theme: &T
     if group.expanded {
         for call in &group.calls {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme.space.s6;
                 ui.add_space(theme.space.s18);
-                let state = if call.is_error { "failed" } else { "done" };
+                let state = match (call.ended_ms, call.is_error) {
+                    (None, _) => "running",
+                    (Some(_), true) => "failed",
+                    (Some(_), false) => "done",
+                };
                 ui.label(muted(&call.name, theme, theme.text.small));
                 ui.label(muted(state, theme, theme.text.meta));
             });
@@ -397,11 +403,16 @@ pub fn show_block(
         }
         Block::AskFooter {
             engine,
+            agent,
             model,
             usage,
             rewound,
         } => {
-            let mut parts = vec![format!("Ask · {}", engine_name(*engine))];
+            let name = agent.as_deref();
+            let mut parts = vec![format!(
+                "Ask · {}",
+                name.unwrap_or_else(|| engine_name(*engine))
+            )];
             if let Some(model) = model {
                 parts.push(model.clone());
             }
@@ -414,7 +425,10 @@ pub fn show_block(
             if let Some(cost) = usage.cost_usd_micros {
                 parts.push(format!("${:.4}", cost as f64 / 1_000_000.0));
             } else {
-                parts.push(format!("cost not reported by {}", engine_display(*engine)));
+                parts.push(format!(
+                    "cost not reported by {}",
+                    name.unwrap_or_else(|| engine_display(*engine))
+                ));
             }
             let colour = if *rewound {
                 theme.colors.text_disabled
@@ -451,6 +465,7 @@ fn engine_name(engine: EngineKind) -> &'static str {
         EngineKind::AnthropicApi => "anthropic",
         EngineKind::OpenAiApi => "openai",
         EngineKind::Ollama => "ollama",
+        EngineKind::Acp => "acp",
     }
 }
 
@@ -463,6 +478,7 @@ fn engine_display(engine: EngineKind) -> &'static str {
         EngineKind::AnthropicApi => "Anthropic API",
         EngineKind::OpenAiApi => "OpenAI API",
         EngineKind::Ollama => "Ollama",
+        EngineKind::Acp => "ACP agent",
     }
 }
 

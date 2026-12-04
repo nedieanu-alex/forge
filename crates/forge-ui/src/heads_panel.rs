@@ -20,7 +20,6 @@ pub const HEADS_EMPTY_TITLE: &str = "No heads yet.";
 /// Empty copy for a pair-led session before the lead spawns its first head.
 pub const HEADS_WAITING_TITLE: &str = "The lead spawns heads when it needs them.";
 
-/// A user action emitted by one head card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeadsAction {
     Interrupt {
@@ -91,17 +90,13 @@ fn line_colour(theme: &Theme, kind: HeadLineKind) -> Color32 {
     }
 }
 
-fn spec_text(head: &HeadUi) -> String {
-    let engine = match head.row.spec.engine {
-        forge_core::engine::EngineKind::Claude => "Claude",
-        forge_core::engine::EngineKind::Codex => "Codex",
-        forge_core::engine::EngineKind::CursorAgent => "Cursor",
-        forge_core::engine::EngineKind::Opencode => "OpenCode",
-        forge_core::engine::EngineKind::AnthropicApi => "Anthropic API",
-        forge_core::engine::EngineKind::OpenAiApi => "OpenAI API",
-        forge_core::engine::EngineKind::Ollama => "Ollama",
-    };
-    let mut parts = vec![engine.to_owned()];
+fn spec_text(head: &HeadUi, engines: &[forge_core::ipc::EngineInfo]) -> String {
+    let engine = crate::composer::agent_picker::agent_short_name(
+        engines,
+        head.row.spec.engine,
+        head.row.spec.agent.as_ref(),
+    );
+    let mut parts = vec![engine];
     if let Some(model) = &head.row.spec.model {
         parts.push(model.as_str().to_owned());
     }
@@ -172,6 +167,7 @@ fn head_card(
     theme: &Theme,
     lead: SessionId,
     head: &mut HeadUi,
+    engines: &[forge_core::ipc::EngineInfo],
     actions: &mut Vec<HeadsAction>,
 ) {
     let c = theme.colors;
@@ -199,7 +195,7 @@ fn head_card(
                     );
                     role_chip(ui, theme, head.row.role.as_str());
                     ui.label(
-                        RichText::new(spec_text(head))
+                        RichText::new(spec_text(head, engines))
                             .font(font_regular(theme.text.meta))
                             .color(if dimmed {
                                 c.text_disabled
@@ -389,7 +385,7 @@ fn empty_panel(ui: &mut Ui, theme: &Theme, pair_on: bool) {
         if !pair_on {
             ui.add_space(4.0);
             ui.label(
-                RichText::new("Pick a pair under \u{201c}Pair\u{201d} in the composer;\nthe lead then spawns heads here.")
+                RichText::new("Pick Hydra on the agent chip in the composer;\nthe lead then spawns heads here.")
                     .size(theme.text.small)
                     .color(c.text_disabled),
             );
@@ -481,6 +477,7 @@ pub fn show_heads_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState) -> V
         empty_panel(ui, theme, false);
         return actions;
     };
+    let engines = &state.engines;
     let Some(model) = state.heads.get_mut(&lead) else {
         empty_panel(ui, theme, pair_on);
         return actions;
@@ -494,7 +491,7 @@ pub fn show_heads_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState) -> V
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for head in model.rows_mut() {
-                head_card(ui, theme, lead, head, &mut actions);
+                head_card(ui, theme, lead, head, engines, &mut actions);
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {

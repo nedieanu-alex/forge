@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -10,6 +11,7 @@ use std::time::Duration;
 
 use common::{data_dir, scratch_base};
 use forge_core::SessionId;
+use forge_core::acp::AgentId;
 use forge_core::agent::{AgentMode, SessionPatch, SessionSettings, StartTurn};
 use forge_core::engine::{
     Capabilities, EngineEvent, EngineKind, EngineSessionId, ResumeToken, TokenUsage, TurnEnd,
@@ -18,15 +20,17 @@ use forge_core::hydra::{
     Actor, CreateHead, HeadCall, HeadPhase, HeadReply, MergeOutcome, RoleId, WaitHeads, WaitMode,
 };
 use forge_core::ipc::EngineInfo;
-use forge_daemon::BusyCounter;
+use forge_daemon::acp_agents::AgentLookup;
 use forge_daemon::hub::EventHub;
 use forge_daemon::hydra_wire::{DaemonHeadTurns, HubHeadEvents};
 use forge_daemon::turns::{
     DrivenTurn, LeadMcp, TurnDriver, TurnDriverError, TurnInterrupt, TurnService,
 };
+use forge_daemon::{BusyCounter, CliTurnDriver};
 use forge_engines::backend::{BoxFuture, TurnMode, TurnRequest};
 use forge_git::Checkpointer;
 use forge_hydra::{HeadService, HeadServiceError};
+use forge_paths::DataDir;
 use forge_paths::fence::ProcessFence;
 use forge_store::{SqliteStore, Store};
 use tokio::sync::mpsc;
@@ -92,7 +96,10 @@ impl TurnDriver for FakeDriver {
                     installed: true,
                     version: Some("1".into()),
                     capabilities: CAPS,
+                    models: Vec::new(),
+                    models_source: None,
                     model_choices: Vec::new(),
+                    acp: None,
                 })
                 .collect()
         })
@@ -188,7 +195,7 @@ fn git(repo: &Path, args: &[&str]) {
     );
 }
 
-async fn harness(name: &str) -> Harness {
+fn repo(name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let root = scratch_base().join(format!(
         "hydra-{name}-{}-{}",
@@ -201,18 +208,22 @@ async fn harness(name: &str) -> Harness {
     std::fs::write(root.join("base.txt"), "base").unwrap();
     git(&root, &["add", "."]);
     git(&root, &["commit", "-m", "base"]);
+    root
+}
 
-    let data = data_dir(&format!("hydra-{name}"));
-    let store = Arc::new(SqliteStore::open(&data.db_path()).unwrap());
+fn services(
+    data: &DataDir,
+    store: Arc<SqliteStore>,
+    driver: Arc<dyn TurnDriver>,
+) -> (TurnService, HeadService) {
     let hub = Arc::new(EventHub::new(store.clone(), 128));
-    let driver = Arc::new(FakeDriver::new());
-    let fence = ProcessFence::for_data(&data).unwrap();
+    let fence = ProcessFence::for_data(data).unwrap();
     let checkpointer =
         Checkpointer::new(fence, data.tmp_dir().unwrap().join("checkpoints")).unwrap();
     let turns = TurnService::new(
         store.clone(),
         hub.clone(),
-        driver.clone(),
+        driver,
         checkpointer,
         BusyCounter::new(),
     );
@@ -221,19 +232,23 @@ async fn harness(name: &str) -> Harness {
         data_dir: data.root().to_path_buf(),
         max_wait_s: 55,
     });
-    let git_fence = ProcessFence::for_data(&data).unwrap();
+    let git_fence = ProcessFence::for_data(data).unwrap();
     let worktrees =
         forge_git::Worktrees::new(git_fence, data.tmp_dir().unwrap().join("heads")).unwrap();
     let service = HeadService::new(
-        store.clone(),
+        store,
         worktrees,
         Arc::new(DaemonHeadTurns::new(turns.clone())),
         Arc::new(HubHeadEvents::new(hub)),
     );
-    let project = store.upsert_project(&root, "hydra-test").unwrap();
+    (turns, service)
+}
+
+fn lead_session(store: &SqliteStore, root: &Path, recipe: &str) -> SessionId {
+    let project = store.upsert_project(root, "hydra-test").unwrap();
     let session = store.create_session(project.id, "lead").unwrap();
     let settings = SessionSettings {
-        pair: Some(forge_core::hydra::RecipeId::try_from("opus-codex").unwrap()),
+        pair: Some(forge_core::hydra::RecipeId::try_from(recipe).unwrap()),
         ..SessionSettings::default()
     };
     store
@@ -245,13 +260,23 @@ async fn harness(name: &str) -> Harness {
             },
         )
         .unwrap();
+    session.id
+}
+
+async fn harness(name: &str) -> Harness {
+    let root = repo(name);
+    let data = data_dir(&format!("hydra-{name}"));
+    let store = Arc::new(SqliteStore::open(&data.db_path()).unwrap());
+    let driver = Arc::new(FakeDriver::new());
+    let (turns, service) = services(&data, store.clone(), driver.clone());
+    let lead = lead_session(&store, &root, "opus-codex");
     Harness {
         service,
         turns,
         store,
         driver,
         root,
-        lead: session.id,
+        lead,
     }
 }
 
@@ -322,6 +347,7 @@ fn start_prompt(session: SessionId, prompt: &str, engine: EngineKind) -> StartTu
         effort: None,
         attachments: Vec::new(),
         approves_plan: None,
+        acp: None,
     }
 }
 
@@ -837,4 +863,96 @@ async fn only_lead_capability_can_call_heads() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("capability was not revoked when the lead turn ended");
+}
+
+fn opencode_registry(log: &Path) -> Vec<u8> {
+    let platform = forge_engines::acp::agents::platform_key().unwrap();
+    let mut binary = serde_json::Map::new();
+    binary.insert(
+        platform.to_owned(),
+        serde_json::json!({
+            "archive": "https://example.invalid/fake.zip",
+            "cmd": "./forge-daemon-fake-acp.exe",
+            "args": ["normal", "--log", log.to_string_lossy()],
+        }),
+    );
+    serde_json::to_vec(&serde_json::json!({
+        "version": "1.0.0",
+        "agents": [{"id": "opencode", "name": "OpenCode", "version": "0.1.0",
+                    "distribution": {"binary": binary}}]
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn opus_opencode_recipe_heads_run_through_acp() {
+    let root = repo("acp-opencode");
+    let log = root.with_extension("agent.log");
+    let data = data_dir("hydra-acp-opencode");
+    let store = Arc::new(SqliteStore::open(&data.db_path()).unwrap());
+    let fake = PathBuf::from(env!("CARGO_BIN_EXE_forge-daemon-fake-acp"));
+    let pathext = OsString::from(if cfg!(windows) { ".EXE" } else { "" });
+    let driver = CliTurnDriver::with_lookup(
+        data.clone(),
+        store.clone(),
+        AgentLookup {
+            path: Some((fake.parent().unwrap().as_os_str().to_owned(), pathext)),
+            registry: Some(opencode_registry(&log)),
+        },
+    );
+    let (_turns, service) = services(&data, store.clone(), Arc::new(driver));
+    let lead = lead_session(&store, &root, "opus-opencode");
+    let opencode = AgentId::try_from("opencode").unwrap();
+
+    let row = match service
+        .call(Actor::Lead(lead), create("worker", "say hello"))
+        .await
+        .unwrap()
+    {
+        HeadReply::Created(row) => row,
+        other => panic!("unexpected create reply: {other:?}"),
+    };
+    assert_eq!(row.spec.engine, EngineKind::Acp);
+    assert_eq!(row.spec.agent.as_ref(), Some(&opencode));
+
+    let waited = match service
+        .call(
+            Actor::Lead(lead),
+            HeadCall::Wait(WaitHeads {
+                ids: Some(vec![row.id]),
+                mode: WaitMode::All,
+                budget_s: Some(30),
+            }),
+        )
+        .await
+        .unwrap()
+    {
+        HeadReply::Waited(result) => result,
+        other => panic!("unexpected wait reply: {other:?}"),
+    };
+    assert!(!waited.timed_out, "{waited:?}");
+    let summary = &waited.settled[0];
+    assert_eq!(summary.row.phase, HeadPhase::Done, "{waited:?}");
+    assert!(
+        summary.last_message.contains("Hello world"),
+        "{}",
+        summary.last_message
+    );
+
+    let settings = store.session_row(row.session).unwrap().settings;
+    assert_eq!(settings.engine, EngineKind::Acp);
+    assert_eq!(settings.acp.map(|acp| acp.agent), Some(opencode.clone()));
+    let turns = store.turns(row.session).unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].engine, EngineKind::Acp);
+    assert_eq!(turns[0].agent.as_ref(), Some(&opencode));
+    let calls = std::fs::read_to_string(&log).unwrap();
+    for method in ["session/new", "session/prompt"] {
+        assert!(
+            calls
+                .lines()
+                .any(|line| line.split(' ').next() == Some(method)),
+            "{method} not called: {calls}"
+        );
+    }
 }

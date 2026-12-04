@@ -683,3 +683,69 @@ fn saved_sign_ins_fits_above_the_status_bar() {
         "saved sign-ins bottom {bottom} reaches the 24 px status bar"
     );
 }
+
+/// The pane never waits forever. A failed view shows the reason with Retry, a silent
+/// daemon times out into Retry, and with no project the pane says so.
+#[test]
+fn waiting_pane_fails_loudly_and_retries() {
+    use forge_ui::browser::{VIEW_TIMEOUT_S, WaitingState, waiting_state};
+
+    let mut pane = BrowserPane::new();
+    pane.project_open = false;
+    assert_eq!(waiting_state(&mut pane, 0.0), WaitingState::NoProject);
+
+    pane.project_open = true;
+    assert!(pane.take_view_needed());
+    assert!(matches!(
+        waiting_state(&mut pane, 1.0),
+        WaitingState::Connecting { .. }
+    ));
+    assert_eq!(
+        waiting_state(&mut pane, 1.0 + VIEW_TIMEOUT_S),
+        WaitingState::TimedOut
+    );
+
+    pane.apply_events(vec![BrowserPortEvent::Command {
+        id: forge_ui::browser::BrowserCommandId(1),
+        operation: BrowserPortOperation::View,
+        result: Err("request timed out".into()),
+    }]);
+    assert_eq!(
+        waiting_state(&mut pane, 20.0),
+        WaitingState::Failed("request timed out".into())
+    );
+    assert!(!pane.take_view_needed(), "no new request until Retry");
+    pane.refresh_view();
+    assert!(pane.take_view_needed(), "Retry asks again");
+    assert!(matches!(
+        waiting_state(&mut pane, 30.0),
+        WaitingState::Connecting { .. }
+    ));
+}
+
+/// `+` shows the tab it opened, and a failure says why instead of doing nothing.
+#[test]
+fn plus_selects_the_new_tab_or_explains_the_failure() {
+    use forge_core::ipc_browser::BrowserServiceReply;
+    use forge_ui::browser::BrowserTabSegment;
+
+    let mut pane = BrowserPane::new();
+    pane.apply_events(vec![BrowserPortEvent::Command {
+        id: forge_ui::browser::BrowserCommandId(1),
+        operation: BrowserPortOperation::OpenUserTab,
+        result: Err("browser backend: CDP error".into()),
+    }]);
+    assert_eq!(
+        pane.blocked_notice.as_deref(),
+        Some("Couldn't open a tab: browser backend: CDP error")
+    );
+
+    pane.apply_events(vec![BrowserPortEvent::Command {
+        id: forge_ui::browser::BrowserCommandId(2),
+        operation: BrowserPortOperation::OpenUserTab,
+        result: Ok(BrowserServiceReply::Tab { tab: TabId(7) }),
+    }]);
+    assert_eq!(pane.segment, BrowserTabSegment::User);
+    assert_eq!(pane.selected, Some(TabId(7)));
+    assert_eq!(pane.blocked_notice, None);
+}

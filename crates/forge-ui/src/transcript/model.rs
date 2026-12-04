@@ -26,6 +26,7 @@ struct TurnFold {
     n: u32,
     mode: AgentMode,
     engine: EngineKind,
+    agent: Option<String>,
     model: Option<String>,
     block_indices: Vec<usize>,
     current_text: Option<usize>,
@@ -48,6 +49,7 @@ impl TurnFold {
             n,
             mode,
             engine,
+            agent: None,
             model,
             block_indices: vec![user_index],
             current_text: None,
@@ -153,22 +155,22 @@ impl TranscriptModel {
                 model,
                 prompt,
                 approves_plan,
+                agent,
                 ..
             } => {
                 let index = self.push_block(Block::User {
                     text: prompt.clone(),
                     rewound: false,
                 });
-                self.turns.insert(
-                    *turn,
-                    TurnFold::new(
-                        *n,
-                        *mode,
-                        *engine,
-                        model.as_ref().map(|m| m.as_str().to_owned()),
-                        index,
-                    ),
+                let mut fold = TurnFold::new(
+                    *n,
+                    *mode,
+                    *engine,
+                    model.as_ref().map(|m| m.as_str().to_owned()),
+                    index,
                 );
+                fold.agent = agent.as_ref().map(|agent| agent.as_str().to_owned());
+                self.turns.insert(*turn, fold);
                 self.current_turn = Some(*turn);
                 if let Some(plan_n) = approves_plan {
                     self.approving_turns.insert(*turn, *plan_n);
@@ -477,6 +479,7 @@ impl TranscriptModel {
         state.usage = *usage;
         let mode = state.mode;
         let engine = state.engine;
+        let agent = state.agent.clone();
         let model = state.model.clone();
         if mode == AgentMode::Plan && matches!(end, TurnEnd::Completed { .. }) {
             self.make_plan_card(turn);
@@ -486,6 +489,7 @@ impl TranscriptModel {
                 turn,
                 Block::AskFooter {
                     engine,
+                    agent,
                     model,
                     usage: *usage,
                     rewound: false,
@@ -679,6 +683,7 @@ impl TranscriptModel {
                     model,
                     usage,
                     rewound,
+                    ..
                 } => {
                     out.push_str(&format!(
                         "ask-footer{}: engine={:?} model={:?} in={:?} out={:?} cost={:?}\n",

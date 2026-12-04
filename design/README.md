@@ -18,6 +18,9 @@ Live canvas (owner-only): https://claude.ai/artifact/DfEBHYh7qq8A6qHYGe45Lw
 | `SettingsAppearance.dc.html` | Settings › Appearance (themes, icons) | §11 |
 | `SettingsRemote.dc.html` | Settings › Remote access | §12 |
 | `ProjectMenu.dc.html` | Project switcher menu | §1 |
+| `AgentPicker.dc.html` | Composer agent chip, Single agent / Hydra tabs (approved Proposal A, D130; live canvas https://claude.ai/artifact/VgwoYQLayesMh8EYKraN9p) | §2 |
+| `AgentPickerV2.dc.html` | Agent picker v2: engine, then model (name + ID, search), then effort, list source and "Update model lists" switch; supersedes the Single agent tab of `AgentPicker.dc.html` (approved Proposal A, D135; live canvas https://claude.ai/artifact/Wc1UcSryMLwX1XWw2ow69n) | §2 |
+| `AgentPickerV3.dc.html` | Agent picker v3: every installed agent (native Claude Code / Codex + ACP agents), "More agents" from the ACP registry with the reason each isn't usable, "Add agent by command…", the agent's models, efforts and extra selects; the composer's mode segment shows the picked agent's own modes; supersedes the engine list of `AgentPickerV2.dc.html` (approved Proposal D, D145; artifact efbc58b2) | §2 |
 | `Phone.dc.html` | Phone remote (390 × 844) | §12 |
 | `LogoFinal.dc.html` | Logo sheet | §15 |
 

@@ -10,7 +10,6 @@ use crate::backend::TurnMode;
 /// How one agent turn must be launched and framed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModePolicy {
-    /// The engine-enforced write posture.
     pub turn_mode: TurnMode,
     /// Model override after mode-specific defaults.
     pub model: Option<ModelId>,

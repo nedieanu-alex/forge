@@ -1,12 +1,13 @@
 ---
 source: crates/forge-core/src/ipc.rs
+assertion_line: 630
 expression: msgs
 ---
 [
   {
     "t": "hello",
     "token": "sample-token",
-    "protocol": 10,
+    "protocol": 12,
     "client": "test"
   },
   {
@@ -96,6 +97,14 @@ expression: msgs
     "id": 10,
     "req": {
       "op": "engines"
+    }
+  },
+  {
+    "t": "request",
+    "id": 10,
+    "req": {
+      "op": "set_model_updates",
+      "on": false
     }
   },
   {
@@ -190,6 +199,37 @@ expression: msgs
     "id": 19,
     "req": {
       "op": "list_projects"
+    }
+  },
+  {
+    "t": "request",
+    "id": 20,
+    "req": {
+      "op": "read_agent_options",
+      "agent": "opencode",
+      "project": 1
+    }
+  },
+  {
+    "t": "request",
+    "id": 21,
+    "req": {
+      "op": "add_agent",
+      "agent": {
+        "name": "My agent",
+        "command": "my-agent",
+        "args": [
+          "acp"
+        ]
+      }
+    }
+  },
+  {
+    "t": "request",
+    "id": 22,
+    "req": {
+      "op": "remove_agent",
+      "agent": "user-my-agent"
     }
   }
 ]

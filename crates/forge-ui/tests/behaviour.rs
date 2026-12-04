@@ -556,7 +556,7 @@ fn disabled_menu_items_do_not_close_the_menu_or_change_anything() {
     h.click(button.center());
     assert!(egui::Popup::is_any_open(&h.ctx));
     // Layout: popup top ~ button bottom + 4; header ~22 px, "No project" ~30 px, divider ~13 px,
-    // then "Open folderâ€¦" (now enabled) ~30 px: +120 lands in the still-disabled "Clone" row.
+    // then "Open folder…" (now enabled) ~30 px: +120 lands in the still-disabled "Clone" row.
     let probe = Pos2::new(button.left() + 40.0, button.bottom() + 4.0 + 120.0);
     let layer = h.ctx.layer_id_at(probe).expect("a layer under the probe");
     assert_ne!(
@@ -642,7 +642,6 @@ fn body_shows_the_code_empty_state_and_layout_toggles_hide_panes() {
     assert!(out.right.is_some());
     let out = h.click(out.title_bar.layout_rects[2].center());
     assert!(out.right.is_none(), "right toggle hides the Heads pane");
-    // The bottom panel is a later milestone: its button renders but does nothing yet.
     let out = h.click(out.title_bar.layout_rects[1].center());
     assert!(out.left.is_none());
     assert!(out.right.is_none());
@@ -855,4 +854,838 @@ fn project_menu_lists_recent_projects_and_opens_the_picked_one() {
         .clone()
         .unwrap_or_else(|| panic!("picking a recent project opens it"));
     assert_eq!(project.root, std::path::PathBuf::from("beta"));
+}
+
+fn test_engine(
+    kind: forge_core::engine::EngineKind,
+    installed: bool,
+    version: &str,
+) -> forge_core::ipc::EngineInfo {
+    use forge_core::agent::{ModelChoice, ModelId};
+    let model_choices = if kind == forge_core::engine::EngineKind::Claude {
+        vec![
+            ModelChoice::Default,
+            ModelChoice::Model {
+                model: ModelId::try_from("opus".to_owned())
+                    .unwrap_or_else(|_| panic!("valid model id")),
+            },
+        ]
+    } else {
+        vec![ModelChoice::Default]
+    };
+    forge_core::ipc::EngineInfo {
+        kind,
+        command: format!("{kind:?}").to_lowercase(),
+        installed,
+        version: installed.then(|| version.to_owned()),
+        capabilities: forge_core::engine::Capabilities {
+            streaming_text: true,
+            thinking: false,
+            tool_calls: true,
+            usage: true,
+            exact_cost: false,
+            resume: true,
+            plan_usage: false,
+            effort: kind == forge_core::engine::EngineKind::Claude,
+        },
+        models: if kind == forge_core::engine::EngineKind::Claude {
+            vec![
+                test_model("claude-opus-5-5", "Opus 5.5"),
+                test_model("claude-sonnet-5-5", "Sonnet 5.5"),
+            ]
+        } else {
+            Vec::new()
+        },
+        models_source: (kind == forge_core::engine::EngineKind::Claude).then(|| {
+            forge_core::ipc::ModelSource::Catalogue {
+                fetched_at_ms: forge_core::now_ms(),
+            }
+        }),
+        model_choices,
+        acp: None,
+    }
+}
+
+fn test_model(id: &str, name: &str) -> forge_core::ipc::ModelInfo {
+    forge_core::ipc::ModelInfo {
+        id: forge_core::agent::ModelId::try_from(id.to_owned())
+            .unwrap_or_else(|_| panic!("valid model id")),
+        name: name.to_owned(),
+        efforts: ["low", "medium", "high", "xhigh", "max"]
+            .into_iter()
+            .filter_map(|level| forge_core::agent::EffortLevel::try_from(level).ok())
+            .collect(),
+        default_effort: None,
+        released: None,
+    }
+}
+
+fn click_text(h: &mut Harness, needle: &str) {
+    h.frame(vec![]);
+    h.frame(vec![]);
+    let at = h
+        .text_centers(needle)
+        .last()
+        .copied()
+        .unwrap_or_else(|| panic!("no `{needle}` on screen: {:?}", h.texts));
+    h.click(at);
+}
+
+#[test]
+fn agent_chip_switches_between_one_agent_and_hydra_and_back() {
+    use forge_core::engine::EngineKind;
+
+    let mut h = Harness::new(1.0);
+    let engines = vec![
+        test_engine(EngineKind::Claude, true, "2.1.280"),
+        test_engine(EngineKind::Codex, true, "0.165.0"),
+        test_engine(EngineKind::CursorAgent, false, ""),
+    ];
+    h.shell
+        .set_port(Box::new(FakePort::new().with_engines(engines.clone())));
+    h.shell
+        .open_project(std::path::PathBuf::from("picker-project"));
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    h.shell.agent_state_mut().engines = engines;
+    h.frame(vec![]);
+    assert!(h.has_text("Claude ⌄"), "one agent chip: {:?}", h.texts);
+    assert!(!h.has_text("Pair ⌄"), "the separate pair chip is gone");
+
+    // Opens on Single agent: engines with versions, the missing one marked.
+    click_text(&mut h, "Claude ⌄");
+    for text in [
+        "Single agent",
+        "Hydra",
+        "Claude Code",
+        "2.1.280",
+        "Codex",
+        "not installed",
+    ] {
+        assert!(h.has_text(text), "`{text}` in the popup: {:?}", h.texts);
+    }
+
+    // Hydra tab: pick a pair; the chip says so.
+    click_text(&mut h, "Hydra");
+    assert!(h.has_text("Opus leads Codex ×2"), "{:?}", h.texts);
+    click_text(&mut h, "Opus leads Codex ×2");
+    assert!(
+        h.has_text("Hydra · Opus leads Codex ×2 ⌄"),
+        "chip names the pair: {:?}",
+        h.texts
+    );
+
+    // Reopens on the Hydra tab; Single agent → Codex returns to one agent.
+    click_text(&mut h, "Hydra · Opus leads Codex ×2 ⌄");
+    assert!(h.has_text("Manage pairs…"), "opens on Hydra: {:?}", h.texts);
+    click_text(&mut h, "Single agent");
+    click_text(&mut h, "Codex");
+    assert!(h.has_text("Codex ⌄"), "back to one agent: {:?}", h.texts);
+    assert!(!h.has_text("Hydra · Opus leads Codex ×2 ⌄"));
+
+    // Picking an engine keeps the popup open on its models (agent picker v2, canvas A).
+    assert!(
+        h.has_text("MODEL") && h.has_text("Codex list comes later"),
+        "still open after the engine pick: {:?}",
+        h.texts
+    );
+    click_text(&mut h, "Claude Code");
+    // The popup grew upward: let it settle before clicking by position.
+    h.frame(vec![]);
+    for text in [
+        "MODEL",
+        "Default",
+        "Opus 5.5",
+        "claude-opus-5-5",
+        "Sonnet 5.5",
+        "EFFORT",
+        "From models.dev · today",
+        "Update model lists",
+    ] {
+        assert!(
+            h.has_text(text),
+            "`{text}` after picking Claude: {:?}",
+            h.texts
+        );
+    }
+    assert!(!h.has_text("high ⌄"), "the separate effort chip is gone");
+
+    // A model pick keeps it open for the effort; the effort pick closes it.
+    click_text(&mut h, "Opus 5.5");
+    assert!(h.has_text("Claude · Opus 5.5 ⌄"), "{:?}", h.texts);
+    assert!(
+        h.has_text("EFFORT"),
+        "still open for the effort: {:?}",
+        h.texts
+    );
+    click_text(&mut h, "high");
+    assert!(h.has_text("Claude · Opus 5.5 · high ⌄"), "{:?}", h.texts);
+    assert!(!h.has_text("EFFORT"), "an effort pick closes the popup");
+
+    // Search narrows the list.
+    click_text(&mut h, "Claude · Opus 5.5 · high ⌄");
+    click_text(&mut h, "Search");
+    h.frame(vec![egui::Event::Text("sonnet".to_owned())]);
+    h.frame(vec![]);
+    assert!(h.has_text("Sonnet 5.5"), "{:?}", h.texts);
+    assert!(!h.has_text("Opus 5.5"), "filtered out: {:?}", h.texts);
+
+    // The switch turns list updates off and tells the daemon.
+    let label = h
+        .text_rects
+        .iter()
+        .find(|(text, _)| text == "Update model lists")
+        .map(|(_, rect)| *rect)
+        .unwrap_or_else(|| panic!("switch label: {:?}", h.texts));
+    h.click(Pos2::new(label.right() + 23.0, label.center().y));
+    assert!(!h.shell.agent_state_mut().model_updates, "switch is off");
+    assert!(h.has_text("Kept list from today"), "{:?}", h.texts);
+}
+
+/// The title bar's branch chip opens source control, from the Agentic screen too.
+#[test]
+fn branch_chip_opens_source_control() {
+    let mut h = Harness::new(1.0);
+    h.shell.set_port(Box::new(FakePort::new()));
+    h.shell
+        .open_project(std::path::PathBuf::from("branch-project"));
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    h.shell.agent_state_mut().branch = Some("main".to_owned());
+    h.frame(vec![]);
+    assert!(!h.has_text("Commit"), "source control starts closed");
+    click_text(&mut h, " main");
+    h.frame(vec![]);
+    assert_eq!(h.shell.layout_mode(), LayoutMode::Ide);
+    assert!(
+        h.has_text("Source control") && h.has_text("Commit"),
+        "source control is open: {:?}",
+        h.texts
+    );
+}
+
+/// Picking Source control in the activity bar shows it even when the side panel was hidden;
+/// before, the click changed the selection and nothing appeared.
+#[test]
+fn source_control_icon_reveals_a_hidden_side_panel() {
+    let mut h = Harness::new(1.0);
+    h.shell.set_port(Box::new(FakePort::new()));
+    h.shell
+        .open_project(std::path::PathBuf::from("scm-project"));
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    h.shell.set_layout_mode(LayoutMode::Ide);
+    h.shell.set_left_panel_visible(false);
+    h.frame(vec![]);
+    assert!(!h.has_text("Source control"), "{:?}", h.texts);
+    // Fourth activity item: 40 px title bar, 8 px inset, 30 px buttons 3 px apart.
+    h.click(egui::pos2(23.0, 40.0 + 8.0 + 3.0 * 33.0 + 15.0));
+    h.frame(vec![]);
+    assert!(
+        h.has_text("Source control") && h.has_text("Commit"),
+        "source control is open: {:?}",
+        h.texts
+    );
+}
+
+fn acp_option(
+    id: &str,
+    name: &str,
+    category: Option<&str>,
+    current: &str,
+    values: &[(&str, &str)],
+) -> forge_core::acp::ConfigOption {
+    forge_core::acp::ConfigOption {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        category: category.map(str::to_owned),
+        current: current.to_owned(),
+        values: values
+            .iter()
+            .map(|(value, name)| forge_core::acp::ConfigValue {
+                value: (*value).to_owned(),
+                name: (*name).to_owned(),
+                description: None,
+            })
+            .collect(),
+    }
+}
+
+fn acp_engine(
+    id: &str,
+    name: &str,
+    state: forge_core::acp::AgentState,
+    version: Option<&str>,
+    options: Vec<forge_core::acp::ConfigOption>,
+) -> forge_core::ipc::EngineInfo {
+    use forge_core::acp::{AcpAgentInfo, AgentId, AgentOrigin, AgentState};
+    let installed = !matches!(state, AgentState::NotInstalled { .. });
+    let ready = state == AgentState::Ready;
+    let by = |category: &str| {
+        options
+            .iter()
+            .find(|option| option.category.as_deref() == Some(category))
+    };
+    let efforts: Vec<forge_core::agent::EffortLevel> = by("thought_level")
+        .map(|option| {
+            option
+                .values
+                .iter()
+                .filter_map(|value| {
+                    forge_core::agent::EffortLevel::try_from(value.value.as_str()).ok()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let models: Vec<forge_core::ipc::ModelInfo> = by("model")
+        .filter(|_| ready)
+        .map(|option| {
+            option
+                .values
+                .iter()
+                .map(|value| forge_core::ipc::ModelInfo {
+                    id: forge_core::agent::ModelId::try_from(value.value.as_str())
+                        .unwrap_or_else(|_| panic!("valid model id")),
+                    name: value.name.clone(),
+                    efforts: efforts.clone(),
+                    default_effort: None,
+                    released: None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    forge_core::ipc::EngineInfo {
+        kind: forge_core::engine::EngineKind::Acp,
+        command: id.to_owned(),
+        installed,
+        version: version.map(str::to_owned),
+        capabilities: forge_core::engine::Capabilities {
+            streaming_text: true,
+            thinking: true,
+            tool_calls: true,
+            usage: true,
+            exact_cost: false,
+            resume: true,
+            plan_usage: false,
+            effort: true,
+        },
+        model_choices: Vec::new(),
+        models_source: (!models.is_empty()).then_some(forge_core::ipc::ModelSource::Engine),
+        models,
+        acp: Some(AcpAgentInfo {
+            agent: AgentId::try_from(id).unwrap_or_else(|_| panic!("valid agent id")),
+            name: name.to_owned(),
+            origin: AgentOrigin::Registry,
+            state,
+            options: if ready { options } else { Vec::new() },
+            options_read_at_ms: ready.then(forge_core::now_ms),
+            website: None,
+        }),
+    }
+}
+
+fn devin(state: forge_core::acp::AgentState) -> forge_core::ipc::EngineInfo {
+    acp_engine(
+        "devin",
+        "Devin",
+        state,
+        Some("devin 3000.1.2"),
+        vec![
+            acp_option(
+                "model",
+                "Model",
+                Some("model"),
+                "adaptive",
+                &[
+                    ("adaptive", "Adaptive"),
+                    ("claude-opus-5-5-medium", "Claude Opus 5.5"),
+                    ("swe-2-1-medium", "SWE-2.1"),
+                ],
+            ),
+            acp_option(
+                "thought_level",
+                "Thought level",
+                Some("thought_level"),
+                "high",
+                &[("medium", "medium"), ("high", "high"), ("max", "max")],
+            ),
+            acp_option(
+                "mode",
+                "Mode",
+                Some("mode"),
+                "code",
+                &[
+                    ("code", "Code"),
+                    ("smart", "Smart"),
+                    ("ask", "Ask"),
+                    ("plan", "Plan"),
+                    ("bypass", "Bypass Permissions"),
+                ],
+            ),
+            acp_option(
+                "speed",
+                "Speed",
+                None,
+                "standard",
+                &[("standard", "Standard"), ("ultrafast", "Ultrafast")],
+            ),
+        ],
+    )
+}
+
+fn opencode() -> forge_core::ipc::EngineInfo {
+    acp_engine(
+        "opencode",
+        "OpenCode",
+        forge_core::acp::AgentState::Ready,
+        Some("opencode v2.2.5"),
+        vec![
+            acp_option(
+                "model",
+                "Model",
+                Some("model"),
+                "opencode-go/kimi-k3",
+                &[
+                    ("opencode-go/kimi-k3", "Kimi K3"),
+                    ("opencode/big-pickle", "Big Pickle"),
+                ],
+            ),
+            acp_option(
+                "agent",
+                "Agent",
+                Some("mode"),
+                "build",
+                &[("build", "Build"), ("plan", "Plan")],
+            ),
+        ],
+    )
+}
+
+fn picker_harness(port: FakePort, engines: Vec<forge_core::ipc::EngineInfo>) -> Harness {
+    let mut h = Harness::new(1.0);
+    h.shell
+        .set_port(Box::new(port.with_engines(engines.clone())));
+    h.shell
+        .open_project(std::path::PathBuf::from("acp-project"));
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    h.shell.agent_state_mut().engines = engines;
+    h.frame(vec![]);
+    h
+}
+
+fn assert_texts(h: &Harness, texts: &[&str]) {
+    for text in texts {
+        assert!(h.has_text(text), "`{text}` on screen: {:?}", h.texts);
+    }
+}
+
+#[test]
+fn picker_lists_installed_acp_agents_with_their_models_and_efforts() {
+    use forge_core::acp::AgentState;
+    use forge_core::engine::EngineKind;
+
+    let port = FakePort::new();
+    let log = port.log();
+    let mut h = picker_harness(
+        port,
+        vec![
+            test_engine(EngineKind::Claude, true, "2.1.280"),
+            test_engine(EngineKind::Codex, true, "0.165.0"),
+            devin(AgentState::Ready),
+            opencode(),
+        ],
+    );
+    click_text(&mut h, "Claude ⌄");
+    assert_texts(
+        &h,
+        &[
+            "Claude Code",
+            "Codex",
+            "Devin",
+            "3000.1.2 · ACP",
+            "OpenCode",
+            "2.2.5 · ACP",
+        ],
+    );
+
+    click_text(&mut h, "Devin");
+    h.frame(vec![]);
+    assert_texts(
+        &h,
+        &[
+            "Devin · default · high ⌄",
+            "Claude Opus 5.5",
+            "claude-opus-5-5-medium",
+            "SWE-2.1",
+            "THOUGHT LEVEL",
+            "medium",
+            "max",
+            "SPEED",
+            "Standard",
+            "Ultrafast",
+            "From Devin's own list · today",
+            "Update model lists",
+        ],
+    );
+    assert!(
+        log.agent_calls().is_empty(),
+        "a fresh list is not read again"
+    );
+
+    click_text(&mut h, "Claude Opus 5.5");
+    click_text(&mut h, "max");
+    assert!(
+        h.has_text("Devin · Claude Opus 5.5 · max ⌄"),
+        "{:?}",
+        h.texts
+    );
+    assert!(
+        !h.has_text("THOUGHT LEVEL"),
+        "an effort pick closes the popup"
+    );
+
+    click_text(&mut h, "Devin · Claude Opus 5.5 · max ⌄");
+    click_text(&mut h, "OpenCode");
+    h.frame(vec![]);
+    assert_texts(
+        &h,
+        &["Kimi K3", "Big Pickle", "From OpenCode's own list · today"],
+    );
+    assert!(!h.has_text("SPEED"), "OpenCode has no extra selects");
+}
+
+#[test]
+fn unread_agent_options_are_requested_and_failure_offers_retry() {
+    use forge_core::acp::{AgentId, AgentState};
+    use forge_core::engine::EngineKind;
+    use forge_ui::agent::FakeAgentCall;
+
+    let port = FakePort::new().with_agent_read_failure("devin exited before initialize");
+    let log = port.log();
+    let mut h = picker_harness(
+        port,
+        vec![
+            test_engine(EngineKind::Claude, true, "2.1.280"),
+            devin(AgentState::Unread),
+        ],
+    );
+    let devin_id = AgentId::try_from("devin").unwrap_or_else(|_| panic!("agent id"));
+    let read = FakeAgentCall::Read {
+        agent: devin_id,
+        project: Some(forge_core::ProjectId(1)),
+    };
+
+    click_text(&mut h, "Claude ⌄");
+    click_text(&mut h, "Devin");
+    h.frame(vec![]);
+    assert_eq!(
+        log.agent_calls(),
+        vec![read.clone()],
+        "picking reads the list"
+    );
+    assert_texts(
+        &h,
+        &[
+            "Couldn't read Devin's list: devin exited before initialize",
+            "Retry",
+        ],
+    );
+
+    click_text(&mut h, "Retry");
+    h.frame(vec![]);
+    assert_eq!(
+        log.agent_calls(),
+        vec![read.clone(), read],
+        "Retry reads again"
+    );
+}
+
+#[test]
+fn picking_an_agent_mode_is_kept_in_settings_and_sent_with_the_turn() {
+    use forge_core::acp::AgentState;
+    use forge_core::agent::AgentMode;
+    use forge_core::engine::EngineKind;
+
+    let port = FakePort::new();
+    let log = port.log();
+    let mut h = picker_harness(
+        port,
+        vec![
+            test_engine(EngineKind::Claude, true, "2.1.280"),
+            devin(AgentState::Ready),
+            opencode(),
+        ],
+    );
+    assert_texts(&h, &["Build", "Plan", "Ask"]);
+
+    click_text(&mut h, "Claude ⌄");
+    click_text(&mut h, "OpenCode");
+    h.escape();
+    h.frame(vec![]);
+    assert_texts(&h, &["Build", "Plan"]);
+    assert!(!h.has_text("Ask"), "OpenCode's own modes: {:?}", h.texts);
+
+    click_text(&mut h, "OpenCode ⌄");
+    click_text(&mut h, "Devin");
+    h.escape();
+    h.frame(vec![]);
+    assert_texts(&h, &["Code", "Smart", "Ask", "Plan", "Bypass"]);
+    assert!(!h.has_text("Build"), "Devin's own modes: {:?}", h.texts);
+
+    click_text(&mut h, "Smart");
+    click_text(&mut h, "Plan");
+    h.shell.agent_state_mut().focus_composer = true;
+    h.frame(vec![]);
+    h.frame(vec![Event::Text("Plan the README".to_owned())]);
+    h.key(Key::Enter);
+    for _ in 0..4 {
+        h.frame(vec![]);
+    }
+
+    let turns = log.started_turns();
+    let turn = turns
+        .last()
+        .unwrap_or_else(|| panic!("the prompt went out as a turn"));
+    assert_eq!(turn.engine, EngineKind::Acp);
+    assert_eq!(turn.mode, AgentMode::Plan, "Plan stays read-only in Forge");
+    let acp = turn
+        .acp
+        .as_ref()
+        .unwrap_or_else(|| panic!("the turn names its agent"));
+    assert_eq!(acp.agent.as_str(), "devin");
+    assert_eq!(acp.options.get("mode").map(String::as_str), Some("plan"));
+    let row = h
+        .shell
+        .agent_state()
+        .selected_row()
+        .unwrap_or_else(|| panic!("the session exists"));
+    assert_eq!(
+        row.settings
+            .acp
+            .as_ref()
+            .and_then(|acp| acp.options.get("mode"))
+            .map(String::as_str),
+        Some("plan"),
+        "the pick is kept in the session's settings"
+    );
+}
+
+#[test]
+fn added_agent_appears_and_can_be_removed() {
+    use forge_core::acp::{AgentId, UserAgent};
+    use forge_core::engine::EngineKind;
+    use forge_ui::agent::FakeAgentCall;
+
+    let port = FakePort::new();
+    let log = port.log();
+    let mut h = picker_harness(port, vec![test_engine(EngineKind::Claude, true, "2.1.280")]);
+    click_text(&mut h, "Claude ⌄");
+    click_text(&mut h, "More agents");
+    click_text(&mut h, "Add agent by command…");
+    for (field, text) in [
+        ("Name", "My Agent"),
+        ("Command", "my-agent"),
+        ("Args", "acp --fast"),
+    ] {
+        click_text(&mut h, field);
+        h.frame(vec![Event::Text(text.to_owned())]);
+        h.frame(vec![]);
+    }
+    click_text(&mut h, "Add");
+    h.frame(vec![]);
+    assert_eq!(
+        log.agent_calls(),
+        vec![FakeAgentCall::Add(UserAgent {
+            name: "My Agent".to_owned(),
+            command: "my-agent".to_owned(),
+            args: vec!["acp".to_owned(), "--fast".to_owned()],
+        })]
+    );
+    assert_texts(&h, &["My Agent", "ACP"]);
+
+    click_text(&mut h, "\u{d7}");
+    h.frame(vec![]);
+    let id = AgentId::try_from("user-my-agent").unwrap_or_else(|_| panic!("agent id"));
+    assert_eq!(log.agent_calls().last(), Some(&FakeAgentCall::Remove(id)));
+    assert!(!h.has_text("My Agent"), "removed: {:?}", h.texts);
+}
+
+#[test]
+fn not_installed_and_signed_out_rows_say_why() {
+    use forge_core::acp::AgentState;
+    use forge_core::engine::EngineKind;
+
+    let mut h = picker_harness(
+        FakePort::new(),
+        vec![
+            test_engine(EngineKind::Claude, true, "2.1.280"),
+            acp_engine(
+                "gemini",
+                "Gemini CLI",
+                AgentState::NotInstalled {
+                    runner: Some("npx".to_owned()),
+                },
+                None,
+                Vec::new(),
+            ),
+            acp_engine(
+                "goose",
+                "Goose",
+                AgentState::NotInstalled { runner: None },
+                None,
+                Vec::new(),
+            ),
+            acp_engine(
+                "kiro",
+                "Kiro",
+                AgentState::NotSignedIn {
+                    methods: vec!["kiro login".to_owned()],
+                },
+                None,
+                Vec::new(),
+            ),
+            acp_engine(
+                "qwen-code",
+                "Qwen Code",
+                AgentState::Failed {
+                    message: "timed out after 20 s".to_owned(),
+                },
+                None,
+                Vec::new(),
+            ),
+        ],
+    );
+    click_text(&mut h, "Claude ⌄");
+    assert!(h.has_text("More agents (ACP registry, 4)"), "{:?}", h.texts);
+    assert!(!h.has_text("Gemini CLI"), "collapsed by default");
+
+    click_text(&mut h, "More agents (ACP registry, 4)");
+    assert_texts(
+        &h,
+        &[
+            "Gemini CLI",
+            "needs Node (npx)",
+            "Goose",
+            "not installed",
+            "Kiro",
+            "not signed in",
+            "Qwen Code",
+            "couldn't read: timed out after 20 s",
+        ],
+    );
+
+    click_text(&mut h, "Kiro");
+    h.frame(vec![]);
+    assert_texts(&h, &["Kiro is not signed in (kiro login)", "Retry"]);
+}
+
+fn text_rect(h: &Harness, needle: &str) -> Rect {
+    h.text_rects
+        .iter()
+        .rev()
+        .find(|(text, _)| text == needle)
+        .map(|(_, rect)| *rect)
+        .unwrap_or_else(|| panic!("no `{needle}` on screen: {:?}", h.texts))
+}
+
+#[test]
+fn long_model_names_never_run_under_their_ids() {
+    use forge_core::engine::EngineKind;
+
+    let name = "opencode/DeepSeek V4 Flash Free";
+    let id = "opencode/deepseek-v4.1-flash-free";
+    let mut h = picker_harness(
+        FakePort::new(),
+        vec![
+            test_engine(EngineKind::Claude, true, "2.1.280"),
+            acp_engine(
+                "opencode",
+                "OpenCode",
+                forge_core::acp::AgentState::Ready,
+                Some("opencode v2.2.5"),
+                vec![acp_option(
+                    "model",
+                    "Model",
+                    Some("model"),
+                    id,
+                    &[(id, name), ("opencode/big-pickle", "Big Pickle")],
+                )],
+            ),
+        ],
+    );
+    click_text(&mut h, "Claude ⌄");
+    click_text(&mut h, "OpenCode");
+    h.frame(vec![]);
+    let name_rect = text_rect(&h, name);
+    let id_rect = text_rect(&h, id);
+    assert!(
+        name_rect.right() < id_rect.left(),
+        "the name {name_rect:?} stops before the id {id_rect:?}"
+    );
+}
+
+#[test]
+fn narrow_agent_panel_keeps_send_visible_and_modes_pickable() {
+    use forge_core::acp::AgentState;
+    use forge_core::engine::EngineKind;
+
+    let mut h = picker_harness(
+        FakePort::new(),
+        vec![
+            test_engine(EngineKind::Claude, true, "2.1.280"),
+            devin(AgentState::Ready),
+        ],
+    );
+    click_text(&mut h, "Claude ⌄");
+    click_text(&mut h, "Devin");
+    h.escape();
+    h.shell.agent_state_mut().focus_composer = true;
+    h.frame(vec![]);
+    h.frame(vec![Event::Text("List the files".to_owned())]);
+    h.key(Key::Enter);
+    h.shell.set_layout_mode(LayoutMode::Ide);
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    let send = text_rect(&h, "↑");
+    let plus = text_rect(&h, "+");
+    let screen = Rect::from_min_size(Pos2::ZERO, h.size);
+    assert!(
+        screen.contains_rect(send) && screen.contains_rect(plus),
+        "Send {send:?} and + {plus:?} stay inside the window {screen:?}"
+    );
+    assert!(
+        !h.text_rects
+            .iter()
+            .any(|(_, rect)| rect.left() < send.left()
+                && rect.right() > send.left()
+                && rect.top() < send.bottom()
+                && rect.bottom() > send.top()),
+        "nothing runs under Send: {:?}",
+        h.text_rects
+    );
+
+    click_text(&mut h, "Code ⌄");
+    click_text(&mut h, "Plan");
+    h.frame(vec![]);
+    let row = h
+        .shell
+        .agent_state()
+        .selected_row()
+        .unwrap_or_else(|| panic!("the session exists"));
+    assert_eq!(
+        row.settings
+            .acp
+            .as_ref()
+            .and_then(|acp| acp.options.get("mode"))
+            .map(String::as_str),
+        Some("plan"),
+        "a mode is still picked from the narrow composer"
+    );
+    assert!(h.has_text("Plan ⌄"), "{:?}", h.texts);
 }

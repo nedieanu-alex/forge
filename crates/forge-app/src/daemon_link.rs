@@ -22,17 +22,15 @@ const SPAWN_WAIT: Duration = Duration::from_secs(10);
 const RECONNECT_BACKOFF: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(10)];
 /// A replay is considered finished after this much silence.
 const REPLAY_QUIET: Duration = Duration::from_millis(250);
-/// How long `daemon --stop` waits for the daemon to disappear.
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
-/// Where the connection stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkStatus {
     /// Still connecting (or starting the daemon).
     Connecting,
-    /// Connected to the daemon with this process id.
-    Connected { pid: u32 },
-    /// Could not connect; the text says why.
+    Connected {
+        pid: u32,
+    },
     Failed(String),
 }
 
@@ -43,7 +41,7 @@ pub struct DaemonLink {
 }
 
 impl DaemonLink {
-    /// The current status. Read by tests now; the status bar will show it in a later milestone.
+    /// Only tests read it (hack C12).
     #[allow(dead_code)]
     pub fn status(&self) -> LinkStatus {
         self.status
@@ -175,7 +173,9 @@ pub fn run_daemon(data: &DataDir) -> anyhow::Result<ExitCode> {
     let open_store = move || -> Result<Arc<dyn Store>, DaemonError> {
         Ok(Arc::new(SqliteStore::open(&db_path)?))
     };
-    match forge_daemon::run(DaemonConfig::new(data.clone()), open_store) {
+    let mut config = DaemonConfig::new(data.clone());
+    config.model_lists_online = true;
+    match forge_daemon::run(config, open_store) {
         Ok(()) => {
             tracing::info!("daemon stopped");
             Ok(ExitCode::SUCCESS)

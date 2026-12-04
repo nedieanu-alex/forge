@@ -97,6 +97,7 @@ fn comment_lines_never_grow_per_crate() {
 
 #[test]
 fn safety_blocks_and_code_are_not_counted() {
-    let text = "/// doc\nfn a() {}\n// SAFETY: one call\n// still the same block\nunsafe {}\n//! m\n";
+    let text =
+        "/// doc\nfn a() {}\n// SAFETY: one call\n// still the same block\nunsafe {}\n//! m\n";
     assert_eq!(comment_lines(text), 2);
 }

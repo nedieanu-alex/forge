@@ -1,21 +1,18 @@
-//! Line-oriented stdout reader with the 8 MiB line cap. Owned by M2 slice B.
+//! Line-oriented stdout reader with the 8 MiB line cap.
 
 use std::io::{self, BufRead, BufReader, Read};
 
 /// Maximum bytes in one stdout line, excluding the line ending.
 pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 
-/// One read result from [`BoundedLineReader`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineRead {
     /// One complete line, without its LF or CRLF ending. Bytes are passed through exactly;
     /// UTF-8 validation belongs to the stream parser.
     Line(Vec<u8>),
-    /// End of stream.
     Eof,
     /// A line crossed [`MAX_LINE_BYTES`]. `seen` is a lower bound on its size.
     TooLong {
-        /// Bytes seen before the cap was crossed.
         seen: usize,
     },
 }
@@ -27,7 +24,6 @@ pub struct BoundedLineReader<R> {
 }
 
 impl<R: Read> BoundedLineReader<R> {
-    /// Wrap one blocking readable pipe end.
     pub fn new(read: R) -> Self {
         BoundedLineReader {
             inner: BufReader::with_capacity(64 * 1024, read),

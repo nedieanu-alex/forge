@@ -23,24 +23,19 @@ pub use audit::{EscapeAudit, EscapeReport};
 pub use merge::{Applied, ApplyOutcome, MergeResult, Patch, merge_head};
 pub use worktree::{AddOutcome, FinalizeOutcome, Numstat, RemoveOutcome, Worktree, Worktrees};
 
-/// Errors from Forge's git operations.
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
     /// The git process could not be started or waited on.
     #[error("git i/o: {0}")]
     Io(#[from] std::io::Error),
-    /// The blocking git task could not finish.
     #[error("git task failed to join")]
     Join,
-    /// Git reported a failure.
     #[error("git {args}: {stderr}")]
     Git {
         /// The git subcommand and arguments, without paths that can be large.
         args: String,
-        /// stderr, trimmed.
         stderr: String,
     },
-    /// Git emitted a path that is not valid Unicode.
     #[error("git emitted a non-UTF-8 path")]
     NonUtf8Path,
     /// Git emitted a path outside the repository shape.
@@ -55,19 +50,14 @@ pub enum GitError {
     /// A head tip and the current HEAD share no merge base.
     #[error("head tip has no merge base with the current HEAD")]
     NoMergeBase,
-    /// The requested hidden ref does not exist.
     #[error("checkpoint ref does not exist: {0}")]
     MissingRef(String),
-    /// The folder is not the root of a git work tree.
     #[error("not a git repository")]
     NotARepo,
-    /// Another git process holds the index lock.
     #[error("git index is locked by another process")]
     IndexLocked,
-    /// A hunk no longer matches the current diff.
     #[error("hunk is stale")]
     StaleHunk,
-    /// The commit message was empty.
     #[error("commit message is empty")]
     EmptyCommitMessage,
     /// Branch switching was refused because the tree is dirty.
@@ -81,9 +71,7 @@ pub enum GitError {
 /// A checkpoint ref for one session and number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointRef {
-    /// Owning Forge session.
     pub session: SessionId,
-    /// Checkpoint number in that session.
     pub n: u32,
 }
 
@@ -99,10 +87,8 @@ impl CheckpointRef {
     }
 }
 
-/// What a rewind changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restored {
-    /// Number of paths restored or removed.
     pub restored: u32,
     /// Hidden ref that snapshots the pre-rewind state.
     pub pre_rewind_ref: String,
@@ -207,7 +193,6 @@ pub struct Checkpointer {
 }
 
 impl Checkpointer {
-    /// A checkpointer using `fence` to launch git and `scratch` for private index files.
     pub fn new(fence: ProcessFence, scratch: PathBuf) -> Result<Self, GitError> {
         let runner = runner::GitRunner::new(fence, scratch.clone())?;
         Ok(Checkpointer { runner, scratch })
@@ -352,7 +337,12 @@ impl Checkpointer {
     }
 
     /// The current branch name, or `None` for a detached HEAD, no git or no repository.
+    /// Reads `.git/HEAD` directly when it can (no process spawn: opening a project must be
+    /// instant); falls back to `git branch --show-current` for anything unusual.
     pub async fn branch(&self, repo: &Path) -> Option<String> {
+        if let Some(branch) = read_head_branch(repo).await {
+            return branch;
+        }
         if !self.is_repo(repo).await.ok()? {
             return None;
         }
@@ -637,4 +627,65 @@ pub(crate) fn parse_numstat(text: &str) -> Numstat {
 
 fn len_u32(set: &BTreeSet<String>) -> u32 {
     u32::try_from(set.len()).unwrap_or(u32::MAX)
+}
+
+/// The branch named by a `HEAD` file: `Some(Some(name))` on a branch, `Some(None)` when
+/// detached, `None` when the text is not a HEAD git would write.
+fn parse_head(text: &str) -> Option<Option<String>> {
+    let text = text.trim();
+    if let Some(name) = text.strip_prefix("ref: refs/heads/") {
+        return (!name.is_empty()).then(|| Some(name.to_owned()));
+    }
+    let hex = text.len() == 40 || text.len() == 64;
+    (hex && text.bytes().all(|b| b.is_ascii_hexdigit())).then_some(None)
+}
+
+/// `.git/HEAD` of `repo` itself (a `.git` folder, or a worktree's `gitdir:` file), parsed.
+/// `None` means "ask git instead".
+async fn read_head_branch(repo: &Path) -> Option<Option<String>> {
+    let dot_git = repo.join(".git");
+    let meta = tokio::fs::metadata(&dot_git).await.ok()?;
+    let git_dir = if meta.is_dir() {
+        dot_git
+    } else {
+        let link = tokio::fs::read_to_string(&dot_git).await.ok()?;
+        let target = link.trim().strip_prefix("gitdir:")?.trim().to_owned();
+        let target = Path::new(&target);
+        if target.is_absolute() {
+            target.to_path_buf()
+        } else {
+            repo.join(target)
+        }
+    };
+    let head = tokio::fs::read_to_string(git_dir.join("HEAD")).await.ok()?;
+    parse_head(&head)
+}
+
+#[cfg(test)]
+mod head_tests {
+    use super::parse_head;
+
+    #[test]
+    fn head_file_parses_branch_detached_and_junk() {
+        assert_eq!(
+            parse_head(
+                "ref: refs/heads/main
+"
+            ),
+            Some(Some("main".to_owned()))
+        );
+        assert_eq!(
+            parse_head("ref: refs/heads/feature/x"),
+            Some(Some("feature/x".to_owned()))
+        );
+        assert_eq!(
+            parse_head(
+                "0123456789abcdef0123456789abcdef01234567
+"
+            ),
+            Some(None)
+        );
+        assert_eq!(parse_head("ref: refs/remotes/origin/main"), None);
+        assert_eq!(parse_head("garbage"), None);
+    }
 }

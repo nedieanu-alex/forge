@@ -4,7 +4,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent::{ModelChoice, SessionPatch, SessionRow, StartTurn, TurnId};
+use crate::acp::{AcpAgentInfo, AgentId, UserAgent};
+use crate::agent::{
+    EffortLevel, ModelChoice, ModelId, SessionPatch, SessionRow, StartTurn, TurnId,
+};
 use crate::browser::{BrowserPush, TabId};
 use crate::engine::{Capabilities, EngineKind};
 use crate::hydra::{HeadCall, HeadReply, McpCap};
@@ -16,7 +19,7 @@ use crate::ipc_term::{TermBytes, TermId, TermReply, TermRequest};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 12;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -27,24 +30,60 @@ pub type RequestId = u64;
 /// Daemon-chosen id of one subscription.
 pub type SubId = u64;
 
-/// One engine row offered to the composer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineInfo {
-    /// Which engine.
     pub kind: EngineKind,
     /// Command name, for example `claude`.
     pub command: String,
     /// Whether the CLI was detected or the backend is configured.
     pub installed: bool,
-    /// Detected version, when known.
     pub version: Option<String>,
-    /// What the engine can report or do.
     pub capabilities: Capabilities,
-    /// Model rows the picker shows.
     pub model_choices: Vec<ModelChoice>,
+    /// The engine's current models with names and efforts, newest first (D134). Empty when
+    /// no source knows them; the picker then falls back to `model_choices`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models_source: Option<ModelSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpAgentInfo>,
 }
 
-/// A message from a client to the daemon.
+impl EngineInfo {
+    pub fn is(&self, kind: EngineKind, agent: Option<&AgentId>) -> bool {
+        self.kind == kind && self.acp.as_ref().map(|acp| &acp.agent) == agent
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    /// The id the CLI takes, for example `claude-opus-5-5`.
+    pub id: ModelId,
+    /// Full display name, for example "Claude Opus 5.5".
+    pub name: String,
+    /// Effort levels this model accepts, lowest first. Empty: the model has no effort.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<EffortLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<EffortLevel>,
+    /// Release date `YYYY-MM-DD`, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<String>,
+}
+
+/// Where an engine's model list came from (D134).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelSource {
+    /// The engine's own list (Codex cache, `opencode models`).
+    Engine,
+    /// The models.dev catalogue, fetched at the given time.
+    Catalogue { fetched_at_ms: UnixMs },
+    /// Forge's built-in list.
+    BuiltIn,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
@@ -52,18 +91,12 @@ pub enum ClientMsg {
     Hello {
         /// The secret from `<data>/ipc/token`.
         token: String,
-        /// The protocol the client speaks.
         protocol: u32,
         /// Who is connecting, for logs.
         client: String,
     },
     /// A request; answered by one `ServerMsg::Response`.
-    Request {
-        /// Pairs the response with this request.
-        id: RequestId,
-        /// What is asked.
-        req: Request,
-    },
+    Request { id: RequestId, req: Request },
 }
 
 // Hand-written so the Hello token never reaches a log through `{:?}`.
@@ -87,17 +120,13 @@ impl std::fmt::Debug for ClientMsg {
     }
 }
 
-/// What a client can ask.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
-    /// Liveness check.
     Ping,
-    /// Daemon status.
     Status,
     /// Append an event and broadcast it.
     Publish {
-        /// The event to publish.
         event: NewEvent,
     },
     /// Replay events after `after`, then stream live ones.
@@ -107,9 +136,7 @@ pub enum Request {
         /// Only this topic; `None` means all.
         topic: Option<Topic>,
     },
-    /// Stop a subscription.
     Unsubscribe {
-        /// The subscription to stop.
         sub: SubId,
     },
     /// Open or create a project by root folder.
@@ -119,281 +146,211 @@ pub enum Request {
     },
     /// Known projects whose folder still exists, most recently used first.
     ListProjects,
-    /// List the sessions of one project.
     ListSessions {
-        /// The project.
         project: ProjectId,
     },
-    /// Create a session in one project.
     CreateSession {
-        /// The project.
         project: ProjectId,
     },
-    /// Update a session title or settings.
     UpdateSession {
-        /// The session.
         session: SessionId,
-        /// The patch to apply.
         patch: SessionPatch,
     },
     /// Delete a session, its turns and its event references.
     DeleteSession {
-        /// The session.
         session: SessionId,
     },
     /// List engine CLI detections, capabilities and model choices.
     Engines,
-    /// Start one agent turn.
+    /// Turn the "Update model lists" switch on or off (D134). Turning it on fetches the
+    /// catalogue now when it is due; the reply is the refreshed `Engines`.
+    SetModelUpdates {
+        on: bool,
+    },
+    ReadAgentOptions {
+        agent: AgentId,
+        project: Option<ProjectId>,
+    },
+    AddAgent {
+        agent: UserAgent,
+    },
+    RemoveAgent {
+        agent: AgentId,
+    },
     StartTurn(StartTurn),
     /// Interrupt a running turn. Interrupt is idempotent.
     InterruptTurn {
-        /// The turn.
         turn: TurnId,
     },
-    /// Rewind a session's files to a checkpoint.
     Rewind {
-        /// The session.
         session: SessionId,
-        /// Checkpoint number.
         checkpoint: u32,
     },
-    /// One source-control repository operation.
     Repo(RepoRequest),
     /// One code-index operation. MCP explore calls carry their turn capability;
     /// user-actor CLI and UI calls pass none.
     Index {
-        /// Turn-scoped capability for agent explore calls.
         cap: Option<McpCap>,
-        /// Index operation.
         call: IndexCall,
     },
-    /// Ask the daemon to exit.
     Shutdown,
     /// One Hydra head-service call. `cap` identifies a lead turn through the MCP
     /// server; without a cap the UI acts as the user and `lead` is required.
     Heads {
         /// Turn-scoped lead capability. Mutually exclusive with `lead`.
         cap: Option<McpCap>,
-        /// Lead session for user-actor calls.
         lead: Option<SessionId>,
-        /// The call.
         call: HeadCall,
     },
-    /// One terminal request.
     Term {
-        /// The terminal request.
         request: TermRequest,
     },
     /// One browser request. `cap` identifies an agent turn through the MCP server;
     /// without a cap the UI acts as the user.
     Browser {
-        /// Turn-scoped capability for agent browser calls.
         cap: Option<McpCap>,
-        /// The browser request.
         request: BrowserRequest,
     },
 }
 
-/// A message from the daemon to a client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ServerMsg {
-    /// Answer to an accepted `Hello`.
     Welcome {
-        /// The protocol the daemon speaks.
         protocol: u32,
-        /// The daemon's process id.
         daemon_pid: u32,
     },
-    /// Answer to one request.
     Response {
-        /// The request this answers.
         id: RequestId,
-        /// Success or failure.
         result: Result<Reply, IpcError>,
     },
-    /// A streamed event for a subscription.
     Event {
-        /// The subscription it belongs to.
         sub: SubId,
-        /// The event.
         event: Event,
     },
     /// A live terminal output chunk. `seq` is the absolute sequence of the first byte.
     TermData {
         /// Connection-local terminal subscription.
         sub: SubId,
-        /// Terminal id.
         terminal: TermId,
-        /// First absolute byte sequence in `data`.
         seq: u64,
-        /// Output bytes.
         data: TermBytes,
     },
     /// A terminal subscription fell behind and was dropped; subscribe again for a fresh snapshot.
     TermDropped {
-        /// Connection-local terminal subscription.
         sub: SubId,
-        /// Terminal id.
         terminal: TermId,
     },
     /// An ephemeral browser push. Frames, console lines and network rows never enter the
     /// durable hub; durable browser facts are ordinary hub events instead.
     Browser {
-        /// Connection-local browser subscription.
         sub: SubId,
-        /// Tab the push belongs to.
         tab: TabId,
-        /// Ephemeral payload.
         push: BrowserPush,
     },
-    /// The daemon is closing this connection.
     Bye {
-        /// Why.
         reason: IpcError,
     },
 }
 
-/// Successful answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "r", rename_all = "snake_case")]
 pub enum Reply {
-    /// Answer to `Ping`.
     Pong,
-    /// Answer to `Status`.
     Status(DaemonStatus),
-    /// Answer to `Publish`.
     Published {
-        /// The sequence number given to the event.
         seq: EventSeq,
     },
-    /// Answer to `Subscribe`.
     Subscribed {
-        /// The new subscription's id.
         sub: SubId,
     },
-    /// Answer to `Unsubscribe`.
     Unsubscribed,
-    /// Answer to `OpenProject`.
     Project {
-        /// The opened project.
         project: Project,
         /// Current git branch, when the root is a git repository.
         branch: Option<String>,
     },
-    /// Answer to `ListProjects`.
     Projects {
         /// Most recently used first.
         projects: Vec<Project>,
     },
-    /// Answer to `ListSessions`.
     Sessions {
         /// Session rows, oldest first.
         sessions: Vec<SessionRow>,
     },
-    /// Answer to `CreateSession`.
     SessionCreated {
-        /// The new session row.
         session: SessionRow,
     },
-    /// Answer to `UpdateSession`.
     SessionUpdated {
-        /// The updated session row.
         session: SessionRow,
     },
-    /// Answer to `DeleteSession`.
     SessionDeleted,
-    /// Answer to `Engines`.
+    /// Answer to `Engines` and `SetModelUpdates`.
     Engines {
         /// Engine rows in registry order.
         engines: Vec<EngineInfo>,
+        #[serde(default = "switch_on")]
+        model_updates: bool,
     },
-    /// Answer to `StartTurn`.
     TurnStarted {
-        /// The new turn id.
         turn: TurnId,
     },
-    /// Answer to `InterruptTurn`.
     TurnInterrupted,
-    /// Answer to `Rewind`.
     Rewound,
-    /// Answer to `Repo`.
     Repo(RepoReply),
-    /// Answer to `Index`.
     Index {
-        /// The index reply envelope.
         reply: IndexResponse,
     },
-    /// Answer to `Shutdown`.
     ShuttingDown,
-    /// Answer to `Heads`.
     Heads {
         /// The head-service reply. It is nested under a field because both enums use the
         /// same internal `r` tag; tuple embedding would write two colliding tags.
         reply: HeadReply,
     },
-    /// Answer to `Term`.
     Term {
-        /// The terminal reply.
         reply: TermReply,
     },
-    /// Answer to `Browser`.
     Browser {
-        /// The browser reply envelope.
         reply: BrowserResponse,
     },
 }
 
-/// What `Status` reports.
+fn switch_on() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonStatus {
-    /// The daemon's process id.
     pub pid: u32,
-    /// When the daemon started.
     pub started_at_ms: UnixMs,
-    /// The data folder it serves.
     pub data_dir: PathBuf,
-    /// Store schema version.
     pub schema_version: u32,
-    /// Connected clients.
     pub clients: u32,
-    /// Newest event seq, if any.
     pub last_seq: Option<EventSeq>,
 }
 
-/// A failure sent over the wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[error("{code:?}: {message}")]
 pub struct IpcError {
-    /// Machine-readable class.
     pub code: IpcErrorCode,
     /// Human-readable detail; never contains the token.
     pub message: String,
 }
 
-/// Classes of IPC failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IpcErrorCode {
-    /// The token did not match.
     BadToken,
-    /// Protocol versions differ.
     BadProtocol,
-    /// A request came before `Hello`.
     HelloRequired,
-    /// A frame exceeded `MAX_FRAME_BYTES`.
     FrameTooLarge,
-    /// The frame was not a valid message.
     BadRequest,
-    /// The store failed.
     Store,
     /// The session already has a running turn.
     SessionBusy,
-    /// The session does not exist.
     NoSuchSession,
     /// The requested engine is not installed or configured.
     NoEngine,
-    /// A request value failed validation.
     BadInput,
     /// The head service refused the call before changing anything.
     HeadRefused,
@@ -401,13 +358,13 @@ pub enum IpcErrorCode {
     NoSuchHead,
     /// Pair lookup or role binding failed.
     PairError,
-    /// Anything else.
     Internal,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp::{AgentOrigin, AgentState, ConfigOption, ConfigValue};
     use crate::agent::{AgentMode, EffortLevel, ModelId, SessionSettings, SessionStatus};
     use crate::{Project, ProjectId, Session, Topic};
 
@@ -429,6 +386,7 @@ mod tests {
             effort: Some(EffortLevel::try_from("high").unwrap_or_else(|_| unreachable!())),
             attachments: vec![PathBuf::from("src/main.rs")],
             approves_plan: None,
+            acp: None,
         }
     }
 
@@ -453,6 +411,44 @@ mod tests {
             last_active_ms: 200,
             checkpoint: Some(1),
             settings: SessionSettings::default(),
+        }
+    }
+
+    fn agent(id: &str) -> AgentId {
+        AgentId::try_from(id).unwrap_or_else(|err| panic!("{id}: {err}"))
+    }
+
+    fn acp_engine() -> EngineInfo {
+        EngineInfo {
+            kind: EngineKind::Acp,
+            command: "opencode".into(),
+            installed: true,
+            version: Some("2.2.5".into()),
+            capabilities: capabilities(),
+            model_choices: Vec::new(),
+            models: Vec::new(),
+            models_source: Some(ModelSource::Engine),
+            acp: Some(AcpAgentInfo {
+                agent: agent("opencode"),
+                name: "OpenCode".into(),
+                origin: AgentOrigin::Registry,
+                state: AgentState::NotSignedIn {
+                    methods: vec!["opencode-login".into()],
+                },
+                options: vec![ConfigOption {
+                    id: "mode".into(),
+                    name: "Mode".into(),
+                    category: Some("mode".into()),
+                    current: "build".into(),
+                    values: vec![ConfigValue {
+                        value: "plan".into(),
+                        name: "Plan".into(),
+                        description: None,
+                    }],
+                }],
+                options_read_at_ms: Some(3000),
+                website: None,
+            }),
         }
     }
 
@@ -547,6 +543,10 @@ mod tests {
                 req: Request::Engines,
             },
             ClientMsg::Request {
+                id: 10,
+                req: Request::SetModelUpdates { on: false },
+            },
+            ClientMsg::Request {
                 id: 11,
                 req: Request::StartTurn(start_turn()),
             },
@@ -602,6 +602,29 @@ mod tests {
             ClientMsg::Request {
                 id: 19,
                 req: Request::ListProjects,
+            },
+            ClientMsg::Request {
+                id: 20,
+                req: Request::ReadAgentOptions {
+                    agent: agent("opencode"),
+                    project: Some(ProjectId(1)),
+                },
+            },
+            ClientMsg::Request {
+                id: 21,
+                req: Request::AddAgent {
+                    agent: UserAgent {
+                        name: "My agent".into(),
+                        command: "my-agent".into(),
+                        args: vec!["acp".into()],
+                    },
+                },
+            },
+            ClientMsg::Request {
+                id: 22,
+                req: Request::RemoveAgent {
+                    agent: agent("user-my-agent"),
+                },
             },
         ];
         insta::assert_json_snapshot!(msgs);
@@ -668,21 +691,28 @@ mod tests {
             ServerMsg::Response {
                 id: 9,
                 result: Ok(Reply::Engines {
-                    engines: vec![EngineInfo {
-                        kind: EngineKind::Claude,
-                        command: "claude".into(),
-                        installed: true,
-                        version: Some("2.1.280".into()),
-                        capabilities: capabilities(),
-                        model_choices: vec![
-                            ModelChoice::Default,
-                            ModelChoice::Model {
-                                model: ModelId::try_from("sonnet")
-                                    .unwrap_or_else(|_| unreachable!()),
-                            },
-                            ModelChoice::Custom,
-                        ],
-                    }],
+                    engines: vec![
+                        EngineInfo {
+                            kind: EngineKind::Claude,
+                            command: "claude".into(),
+                            installed: true,
+                            version: Some("2.1.280".into()),
+                            capabilities: capabilities(),
+                            models: Vec::new(),
+                            models_source: None,
+                            model_choices: vec![
+                                ModelChoice::Default,
+                                ModelChoice::Model {
+                                    model: ModelId::try_from("sonnet")
+                                        .unwrap_or_else(|_| unreachable!()),
+                                },
+                                ModelChoice::Custom,
+                            ],
+                            acp: None,
+                        },
+                        acp_engine(),
+                    ],
+                    model_updates: true,
                 }),
             },
             ServerMsg::Response {

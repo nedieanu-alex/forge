@@ -43,26 +43,20 @@ const SUB_EVENTS_CAP: usize = 256;
 pub enum Caller {
     /// One agent session and its access level.
     Agent {
-        /// Owning session.
         session: SessionId,
-        /// Access granted to this turn.
         access: BrowserAccess,
     },
 }
 
-/// Service configuration. Test constructors can shorten the time budgets; production defaults
-/// match the milestone plan.
+/// Service configuration. Test constructors can shorten the time budgets.
 #[derive(Debug, Clone)]
 pub struct BrowserServiceConfig {
-    /// Project this service serves.
     pub project: ProjectId,
-    /// Project root.
     pub project_root: PathBuf,
     /// Chrome for Testing binary. `None` means not installed.
     pub chrome_binary: Option<PathBuf>,
     /// Forge data dir used only for install-map writes during explicit installs.
     pub data_dir: Option<PathBuf>,
-    /// Installed browser version shown in the view when known.
     pub installed_version: Option<String>,
     /// How long an agent call waits while paused or user-controlled.
     pub pause_budget: Duration,
@@ -76,7 +70,6 @@ pub struct BrowserServiceConfig {
 }
 
 impl BrowserServiceConfig {
-    /// Production-shaped configuration with plan budgets.
     pub fn new(
         project: ProjectId,
         project_root: impl Into<PathBuf>,
@@ -95,31 +88,26 @@ impl BrowserServiceConfig {
         }
     }
 
-    /// Set the Forge data dir for explicit installs.
     pub fn with_data_dir(mut self, data_dir: impl Into<PathBuf>) -> Self {
         self.data_dir = Some(data_dir.into());
         self
     }
 
-    /// Set the displayed installed version.
     pub fn with_installed_version(mut self, version: impl Into<String>) -> Self {
         self.installed_version = Some(version.into());
         self
     }
 
-    /// Override the pause budget, mainly for tests.
     pub fn with_pause_budget(mut self, budget: Duration) -> Self {
         self.pause_budget = budget;
         self
     }
 
-    /// Override the settle quiet period, mainly for tests.
     pub fn with_settle_quiet(mut self, quiet: Duration) -> Self {
         self.settle_quiet = quiet;
         self
     }
 
-    /// Override idle shutdown, mainly for tests.
     pub fn with_idle_timeout(mut self, timeout: Duration) -> Self {
         self.idle_timeout = timeout;
         self
@@ -233,7 +221,6 @@ impl BrowserService {
         BrowserService { inner }
     }
 
-    /// Current derived browser view.
     pub fn view(&self) -> BrowserView {
         let state = lock(&self.inner.state);
         let phase = if let Some(message) = &state.host_crashed {
@@ -371,7 +358,7 @@ impl BrowserService {
         let tab = self.inner.tab(tab_id)?;
         let _action = tab.action_lock.lock().await;
         self.inner
-            .perform_call(&tab, BrowserCall::SetDevice(preset))
+            .perform_call(&tab, BrowserCall::SetDevice { preset })
             .await?;
         self.inner.record_user_step(
             tab_id,
@@ -585,7 +572,6 @@ impl BrowserService {
         })
     }
 
-    /// Start recording frames and steps for one tab.
     pub async fn start_recording(&self, tab_id: TabId) -> Result<(), BrowserError> {
         let tab = self.inner.tab(tab_id)?;
         let recorder = crate::record::Recorder::start(&self.inner.config.project_root, tab_id)
@@ -611,7 +597,6 @@ impl BrowserService {
         Ok(dir)
     }
 
-    /// One agent browser action.
     pub async fn call(&self, who: Caller, call: BrowserCall) -> Result<BrowserReply, BrowserError> {
         self.inner.check_running()?;
         let Caller::Agent { session, access } = who;
@@ -1137,7 +1122,7 @@ impl ServiceInner {
                     note: None,
                 })
             }
-            BrowserCall::SetDevice(device) => {
+            BrowserCall::SetDevice { preset: device } => {
                 crate::actions::set_device(cdp, &tab.cdp_session, device).await?;
                 lock(&tab.state).device = device;
                 Ok(BrowserReply::Text {

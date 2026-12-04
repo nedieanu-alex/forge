@@ -3,6 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub mod acp;
 pub mod agent;
 pub mod browser;
 pub mod engine;

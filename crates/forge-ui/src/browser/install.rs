@@ -1,4 +1,4 @@
-//! Browser install empty state and dialog, in the M6 install-dialog pattern.
+//! Browser install empty state and dialog, in the same pattern as the code-index install dialog.
 
 use std::path::{Path, PathBuf};
 
@@ -18,7 +18,6 @@ pub struct BrowserInstallPlan {
     pub sha256: Option<String>,
 }
 
-/// Local install dialog state.
 #[derive(Clone, Debug, Default)]
 pub struct BrowserInstallDialog {
     pub dest: Option<PathBuf>,
@@ -37,7 +36,6 @@ pub enum BrowserInstallState {
     Crashed { message: String },
 }
 
-/// Map service phase to install surface.
 pub fn phase_to_install_state(phase: &BrowserPhase) -> BrowserInstallState {
     match phase {
         BrowserPhase::NotInstalled => BrowserInstallState::NotInstalled,
@@ -56,7 +54,6 @@ pub fn dest_needs_c_confirm(dest: &Path) -> bool {
     forge_paths::resolve::is_on_system_drive(dest)
 }
 
-/// Whether Install is enabled.
 pub fn install_ready(dialog: &BrowserInstallDialog) -> bool {
     if dialog.installing {
         return false;
@@ -94,7 +91,7 @@ fn row(ui: &mut Ui, theme: &Theme, label: &str, value: &str) {
     });
 }
 
-fn small_button(
+pub(super) fn small_button(
     ui: &mut Ui,
     theme: &Theme,
     label: &str,

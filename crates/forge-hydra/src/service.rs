@@ -319,6 +319,7 @@ impl HeadService {
             ask_model: (head_role.access == Access::ReadOnly)
                 .then(|| spec.model.clone())
                 .flatten(),
+            acp: spec.agent.clone().map(forge_core::acp::AcpSelection::new),
             ..SessionSettings::default()
         };
         let settings_session = head_session.id;
@@ -832,6 +833,11 @@ impl HeadService {
             effort: rec.spec.effort.clone(),
             attachments: Vec::new(),
             approves_plan: None,
+            acp: rec
+                .spec
+                .agent
+                .clone()
+                .map(forge_core::acp::AcpSelection::new),
         };
         let audit = if edit {
             Some(self.capture_audit(&rec, &project_root).await?)

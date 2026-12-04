@@ -28,49 +28,36 @@ where
         .map_err(serde::de::Error::custom)
 }
 
-/// Id of one browser tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct TabId(pub u64);
 
-/// Who owns a tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "owner", rename_all = "snake_case")]
 pub enum TabOwner {
     /// One agent session. The session, not one turn, owns the tab.
-    Agent {
-        /// Owning session.
-        session: SessionId,
-    },
+    Agent { session: SessionId },
     /// A user tab in the persistent project profile.
     User,
 }
 
-/// Browser control state for one tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Control {
-    /// The agent may drive.
     Agent,
     /// Agent calls wait while the user decides.
     Paused,
-    /// The user is driving.
     User,
     /// Browser use was revoked for this session or the tab was stopped.
     Stopped,
 }
 
-/// User control command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlCmd {
-    /// Pause before the next agent browser action.
     Pause,
-    /// Let the agent continue.
     Resume,
-    /// Give the user control.
     TakeOver,
-    /// Return control to the agent.
     HandBack,
     /// Revoke browser use. The agent's turn keeps running.
     Stop,
@@ -78,13 +65,10 @@ pub enum ControlCmd {
     Restart,
 }
 
-/// Invalid control transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("cannot apply {cmd:?} while browser control is {from:?}")]
 pub struct ControlError {
-    /// State before the command.
     pub from: Control,
-    /// Rejected command.
     pub cmd: ControlCmd,
 }
 
@@ -105,7 +89,6 @@ impl Control {
         Ok(next)
     }
 
-    /// Control state for a newly opened tab.
     pub fn initial(owner: TabOwner) -> Control {
         match owner {
             TabOwner::Agent { .. } => Control::Agent,
@@ -114,7 +97,6 @@ impl Control {
     }
 }
 
-/// Device presets shown in the browser toolbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DevicePreset {
@@ -128,18 +110,14 @@ pub enum DevicePreset {
     Phone,
 }
 
-/// Concrete emulation values of one preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceSpec {
     /// CSS viewport width.
     pub width: u32,
     /// CSS viewport height.
     pub height: u32,
-    /// Device scale factor.
     pub dpr: u8,
-    /// Whether touch emulation is enabled.
     pub touch: bool,
-    /// Whether the browser uses a mobile user agent.
     pub mobile_ua: bool,
 }
 
@@ -152,7 +130,6 @@ impl DevicePreset {
         DevicePreset::Phone,
     ];
 
-    /// The preset's emulation values.
     pub fn spec(self) -> DeviceSpec {
         match self {
             DevicePreset::Desktop => DeviceSpec {
@@ -187,21 +164,17 @@ impl DevicePreset {
     }
 }
 
-/// How much browser access a turn has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserAccess {
-    /// No browser tools.
     None,
     /// Observation and navigation, no input or sign-in.
     ReadOnly,
-    /// Full browser control.
     Full,
 }
 
 impl BrowserAccess {
-    /// Whether this access permits one call. This is the single access table used by the
-    /// service and by the tool list.
+    /// The one access table, used by the service and by the tool list.
     pub fn allows(self, call: &BrowserCall) -> bool {
         match self {
             BrowserAccess::None => false,
@@ -216,14 +189,12 @@ impl BrowserAccess {
                     | BrowserCall::Screenshot { .. }
                     | BrowserCall::Console { .. }
                     | BrowserCall::Network { .. }
-                    | BrowserCall::SetDevice(_)
+                    | BrowserCall::SetDevice { .. }
             ),
         }
     }
 
-    /// Unprefixed MCP tool names available at this access level. `browser_sign_in` is not
-    /// listed here because the only provider in this milestone is `NoSignIns`; a provider
-    /// with labels can add it without changing the access table.
+    /// Unprefixed MCP tool names. `browser_sign_in` is never listed here (D122).
     pub fn tool_names(self) -> Vec<&'static str> {
         let read_only = [
             "browser_navigate",
@@ -270,7 +241,6 @@ impl Ref {
         Ok(Ref(text))
     }
 
-    /// Reference text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -294,7 +264,6 @@ pub struct RefTable {
 }
 
 impl RefTable {
-    /// Current generation.
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -312,7 +281,6 @@ impl RefTable {
         self.live.clear();
     }
 
-    /// Validate that a reference belongs to the current generation.
     pub fn validate(&self, reference: &Ref) -> Result<(), InvalidBrowserInput> {
         if self.live.contains(reference.as_str()) {
             Ok(())
@@ -330,7 +298,6 @@ impl RefTable {
 pub struct HttpUrl(String);
 
 impl HttpUrl {
-    /// Parse and validate a URL at the input boundary. Only HTTP and HTTPS are accepted.
     pub fn new(text: impl Into<String>) -> Result<Self, InvalidBrowserInput> {
         let text = text.into();
         let parsed = url::Url::parse(&text)
@@ -346,7 +313,6 @@ impl HttpUrl {
         Ok(HttpUrl(text))
     }
 
-    /// URL text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -369,7 +335,6 @@ impl<'de> Deserialize<'de> for HttpUrl {
     }
 }
 
-/// Validation failure for browser input newtypes.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct InvalidBrowserInput(String);
@@ -389,7 +354,6 @@ impl Serialize for InvalidBrowserInput {
     }
 }
 
-/// Key input for `PressKey`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Key(String);
@@ -404,62 +368,48 @@ impl Key {
         Ok(Key(text))
     }
 
-    /// Key text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-/// What a wait call waits for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "wait", content = "value", rename_all = "snake_case")]
 pub enum WaitTarget {
-    /// URL contains text.
     UrlContains(String),
-    /// Title contains text.
     TitleContains(String),
     /// Page text contains text.
     TextVisible(String),
-    /// Snapshot reference reaches a state.
     Element {
         /// Reference from the current snapshot.
         target: Ref,
-        /// Required state.
         state: ElementState,
     },
     /// No new network or lifecycle activity for a short quiet period.
     Settled,
 }
 
-/// Observable element state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ElementState {
     /// Present in the accessibility tree.
     Exists,
-    /// Visible to the user.
     Visible,
-    /// Enabled for input.
     Enabled,
     /// Absent or hidden.
     Hidden,
 }
 
-/// Assertion evaluated by the browser service.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "assert", content = "value", rename_all = "snake_case")]
 pub enum Assertion {
-    /// URL contains text.
     UrlContains(String),
-    /// Title contains text.
     TitleContains(String),
     /// Page text contains text.
     TextVisible(String),
-    /// Element reaches a state.
     Element {
         /// Reference from the current snapshot.
         target: Ref,
-        /// Required state.
         state: ElementState,
     },
 }
@@ -469,49 +419,34 @@ pub enum Assertion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "browser_call", rename_all = "snake_case")]
 pub enum BrowserCall {
-    /// Navigate the session tab.
     Navigate {
-        /// Top-level HTTP(S) URL.
         url: HttpUrl,
     },
-    /// Go back.
     Back,
     /// Read the compact accessibility snapshot.
     Snapshot,
-    /// Click a snapshot reference.
     Click {
-        /// Target reference.
         target: Ref,
     },
-    /// Type into a snapshot reference.
     Type {
-        /// Target reference.
         target: Ref,
-        /// Text to insert.
         text: String,
         /// Whether to submit with Enter afterwards.
         submit: bool,
     },
-    /// Press one key.
     PressKey {
-        /// Key name.
         key: Key,
     },
     /// Wait for a condition, bounded by the service.
     WaitFor {
-        /// Condition.
         what: WaitTarget,
         /// Timeout in seconds.
         timeout_s: u8,
     },
-    /// Assert page state.
     Assert(Assertion),
-    /// Capture a screenshot on request.
     Screenshot {
-        /// Capture the full page rather than the viewport.
         full_page: bool,
     },
-    /// Read recent console lines.
     Console {
         /// Only lines after this sequence.
         since: Option<u64>,
@@ -521,8 +456,9 @@ pub enum BrowserCall {
         /// Only rows after this sequence.
         since: Option<u64>,
     },
-    /// Change device emulation.
-    SetDevice(DevicePreset),
+    SetDevice {
+        preset: DevicePreset,
+    },
     /// Use a labelled saved sign-in. Values never reach the model.
     SignIn {
         /// User-visible Vault label.
@@ -530,20 +466,15 @@ pub enum BrowserCall {
     },
 }
 
-/// Browser action reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "browser_reply", rename_all = "snake_case")]
 pub enum BrowserReply {
-    /// Text result with an optional user/control note.
     Text {
-        /// Result text.
         text: String,
         /// Note such as a restart or user-driving notice.
         note: Option<String>,
     },
-    /// Screenshot bytes and the path where they were written.
     Shot {
-        /// PNG file path.
         png_path: PathBuf,
         /// PNG bytes for clients that can display them. Base64 at the IPC boundary.
         #[serde(
@@ -552,96 +483,68 @@ pub enum BrowserReply {
         )]
         png: Vec<u8>,
     },
-    /// Assertion result.
     Assert {
-        /// Whether it passed.
         passed: bool,
-        /// Observed value.
         actual: String,
     },
 }
 
 /// Browser-domain failure callers can act on. Transport failures stay in `IpcError`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
-#[serde(tag = "browser_error", rename_all = "snake_case")]
+// Adjacent tagging: an internally tagged enum cannot carry `Refused(String)` (D132).
+#[serde(tag = "browser_error", content = "detail", rename_all = "snake_case")]
 pub enum BrowserError {
-    /// Chrome for Testing is not installed.
     #[error(
         "Chrome for Testing is not installed. Ask the user where to install it, then run `forge browser install --dest <dir>`, or tell them to press Install in the Agent browser panel."
     )]
     NotInstalled,
-    /// Validation or policy refused the call.
     #[error("{0}")]
     Refused(String),
     /// The user paused or took over and the wait budget elapsed.
     #[error("browser control is paused or owned by the user")]
     Paused,
-    /// The user stopped browser use for this session.
     #[error("browser use was stopped by the user; do not retry, ask them")]
     Stopped,
-    /// Browser or CDP backend failure.
     #[error("browser backend: {0}")]
     Backend(String),
 }
 
-/// One tab row in the browser view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserTabView {
-    /// Tab id.
     pub id: TabId,
-    /// Owner.
     pub owner: TabOwner,
-    /// Current URL.
     pub url: String,
-    /// Page title.
     pub title: String,
-    /// Control state.
     pub control: Control,
-    /// Device preset.
     pub device: DevicePreset,
 }
 
-/// Snapshot of browser state for the UI and CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserView {
-    /// Derived phase.
     pub phase: BrowserPhase,
-    /// Open tabs.
     pub tabs: Vec<BrowserTabView>,
     /// Tail of recorded steps.
     pub steps: Vec<BrowserStep>,
-    /// Installed Chrome version when known.
     pub installed_version: Option<String>,
 }
 
-/// One recorded browser step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserStep {
     /// Per-tab or per-service sequence.
     pub seq: u64,
-    /// Unix milliseconds.
     pub at_ms: UnixMs,
-    /// Acting session.
     pub session: SessionId,
-    /// Tab acted on.
     pub tab: TabId,
-    /// Tool name.
     pub tool: String,
-    /// Short human-readable action.
     pub what: String,
-    /// Outcome shown in the step list.
     pub outcome: StepOutcome,
 }
 
-/// Step outcome colour and meaning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StepOutcome {
-    /// Completed.
     Ok,
-    /// Failed.
     Failed,
-    /// Informational.
     Info,
     /// User action or steer.
     User,
@@ -651,25 +554,18 @@ pub enum StepOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum BrowserPhase {
-    /// Chrome for Testing is not installed.
     NotInstalled,
-    /// Install is running.
     Installing {
-        /// Percent complete when known.
         pct: u8,
     },
     /// Installed but not running.
     Ready,
-    /// Process is starting.
     Starting,
-    /// Browser host is running.
     Running {
-        /// Open tab count.
         tabs: u32,
     },
     /// Browser crashed. The next action may restart once.
     Crashed {
-        /// Short failure.
         message: String,
     },
 }
@@ -679,17 +575,14 @@ pub enum BrowserPhase {
 pub struct FrameBytes(Vec<u8>);
 
 impl FrameBytes {
-    /// Wrap bytes.
     pub fn new(bytes: Vec<u8>) -> Self {
         FrameBytes(bytes)
     }
 
-    /// Borrow bytes.
     pub fn as_slice(&self) -> &[u8] {
         &self.0
     }
 
-    /// Unwrap bytes.
     pub fn into_vec(self) -> Vec<u8> {
         self.0
     }
@@ -713,16 +606,12 @@ impl<'de> Deserialize<'de> for FrameBytes {
     }
 }
 
-/// One console line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsoleLine {
     /// Per-tab sequence.
     pub seq: u64,
-    /// Unix milliseconds.
     pub at_ms: UnixMs,
-    /// Console level.
     pub level: String,
-    /// Line text.
     pub text: String,
 }
 
@@ -731,17 +620,13 @@ pub struct ConsoleLine {
 pub struct NetworkRow {
     /// Per-tab sequence.
     pub seq: u64,
-    /// Unix milliseconds.
     pub at_ms: UnixMs,
-    /// HTTP method.
     pub method: String,
     /// URL with known token query parameters masked.
     pub url: String,
-    /// HTTP status when known.
     pub status: Option<u16>,
     /// Network failure when the request never received an HTTP status.
     pub error: Option<String>,
-    /// Resource type.
     pub kind: String,
     /// Duration in milliseconds when known.
     pub ms: Option<u32>,
@@ -754,19 +639,12 @@ pub struct NetworkRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "push", rename_all = "snake_case")]
 pub enum BrowserPush {
-    /// Page state.
     Page {
-        /// Current URL.
         url: String,
-        /// Page title.
         title: String,
-        /// Whether navigation is loading.
         loading: bool,
-        /// Whether Back is available.
         can_back: bool,
-        /// Control state.
         control: Control,
-        /// Device preset.
         device: DevicePreset,
         /// When the tab session's newest steer text was read, if it was read.
         steer_read_at: Option<UnixMs>,
@@ -779,44 +657,32 @@ pub enum BrowserPush {
         w: u32,
         /// Pixel height.
         h: u32,
-        /// JPEG bytes.
         jpeg: FrameBytes,
     },
-    /// Console line.
     Console(ConsoleLine),
-    /// Network row.
     Net(NetworkRow),
-    /// Steer read state.
     Steer {
-        /// When the steer text was read, unix milliseconds.
         read_at: Option<UnixMs>,
     },
     /// Subscriber fell behind and must resubscribe.
     Dropped,
 }
 
-/// Mouse button for browser input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MouseButton {
-    /// Left button.
     Left,
-    /// Middle button.
     Middle,
-    /// Right button.
     Right,
 }
 
-/// Keyboard modifier bitset in one portable shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct KeyMods {
     /// Alt/Option.
     pub alt: bool,
-    /// Control.
     pub ctrl: bool,
     /// Meta/Command/Windows.
     pub meta: bool,
-    /// Shift.
     pub shift: bool,
 }
 
@@ -824,66 +690,41 @@ pub struct KeyMods {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "input", rename_all = "snake_case")]
 pub enum BrowserInput {
-    /// Mouse move.
     Move {
-        /// X coordinate.
         x: i32,
-        /// Y coordinate.
         y: i32,
     },
-    /// Mouse down.
     Down {
-        /// X coordinate.
         x: i32,
-        /// Y coordinate.
         y: i32,
-        /// Button.
         button: MouseButton,
-        /// Click count.
         clicks: u8,
     },
-    /// Mouse up.
     Up {
-        /// X coordinate.
         x: i32,
-        /// Y coordinate.
         y: i32,
-        /// Button.
         button: MouseButton,
     },
-    /// Mouse wheel.
     Wheel {
-        /// X coordinate.
         x: i32,
-        /// Y coordinate.
         y: i32,
-        /// Horizontal delta.
         dx: i32,
-        /// Vertical delta.
         dy: i32,
     },
-    /// Key event.
     Key {
-        /// Whether this is key-down.
         down: bool,
-        /// Key name.
         key: String,
         /// DOM code.
         code: String,
-        /// Modifiers.
         mods: KeyMods,
-        /// Text produced by the key, when any.
         text: Option<String>,
     },
-    /// Insert text directly.
     Text {
-        /// Text to insert.
         text: String,
     },
 }
 
-/// Produce the single human-readable step description for one browser call. The service uses
-/// this rather than hand-writing step text at each call site.
+/// (tool name, step text) for one browser call. The only place step text is written.
 pub fn describe(call: &BrowserCall) -> (&'static str, String) {
     match call {
         BrowserCall::Navigate { url } => (
@@ -914,7 +755,9 @@ pub fn describe(call: &BrowserCall) -> (&'static str, String) {
         }
         BrowserCall::Console { .. } => ("browser_console", "Read console".into()),
         BrowserCall::Network { .. } => ("browser_network", "Read network".into()),
-        BrowserCall::SetDevice(device) => ("browser_set_device", format!("Switch to {device:?}")),
+        BrowserCall::SetDevice { preset } => {
+            ("browser_set_device", format!("Switch to {preset:?}"))
+        }
         BrowserCall::SignIn { label } => ("browser_sign_in", format!("Use saved sign-in {label}")),
     }
 }
@@ -922,6 +765,36 @@ pub fn describe(call: &BrowserCall) -> (&'static str, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every browser error and device call must serialize across IPC (D132).
+    #[test]
+    fn browser_errors_and_device_calls_cross_the_wire() {
+        let errors = [
+            BrowserError::NotInstalled,
+            BrowserError::Refused("no".into()),
+            BrowserError::Paused,
+            BrowserError::Stopped,
+            BrowserError::Backend("CDP error".into()),
+        ];
+        for error in errors {
+            let json = serde_json::to_string(&error).expect("serialize error");
+            let back: BrowserError = serde_json::from_str(&json).expect("deserialize error");
+            assert_eq!(back, error);
+        }
+        assert_eq!(
+            serde_json::to_string(&BrowserError::Paused).expect("serialize"),
+            r#"{"browser_error":"paused"}"#,
+            "unit errors keep their old wire form"
+        );
+        let call = BrowserCall::SetDevice {
+            preset: DevicePreset::Phone,
+        };
+        let json = serde_json::to_string(&call).expect("serialize call");
+        assert_eq!(
+            serde_json::from_str::<BrowserCall>(&json).expect("deserialize call"),
+            call
+        );
+    }
 
     #[test]
     fn control_transition_table() {

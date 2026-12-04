@@ -5,14 +5,12 @@ use std::io;
 use serde::Serialize;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Outcome of reading one line.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum FrameRead {
     /// A full line is in the buffer (without the newline).
     Frame,
     /// The stream ended before any byte.
     Eof,
-    /// The line is longer than the limit.
     TooLarge,
 }
 
@@ -54,12 +52,19 @@ pub(crate) async fn read_frame<R: AsyncBufRead + Unpin>(
     }
 }
 
-/// Serialize `msg` as one line and flush it.
 pub(crate) async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(
     writer: &mut W,
     msg: &T,
 ) -> io::Result<()> {
-    let mut line = serde_json::to_vec(msg).map_err(io::Error::other)?;
+    let line = serde_json::to_vec(msg).map_err(io::Error::other)?;
+    write_line(writer, line).await
+}
+
+/// Write one already-serialized NDJSON frame.
+pub(crate) async fn write_line<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    mut line: Vec<u8>,
+) -> io::Result<()> {
     line.push(b'\n');
     writer.write_all(&line).await?;
     writer.flush().await

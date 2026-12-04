@@ -32,14 +32,12 @@ use crate::agent::state::AgentState;
 use crate::editor::{Editor, ReadOnlyReason, SaveMode, SaveOutcome, Tabs};
 use crate::theme::Theme;
 
-/// The Code app's two layouts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LayoutMode {
-    /// The M3 sessions/transcript layout.
+    /// The sessions/transcript layout.
     #[default]
     Agentic,
-    /// The IDE layout.
     Ide,
 }
 
@@ -71,15 +69,15 @@ impl Default for ProjectLayoutState {
     }
 }
 
-/// Actions IDE mode asks the shell to perform.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IdeAction {
     OpenFile(PathBuf),
     OpenFolder,
     SwitchToAgentic,
+    /// An activity item was picked while the side panel was hidden: show it.
+    ShowLeftPanel,
 }
 
-/// Project context the IDE renders.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct IdeProject<'a> {
     pub root: Option<&'a Path>,
@@ -87,7 +85,6 @@ pub struct IdeProject<'a> {
     pub sample_mode: bool,
 }
 
-/// Which IDE panes are visible this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PanelVisibility {
     pub left: bool,
@@ -95,7 +92,6 @@ pub struct PanelVisibility {
     pub right: bool,
 }
 
-/// What one IDE frame produced.
 #[derive(Debug, Default)]
 pub struct IdeOutput {
     pub actions: Vec<IdeAction>,
@@ -180,12 +176,11 @@ impl IdeLayout {
         }
     }
 
-    /// Snapshot panel sizes for persistence.
+    /// Panel sizes for persistence: (explorer width, right width, bottom height).
     pub fn sizes(&self) -> (f32, f32, f32) {
         (self.explorer_width, self.right_width, self.bottom_height)
     }
 
-    /// Apply persisted panel sizes.
     pub fn apply_sizes(&mut self, explorer_width: f32, right_width: f32, bottom_height: f32) {
         self.explorer_width = explorer_width;
         self.right_width = right_width;
@@ -285,7 +280,6 @@ impl IdeLayout {
         Ok(())
     }
 
-    /// Draw the IDE inside the central region.
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -340,6 +334,9 @@ impl IdeLayout {
                 ActivityAction::ShowSessions => output.actions.push(IdeAction::SwitchToAgentic),
                 ActivityAction::ShowExplorer => self.activity = ActivityItem::Explorer,
                 ActivityAction::ShowSourceControl => self.activity = ActivityItem::SourceControl,
+            }
+            if !left_visible && action != ActivityAction::ShowSessions {
+                output.actions.push(IdeAction::ShowLeftPanel);
             }
         }
 
@@ -501,17 +498,14 @@ impl IdeLayout {
         self.apply_repo_gutter_event(event);
     }
 
-    /// Start or stop the project's dev server.
     pub fn toggle_dev_server(&mut self, port: &mut dyn AgentPort) {
         self.terminal.toggle_dev(port);
     }
 
-    /// Start an explicitly entered dev command.
     pub fn start_dev_command(&mut self, command: String, port: &mut dyn AgentPort) {
         self.terminal.start_dev_command(command, port);
     }
 
-    /// The dev button state for the title bar.
     pub fn dev_button_state(&self) -> dev::DevButtonState {
         self.terminal.dev_button_state()
     }

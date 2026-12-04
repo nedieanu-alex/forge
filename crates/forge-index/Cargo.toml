@@ -16,6 +16,7 @@ test-support = []
 forge-core.workspace = true
 forge-install = { path = "../forge-install" }
 forge-paths.workspace = true
+ignore = "=0.4.35"
 tokio.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

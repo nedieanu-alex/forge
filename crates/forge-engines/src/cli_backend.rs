@@ -52,7 +52,6 @@ impl CliBackend {
         })
     }
 
-    /// The detected CLI this backend runs.
     pub fn detected(&self) -> &DetectedCli {
         &self.detected
     }

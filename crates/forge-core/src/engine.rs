@@ -16,6 +16,7 @@ pub enum EngineKind {
     AnthropicApi,
     OpenAiApi,
     Ollama,
+    Acp,
 }
 
 /// What an engine backend can report or do. CLI capabilities come from the registry;

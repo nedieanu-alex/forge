@@ -4,7 +4,7 @@
 
 ```
 forge-app (egui window) ──IPC──▶ forged (daemon, tokio)
-                                   ├─ spawns engines: claude -p … / codex exec … (inside the ProcessFence)
+                                   ├─ spawns engines: claude -p … / codex exec … / <agent> acp (inside the ProcessFence)
                                    │     └─ MCP stdio ─▶ forge mcp-serve ──IPC──▶ forged   (subagent_*, artifacts_*, evidence_*, browser_*)
                                    ├─ Chrome for Testing (CDP) — agent browser
                                    ├─ wry web view host — artifacts canvas, previews
@@ -25,7 +25,7 @@ forge-app (egui window) ──IPC──▶ forged (daemon, tokio)
 | `forge-core` | Domain types (Project, Session, Turn, Head, Pair, Workflow…), IDs, events, errors. |
 | `forge-store` | Storage behind a `Store` trait. v1: SQLite via `rusqlite` (bundled), WAL, migrations. Turso (Rust SQLite rewrite, same file format) can replace it later without a data migration. |
 | `forge-daemon` | Tokio runtime, IPC server, event hub (pub/sub + persisted events table so late clients replay), schedulers. |
-| `forge-engines` | Engine registry: detect CLIs, build argv/env per engine, stream parser (NDJSON → events: progress, tool calls, final answer, usage, session id), resume, interrupt, idle/ceiling timeouts. |
+| `forge-engines` | Engine registry: detect CLIs, build argv/env per engine, stream parser (NDJSON → events: progress, tool calls, final answer, usage, session id), resume, interrupt, idle/ceiling timeouts. Only Claude Code and Codex are native rows. Every other agent runs through one generic Agent Client Protocol engine (`acp/`, D145): our own JSON-RPC client over the agent's stdio, one process per turn (`initialize`, `session/load` or `session/new` with the Forge MCP server in `mcpServers`, `session/set_config_option`, `session/prompt`), permission and `fs/*` requests answered by Forge inside the turn's root. The agent list is the ACP registry (pinned copy, or the kept copy in `<data>/acp/registry.json`) matched against PATH, plus agents the user adds by command; the daemon (`acp_agents.rs`) keeps each agent's models, efforts and modes in `<data>/acp/options/`. |
 | `forge-hydra` | Pairs, roles, lead contract, subagent tools, worktree lifecycle (create, finalize, merge, cleanup), merge as uncommitted changes. |
 | `forge-git` | git via `gix` where possible, `git` CLI (argv only, never a shell) for the rest; checkpoints in hidden refs. |
 | `forge-mcp` | MCP server (`forge mcp-serve`, stdio) and MCP client registry for user servers; install-from-list and manual JSON. |

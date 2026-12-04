@@ -24,8 +24,6 @@ fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-// ---------------------------------------------------------------- theme
-
 fn css_hex(color: Color32) -> String {
     assert_eq!(color.a(), 255, "token colours are opaque");
     format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b())
@@ -334,8 +332,6 @@ fn no_hardcoded_colours_outside_theme() {
     );
 }
 
-// ---------------------------------------------------------------- harness
-
 struct Harness {
     ctx: Context,
     shell: Shell,
@@ -437,7 +433,6 @@ fn title_bar_is_40px_with_all_canvas_controls() {
     assert!(bar.window_buttons[1].right() <= bar.window_buttons[2].left() + 0.01);
     assert_eq!(bar.window_buttons[2].right(), bar.rect.right());
 
-    // Later-milestone app destinations render, but do not switch yet.
     assert_eq!(h.click(apps[1].center()).app, AppKind::Code);
     assert_eq!(h.click(apps[2].center()).app, AppKind::Code);
 }
@@ -565,8 +560,6 @@ fn project_menu_opens_on_click_and_closes_on_escape_and_outside_click() {
     h.click(Pos2::new(700.0, 500.0));
     assert!(!egui::Popup::is_any_open(&h.ctx), "click outside closes it");
 }
-
-// ---------------------------------------------------------------- assets and copy
 
 #[test]
 fn logo_svg_loads() {
@@ -697,7 +690,10 @@ fn effort_levels_match_the_selected_engine() {
             plan_usage: false,
             effort: true,
         },
+        models: Vec::new(),
+        models_source: None,
         model_choices: vec![],
+        acp: None,
     };
     assert_eq!(
         effort_levels(Some(&info)),
@@ -846,6 +842,7 @@ fn turn_started_clears_draft_after_accepted_send() {
         prompt: "fix the bug".to_owned(),
         attachments: vec![],
         approves_plan: None,
+        agent: None,
     };
     state.apply(&PortEvent::Daemon(Event {
         seq: EventSeq(1),
@@ -902,6 +899,7 @@ fn session_text_events(session: forge_core::SessionId) -> Vec<forge_core::Event>
         prompt: "p".to_owned(),
         attachments: vec![],
         approves_plan: None,
+        agent: None,
     };
     let delta = EngineEvent::TextDelta {
         text: "hello".to_owned(),

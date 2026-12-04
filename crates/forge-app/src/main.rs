@@ -1,10 +1,5 @@
 //! The `forge` binary: wiring only.
-//!
-//! On Windows this is a GUI-subsystem program in every build profile, so no console window opens.
-//! Without a console there is no stderr: logging to it is then a silent no-op (std discards writes
-//! to a missing handle) and the file log under the data folder carries the output. The headless
-//! subcommands (`doctor`, `ping`, `daemon --stop`), `--help` and CLI errors attach to the parent
-//! console first, so they print there; the window and the daemon never do.
+//! On Windows a GUI-subsystem program; which commands attach to a console is D23.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod agent_link;
@@ -17,6 +12,7 @@ mod doctor;
 mod index_cli;
 mod logging;
 mod mcp_serve;
+mod perf;
 mod screenshot;
 
 use std::ffi::OsStr;
@@ -32,10 +28,8 @@ use tracing::level_filters::LevelFilter;
 use crate::cli::{Cli, Command};
 use crate::screenshot::{ScreenshotDriver, ScreenshotStatus};
 
-/// The window icon, embedded from the design folder.
 const WINDOW_ICON_PNG: &[u8] = include_bytes!("../../../design/logo/forge-256.png");
 
-/// Decode the window icon PNG to RGBA for the OS.
 fn window_icon() -> anyhow::Result<egui::IconData> {
     let img = image::load_from_memory_with_format(WINDOW_ICON_PNG, image::ImageFormat::Png)
         .context("window icon is not a valid PNG")?
@@ -54,72 +48,85 @@ struct ForgeApp {
     frames: u32,
     screenshot: Option<ScreenshotDriver>,
     picker: Option<std::sync::mpsc::Receiver<PickerResult>>,
+    perf: perf::PerfMeter,
 }
 
-/// What a background native picker thread resolved to.
+/// What a background native picker thread resolved to. `None` means cancelled.
 enum PickerResult {
-    /// Open folder… chose a project root. `None` means cancelled.
     Folder(Option<std::path::PathBuf>),
-    /// The composer's Attach file… chose a file. `None` means cancelled.
     File(Option<std::path::PathBuf>),
-    /// The install dialog's Choose folder… chose a CodeGraph parent folder.
     IndexDest(Option<std::path::PathBuf>),
-    /// The browser install dialog's Choose folder… chose a browser parent folder.
     BrowserDest(Option<std::path::PathBuf>),
 }
 
-/// Native pickers block; they run on a background thread and report through a channel.
-fn spawn_picker(folder: bool) -> std::sync::mpsc::Receiver<PickerResult> {
-    spawn_picker_at(folder, None)
+/// A native dialog owned by the Forge window, so Windows and macOS keep it in front of the
+/// app and modal to it. Without an owner the dialog can open behind the window, which looks
+/// exactly like a button that does nothing.
+fn owned_dialog(frame: &eframe::Frame, start: Option<std::path::PathBuf>) -> rfd::FileDialog {
+    let mut dialog = rfd::FileDialog::new().set_parent(frame);
+    if let Some(start) = start
+        && start.is_dir()
+    {
+        dialog = dialog.set_directory(start);
+    }
+    dialog
 }
 
-fn spawn_picker_at(
-    folder: bool,
-    start: Option<std::path::PathBuf>,
+/// What a picker is choosing, for the log.
+#[derive(Clone, Copy, Debug)]
+enum PickerKind {
+    ProjectFolder,
+    AttachFile,
+    IndexDest,
+    BrowserDest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickerClick {
+    OpenDialog,
+    /// A dialog is already open: the click must still visibly do something, never nothing.
+    FocusOpenDialog,
+}
+
+fn picker_click(dialog_open: bool) -> PickerClick {
+    if dialog_open {
+        PickerClick::FocusOpenDialog
+    } else {
+        PickerClick::OpenDialog
+    }
+}
+
+/// Native pickers block; they run on a background thread and report through a channel. The
+/// dialog is built on the UI thread so it can take the window as its owner.
+fn spawn_picker(
+    dialog: rfd::FileDialog,
+    kind: PickerKind,
 ) -> std::sync::mpsc::Receiver<PickerResult> {
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
+    tracing::info!(?kind, "native picker opening");
+    let spawned = std::thread::Builder::new()
         .name("forge-picker".into())
         .spawn(move || {
-            let mut dialog = rfd::FileDialog::new();
-            if let Some(start) = start
-                && start.is_dir()
-            {
-                dialog = dialog.set_directory(start);
-            }
-            let picked = if folder {
-                dialog.pick_folder()
-            } else {
-                dialog.pick_file()
+            let picked = match kind {
+                PickerKind::AttachFile => dialog.pick_file(),
+                _ => dialog.pick_folder(),
             };
-            let result = if folder {
-                PickerResult::Folder(picked)
-            } else {
-                PickerResult::File(picked)
+            // rfd reports a failed dialog the same way as a cancel, so log both plainly.
+            match &picked {
+                Some(path) => tracing::info!(?kind, path = %path.display(), "native picker chose"),
+                None => tracing::info!(?kind, "native picker closed without a choice"),
+            }
+            let result = match kind {
+                PickerKind::ProjectFolder => PickerResult::Folder(picked),
+                PickerKind::AttachFile => PickerResult::File(picked),
+                PickerKind::IndexDest => PickerResult::IndexDest(picked),
+                PickerKind::BrowserDest => PickerResult::BrowserDest(picked),
             };
             let _ = tx.send(result);
-        })
-        .ok();
-    rx
-}
-
-fn spawn_dest_picker(
-    start: Option<std::path::PathBuf>,
-    wrap: fn(Option<std::path::PathBuf>) -> PickerResult,
-) -> std::sync::mpsc::Receiver<PickerResult> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("forge-picker".into())
-        .spawn(move || {
-            let mut dialog = rfd::FileDialog::new();
-            if let Some(start) = start
-                && start.is_dir()
-            {
-                dialog = dialog.set_directory(start);
-            }
-            let _ = tx.send(wrap(dialog.pick_folder()));
-        })
-        .ok();
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(?kind, %error, "could not start the native picker thread");
+    }
     rx
 }
 
@@ -142,25 +149,37 @@ impl eframe::App for ForgeApp {
             );
         }
         self.frames = self.frames.saturating_add(1);
+        self.perf.begin(ui.ctx());
         self.shell.show(ui);
         // Native pickers never run on the UI thread: kicks and results go through channels.
-        if self.shell.take_open_folder_click() && self.picker.is_none() {
-            self.picker = Some(spawn_picker(true));
-        }
-        if self.shell.take_attach_click() && self.picker.is_none() {
-            self.picker = Some(spawn_picker(false));
-        }
-        if self.shell.take_index_dest_click() && self.picker.is_none() {
-            self.picker = Some(spawn_dest_picker(
-                self.shell.index_picker_start(),
-                PickerResult::IndexDest,
-            ));
-        }
-        if self.shell.take_browser_dest_click() && self.picker.is_none() {
-            self.picker = Some(spawn_dest_picker(
-                self.shell.browser_picker_start(),
-                PickerResult::BrowserDest,
-            ));
+        let requests = [
+            (
+                self.shell.take_open_folder_click(),
+                PickerKind::ProjectFolder,
+            ),
+            (self.shell.take_attach_click(), PickerKind::AttachFile),
+            (self.shell.take_index_dest_click(), PickerKind::IndexDest),
+            (
+                self.shell.take_browser_dest_click(),
+                PickerKind::BrowserDest,
+            ),
+        ];
+        for (clicked, kind) in requests {
+            if !clicked {
+                continue;
+            }
+            if picker_click(self.picker.is_some()) == PickerClick::FocusOpenDialog {
+                // One dialog at a time; it is modal to this window, so bring both forward.
+                tracing::info!(?kind, "picker already open; focusing the window");
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+                continue;
+            }
+            let start = match kind {
+                PickerKind::IndexDest => self.shell.index_picker_start(),
+                PickerKind::BrowserDest => self.shell.browser_picker_start(),
+                PickerKind::ProjectFolder | PickerKind::AttachFile => None,
+            };
+            self.picker = Some(spawn_picker(owned_dialog(frame, start), kind));
         }
         if let Some(rx) = &self.picker {
             match rx.try_recv() {
@@ -205,6 +224,11 @@ impl eframe::App for ForgeApp {
             ui.ctx().request_repaint();
             driver.on_frame(ui.ctx());
         }
+        let view = match self.shell.layout_mode() {
+            forge_ui::ide::LayoutMode::Ide => "ide",
+            _ => "agentic",
+        };
+        self.perf.end(ui.ctx(), view);
     }
 }
 
@@ -267,7 +291,6 @@ fn backends_for(override_: Option<&OsStr>) -> eframe::wgpu::Backends {
     }
 }
 
-/// wgpu setup: the OS's native backend unless `WGPU_BACKEND` says otherwise.
 fn wgpu_configuration() -> eframe::egui_wgpu::WgpuConfiguration {
     let mut config = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup {
@@ -290,7 +313,6 @@ fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
         Err(err) => {
-            // No console in the GUI build: stderr is a no-op there, the file log has the details.
             eprintln!("forge: {err:#}");
             ExitCode::FAILURE
         }
@@ -439,11 +461,11 @@ fn run() -> anyhow::Result<ExitCode> {
                 frames: 0,
                 screenshot: screenshot.take(),
                 picker: None,
+                perf: perf::PerfMeter::default(),
             }))
         }),
     )
     .map_err(|err| {
-        // The GUI-subsystem exe has no stderr, so the file log is the only place this lands.
         tracing::error!("window failed: {err}");
         anyhow::anyhow!("window failed: {err}")
     })?;
@@ -615,6 +637,12 @@ mod tests {
         assert_eq!(viewport.visible, Some(true));
         assert_eq!(viewport.inner_size, Some(egui::vec2(1440.0, 900.0)));
         assert_eq!(viewport.min_inner_size, Some(egui::vec2(960.0, 600.0)));
+    }
+
+    #[test]
+    fn a_picker_click_while_a_dialog_is_open_focuses_it_instead_of_doing_nothing() {
+        assert_eq!(picker_click(false), PickerClick::OpenDialog);
+        assert_eq!(picker_click(true), PickerClick::FocusOpenDialog);
     }
 
     #[test]

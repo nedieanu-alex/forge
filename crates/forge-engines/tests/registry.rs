@@ -23,6 +23,7 @@ fn request(prompt: &str) -> TurnRequest {
         effort: None,
         timeouts: TimeoutPolicy::default(),
         mcp: None,
+        acp: None,
     }
 }
 
@@ -69,12 +70,7 @@ fn strings(args: &[OsString]) -> Vec<String> {
 #[test]
 fn registry_builds_launch_without_a_shell() {
     let registry = CliRegistry::builtin();
-    for kind in [
-        EngineKind::Claude,
-        EngineKind::Codex,
-        EngineKind::CursorAgent,
-        EngineKind::Opencode,
-    ] {
+    for kind in [EngineKind::Claude, EngineKind::Codex] {
         let det = detected(kind, native());
         let spec = registry
             .build_launch(kind, &det, &request("say pong"))
@@ -154,12 +150,7 @@ fn registry_rejects_argv_prompt_over_30000_utf16_units() {
 #[test]
 fn resume_token_round_trips_into_launch_spec() {
     let registry = CliRegistry::builtin();
-    for kind in [
-        EngineKind::Claude,
-        EngineKind::Codex,
-        EngineKind::CursorAgent,
-        EngineKind::Opencode,
-    ] {
+    for kind in [EngineKind::Claude, EngineKind::Codex] {
         let det = detected(kind, native());
         let mut req = request("say pong again");
         req.resume = Some(forge_core::engine::ResumeToken::new("session-42"));
@@ -174,8 +165,6 @@ fn resume_token_round_trips_into_launch_spec() {
         match kind {
             EngineKind::Claude => assert!(argv.contains(&"--resume".to_string())),
             EngineKind::Codex => assert!(argv.contains(&"resume".to_string())),
-            EngineKind::CursorAgent => assert!(argv.contains(&"--resume".to_string())),
-            EngineKind::Opencode => assert!(argv.contains(&"--session".to_string())),
             _ => {}
         }
     }
@@ -223,29 +212,24 @@ fn argv_prompt_through_cmd_fallback_is_rejected() {
 fn argv_prompt_starting_with_dash_is_never_an_option() {
     // A positional prompt like `--dangerously-skip-permissions` must stay a prompt.
     let registry = CliRegistry::builtin();
-    for kind in [
-        EngineKind::Claude,
-        EngineKind::CursorAgent,
-        EngineKind::Opencode,
-    ] {
-        let launch = registry
-            .build_launch(
-                kind,
-                &detected(kind, native()),
-                &request("--dangerously-skip-permissions"),
-            )
-            .expect("launch");
-        let args = strings(&launch.args);
-        assert!(
-            !args.iter().any(|a| a == "--dangerously-skip-permissions"),
-            "{kind:?}: prompt became an option: {args:?}"
-        );
-        assert_eq!(
-            args.last().map(String::as_str),
-            Some(" --dangerously-skip-permissions"),
-            "{kind:?}: prompt is the last positional"
-        );
-    }
+    let kind = EngineKind::Claude;
+    let launch = registry
+        .build_launch(
+            kind,
+            &detected(kind, native()),
+            &request("--dangerously-skip-permissions"),
+        )
+        .expect("launch");
+    let args = strings(&launch.args);
+    assert!(
+        !args.iter().any(|a| a == "--dangerously-skip-permissions"),
+        "{kind:?}: prompt became an option: {args:?}"
+    );
+    assert_eq!(
+        args.last().map(String::as_str),
+        Some(" --dangerously-skip-permissions"),
+        "{kind:?}: prompt is the last positional"
+    );
 }
 
 #[test]
@@ -289,12 +273,7 @@ fn argv_for(kind: EngineKind, mode: TurnMode, resume: bool, effort: Option<Effor
     strings(&spec.args)
 }
 
-const ALL_KINDS: [EngineKind; 4] = [
-    EngineKind::Claude,
-    EngineKind::Codex,
-    EngineKind::CursorAgent,
-    EngineKind::Opencode,
-];
+const ALL_KINDS: [EngineKind; 2] = [EngineKind::Claude, EngineKind::Codex];
 
 #[test]
 fn read_only_mode_args_per_engine() {
@@ -310,15 +289,6 @@ fn read_only_mode_args_per_engine() {
             EngineKind::Codex => {
                 assert!(
                     argv.iter().any(|a| a == "sandbox_mode=\"read-only\""),
-                    "{argv:?}"
-                )
-            }
-            EngineKind::CursorAgent => {
-                assert!(argv.windows(2).any(|w| w == ["--mode", "plan"]), "{argv:?}")
-            }
-            EngineKind::Opencode => {
-                assert!(
-                    argv.windows(2).any(|w| w == ["--agent", "plan"]),
                     "{argv:?}"
                 )
             }
@@ -341,27 +311,9 @@ fn build_mode_args_per_engine() {
                 argv.iter().any(|a| a == "sandbox_mode=\"workspace-write\""),
                 "{argv:?}"
             ),
-            EngineKind::CursorAgent => {
-                assert!(!argv.iter().any(|a| a == "--force"), "{argv:?}");
-                assert!(!argv.iter().any(|a| a == "--mode"), "{argv:?}");
-            }
-            EngineKind::Opencode => {
-                assert!(
-                    argv.windows(2).any(|w| w == ["--agent", "build"]),
-                    "{argv:?}"
-                )
-            }
             _ => {}
         }
     }
-}
-
-#[test]
-fn cursor_build_launch_has_no_force_flag() {
-    let argv = argv_for(EngineKind::CursorAgent, TurnMode::Build, false, None);
-    assert!(!argv.iter().any(|a| a == "--force"), "{argv:?}");
-    assert!(!argv.iter().any(|a| a == "--mode"), "{argv:?}");
-    insta::assert_json_snapshot!(argv);
 }
 
 #[test]
@@ -392,7 +344,7 @@ fn no_engine_launch_uses_bypass_flags() {
 
     // MCP attachment must never need a bypass flag either.
     let registry = CliRegistry::builtin();
-    for kind in [EngineKind::Claude, EngineKind::Codex, EngineKind::Opencode] {
+    for kind in [EngineKind::Claude, EngineKind::Codex] {
         let mut req = request("say pong");
         req.mode = TurnMode::Build;
         req.mcp = Some(mcp_attach());
@@ -438,17 +390,6 @@ fn effort_args_per_engine() {
         "codex effort must use the measured TOML quoting: {argv:?}"
     );
 
-    // Engines without a documented effort flag ignore effort entirely.
-    for kind in [EngineKind::CursorAgent, EngineKind::Opencode] {
-        let argv = argv_for(kind, TurnMode::ReadOnly, false, Some(Effort::High));
-        assert!(
-            !argv
-                .iter()
-                .any(|a| a.contains("effort") || a.contains("high")),
-            "{kind:?} must ignore effort: {argv:?}"
-        );
-    }
-
     // Capabilities agree with the table.
     let registry = CliRegistry::builtin();
     assert!(
@@ -463,18 +404,8 @@ fn effort_args_per_engine() {
             .map(|s| s.capabilities.effort)
             == Some(true)
     );
-    assert!(
-        registry
-            .spec(EngineKind::CursorAgent)
-            .map(|s| s.capabilities.effort)
-            == Some(false)
-    );
-    assert!(
-        registry
-            .spec(EngineKind::Opencode)
-            .map(|s| s.capabilities.effort)
-            == Some(false)
-    );
+    assert!(registry.spec(EngineKind::CursorAgent).is_none());
+    assert!(registry.spec(EngineKind::Opencode).is_none());
 }
 
 #[test]
@@ -507,15 +438,6 @@ fn resume_keeps_mode_and_effort() {
                     "{argv:?}"
                 );
             }
-            EngineKind::CursorAgent => {
-                assert!(!argv.iter().any(|a| a == "--force"), "{argv:?}");
-            }
-            EngineKind::Opencode => {
-                assert!(
-                    argv.windows(2).any(|w| w == ["--agent", "build"]),
-                    "{argv:?}"
-                );
-            }
             _ => {}
         }
     }
@@ -542,21 +464,6 @@ fn launch_modes_match_d61_per_engine() {
                 ),
                 (EngineKind::Codex, TurnMode::Build) => assert!(
                     argv.iter().any(|a| a == "sandbox_mode=\"workspace-write\""),
-                    "{argv:?}"
-                ),
-                (EngineKind::CursorAgent, TurnMode::ReadOnly) => {
-                    assert!(argv.windows(2).any(|w| w == ["--mode", "plan"]), "{argv:?}")
-                }
-                (EngineKind::CursorAgent, TurnMode::Build) => {
-                    assert!(!argv.iter().any(|a| a == "--force"), "{argv:?}");
-                    assert!(!argv.iter().any(|a| a == "--mode"), "{argv:?}");
-                }
-                (EngineKind::Opencode, TurnMode::ReadOnly) => assert!(
-                    argv.windows(2).any(|w| w == ["--agent", "plan"]),
-                    "{argv:?}"
-                ),
-                (EngineKind::Opencode, TurnMode::Build) => assert!(
-                    argv.windows(2).any(|w| w == ["--agent", "build"]),
                     "{argv:?}"
                 ),
                 _ => panic!("unexpected engine/mode pair"),
@@ -694,45 +601,10 @@ fn codex_mcp_launch_approves_only_scoped_forge_tools() {
 }
 
 #[test]
-fn opencode_mcp_config_allows_only_scoped_forge_tools() {
-    for scope in [McpScope::heads_and_index(), McpScope::index_only()] {
-        let registry = CliRegistry::builtin();
-        let mut req = request("say pong");
-        req.mode = TurnMode::Build;
-        req.mcp = Some(mcp_attach_with_scope(scope));
-        let launch = registry
-            .build_launch(
-                EngineKind::Opencode,
-                &detected(EngineKind::Opencode, native()),
-                &req,
-            )
-            .expect("mcp launch");
-        let inline = launch
-            .env
-            .iter()
-            .find(|(key, _)| key.to_string_lossy() == "OPENCODE_CONFIG_CONTENT")
-            .map(|(_, value)| value.to_string_lossy().into_owned())
-            .expect("opencode inline config");
-        let parsed: serde_json::Value = serde_json::from_str(&inline).expect("env json");
-        let expected = scoped_tools(scope)
-            .into_iter()
-            .map(|tool| {
-                serde_json::json!({
-                    "action": format!("forge_{tool}"),
-                    "resource": "*",
-                    "effect": "allow",
-                })
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(parsed["permissions"], serde_json::json!(expected));
-    }
-}
-
-#[test]
 fn launch_attaches_mcp_per_engine() {
     let registry = CliRegistry::builtin();
     let mut out = serde_json::Map::new();
-    for kind in [EngineKind::Claude, EngineKind::Codex, EngineKind::Opencode] {
+    for kind in [EngineKind::Claude, EngineKind::Codex] {
         let mut req = request("say pong");
         req.mode = TurnMode::Build;
         req.mcp = Some(mcp_attach());
@@ -769,15 +641,6 @@ fn launch_attaches_mcp_per_engine() {
         }),
         "codex MCP argv missing"
     );
-    let opencode_env = out["Opencode"]["env"].as_array().expect("opencode env");
-    let inline = opencode_env
-        .iter()
-        .find_map(|v| v.as_str())
-        .expect("opencode inline env");
-    assert!(inline.starts_with("OPENCODE_CONFIG_CONTENT="));
-    let parsed: serde_json::Value =
-        serde_json::from_str(&inline["OPENCODE_CONFIG_CONTENT=".len()..]).expect("env json");
-    assert_eq!(parsed["mcp"]["servers"]["forge"]["type"], "local");
 }
 
 #[test]
@@ -785,7 +648,7 @@ fn launch_argv_allowed_tools_built_from_scope() {
     let registry = CliRegistry::builtin();
     let scope = McpScope::heads_and_index().with_browser(BrowserAccess::Full);
     let mut out = serde_json::Map::new();
-    for kind in [EngineKind::Claude, EngineKind::Codex, EngineKind::Opencode] {
+    for kind in [EngineKind::Claude, EngineKind::Codex] {
         let mut req = request("say pong");
         req.mode = TurnMode::Build;
         req.mcp = Some(mcp_attach_with_scope(scope));
@@ -834,7 +697,7 @@ fn launch_argv_allowed_tools_built_from_scope() {
 #[test]
 fn launch_without_mcp_unchanged() {
     let registry = CliRegistry::builtin();
-    for kind in [EngineKind::Claude, EngineKind::Codex, EngineKind::Opencode] {
+    for kind in [EngineKind::Claude, EngineKind::Codex] {
         let launch = registry
             .build_launch(kind, &detected(kind, native()), &request("say pong"))
             .expect("launch");
@@ -844,28 +707,5 @@ fn launch_without_mcp_unchanged() {
             !argv.iter().any(|a| a.contains("mcp_servers.forge")),
             "{argv:?}"
         );
-        assert!(
-            !launch
-                .env
-                .iter()
-                .any(|(k, _)| k.to_string_lossy() == "OPENCODE_CONFIG_CONTENT"),
-            "env contains MCP config without an MCP attachment"
-        );
     }
-}
-
-#[test]
-fn cursor_cannot_lead_a_pair() {
-    let registry = CliRegistry::builtin();
-    let mut req = request("say pong");
-    req.mcp = Some(mcp_attach());
-    let err = match registry.build_launch(
-        EngineKind::CursorAgent,
-        &detected(EngineKind::CursorAgent, native()),
-        &req,
-    ) {
-        Err(err) => err,
-        Ok(_) => panic!("cursor has no supported per-turn MCP mechanism"),
-    };
-    assert!(err.to_string().contains("cannot lead a pair"), "{err}");
 }

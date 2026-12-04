@@ -102,6 +102,7 @@ fn request(prompt: &str, resume: Option<ResumeToken>) -> TurnRequest {
             ceiling: Duration::from_secs(20),
             kill_grace: Duration::from_millis(200),
         },
+        acp: None,
     }
 }
 

@@ -1,4 +1,4 @@
-//! Slice D tests for SSE decoding, API-key backends, the Ollama backend and secret hygiene.
+//! Tests for SSE decoding, API-key backends, the Ollama backend and secret hygiene.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::net::SocketAddr;
@@ -33,6 +33,7 @@ fn request(prompt: &str) -> TurnRequest {
             ceiling: Duration::from_secs(4),
             kill_grace: Duration::from_millis(20),
         },
+        acp: None,
     }
 }
 

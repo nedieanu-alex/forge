@@ -107,6 +107,7 @@ impl Store for MemStore {
         &self,
         _session: SessionId,
         _engine: EngineKind,
+        _agent: Option<&forge_core::acp::AgentId>,
     ) -> Result<Option<ResumeToken>, StoreError> {
         Ok(None)
     }

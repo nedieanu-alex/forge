@@ -7,16 +7,12 @@ use std::path::{Path, PathBuf};
 /// How a resolved command can be executed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedProgram {
-    /// A native executable run directly.
     Native {
-        /// The executable file.
         executable: PathBuf,
     },
     /// An npm batch shim unwrapped to its Node entry point: `node.exe <script>`.
     NodeScript {
-        /// The node executable.
         node: PathBuf,
-        /// The JavaScript entry point.
         script: PathBuf,
         /// The shim file it was unwrapped from.
         shim: PathBuf,
@@ -24,7 +20,6 @@ pub enum ResolvedProgram {
     /// An unrecognized batch shim. Cannot be spawned directly; the only shell fallback
     /// is hidden-console `cmd.exe /d /c`.
     CmdShim {
-        /// The batch file.
         shim: PathBuf,
     },
 }

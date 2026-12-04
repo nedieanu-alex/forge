@@ -367,7 +367,6 @@ impl BrowserLink {
         }
     }
 
-    /// Give the link the egui context it may wake when browser data arrives.
     pub fn set_repaint_context(&self, ctx: egui::Context) {
         *self
             .outbox
@@ -704,6 +703,9 @@ async fn execute_command(
         return;
     };
     let result = browser_request(&client, request).await;
+    if let Err(error) = &result {
+        tracing::warn!(?operation, %error, "browser request failed");
+    }
     let mut view = None;
     if operation == BrowserPortOperation::View
         && let Ok(BrowserServiceReply::View { view: fresh }) = &result

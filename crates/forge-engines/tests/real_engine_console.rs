@@ -108,6 +108,7 @@ async fn probe_console(kind: EngineKind, registry: CliRegistry, model: Option<&s
                 ceiling: Duration::from_secs(300),
                 kill_grace: Duration::from_secs(2),
             },
+            acp: None,
         })
         .await
         .expect("start turn");
@@ -161,17 +162,6 @@ async fn real_engine_tool_grandchild_has_no_visible_console_codex() {
         EngineKind::Codex,
         CliRegistry::builtin(),
         Some("gpt-5.6-luna"),
-    )
-    .await;
-}
-
-#[tokio::test]
-#[ignore = "live: runs the real opencode CLI and costs tokens"]
-async fn real_engine_tool_grandchild_has_no_visible_console_opencode() {
-    probe_console(
-        EngineKind::Opencode,
-        CliRegistry::builtin(),
-        Some("opencode/nemotron-3.5-lightning-free"),
     )
     .await;
 }

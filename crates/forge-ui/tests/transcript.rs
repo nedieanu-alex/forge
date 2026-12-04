@@ -31,6 +31,7 @@ fn turn_started(turn: i64, n: u32, mode: AgentMode) -> AgentEvent {
         prompt: format!("prompt {n}"),
         attachments: Vec::new(),
         approves_plan: None,
+        agent: None,
     }
 }
 
@@ -89,22 +90,6 @@ fn fold_codex_fixture_blocks() {
     insta::assert_snapshot!(fold_fixture_snapshot(
         EngineKind::Codex,
         "codex/read-tool.ndjson"
-    ));
-}
-
-#[test]
-fn fold_opencode_fixture_blocks() {
-    insta::assert_snapshot!(fold_fixture_snapshot(
-        EngineKind::Opencode,
-        "opencode/read-tool.ndjson"
-    ));
-}
-
-#[test]
-fn fold_cursor_agent_fixture_blocks() {
-    insta::assert_snapshot!(fold_fixture_snapshot(
-        EngineKind::CursorAgent,
-        "cursor_agent/read-tool.ndjson"
     ));
 }
 
@@ -506,4 +491,133 @@ fn transcript_10k_frame_budget() {
     );
     assert!(p99 <= Duration::from_millis(16), "p99 {p99:?}");
     assert!(p95 <= Duration::from_millis(8), "p95 {p95:?}");
+}
+
+fn painted_texts(shape: &egui::epaint::Shape, out: &mut Vec<(String, Rect)>) {
+    match shape {
+        egui::epaint::Shape::Text(text) => out.push((
+            text.galley.text().to_owned(),
+            text.galley.rect.translate(text.pos.to_vec2()),
+        )),
+        egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|s| painted_texts(s, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn expanded_tool_row_keeps_the_title_apart_from_its_status() {
+    let mut model = TranscriptModel::default();
+    model.apply_agent(&turn_started(1, 1, AgentMode::Build));
+    assert!(model.apply_engine_at(
+        &EngineEvent::ToolCallStarted {
+            id: "list".to_owned(),
+            name: "Listed .".to_owned(),
+            input_summary: ToolSummary::truncate(""),
+        },
+        100,
+    ));
+    assert!(model.apply_engine_at(
+        &EngineEvent::ToolCallEnded {
+            id: "list".to_owned(),
+            is_error: false,
+            output_summary: Some(ToolSummary::truncate("done")),
+        },
+        200,
+    ));
+    model.apply_agent(&completed(1));
+    for block in model.blocks_mut() {
+        if let Block::ToolGroup { group, .. } = block {
+            group.expanded = true;
+        }
+    }
+
+    let ctx = Context::default();
+    Theme::install_fonts(&ctx);
+    let theme = Theme::forge_dark();
+    theme.apply(&ctx);
+    let mut list = VirtualList::new(30.0);
+    let mut texts = Vec::new();
+    for frame in 0..3 {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+            time: Some(frame as f64 * 0.05),
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(input, |ui| {
+            show_transcript(ui, &mut model, &mut list, &theme);
+        });
+        full.textures_delta.clear();
+        texts.clear();
+        for clipped in &full.shapes {
+            painted_texts(&clipped.shape, &mut texts);
+        }
+    }
+    let find = |needle: &str| {
+        texts
+            .iter()
+            .find(|(text, _)| text == needle)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("no `{needle}` painted: {texts:?}"))
+    };
+    let title = find("Listed .");
+    let status = find("done");
+    let same_line = title.top() < status.bottom() && status.top() < title.bottom();
+    assert!(
+        !same_line || status.left() - title.right() >= theme.space.s6,
+        "title {title:?} and status {status:?} need a visible gap"
+    );
+}
+
+#[test]
+fn a_tool_call_that_has_not_ended_reads_running() {
+    let mut model = TranscriptModel::default();
+    model.apply_agent(&turn_started(1, 1, AgentMode::Build));
+    assert!(model.apply_engine_at(
+        &EngineEvent::ToolCallStarted {
+            id: "build".to_owned(),
+            name: "cargo build".to_owned(),
+            input_summary: ToolSummary::truncate(""),
+        },
+        100,
+    ));
+    for block in model.blocks_mut() {
+        if let Block::ToolGroup { group, .. } = block {
+            group.expanded = true;
+        }
+    }
+
+    let ctx = Context::default();
+    Theme::install_fonts(&ctx);
+    let theme = Theme::forge_dark();
+    theme.apply(&ctx);
+    let mut list = VirtualList::new(30.0);
+    let mut texts = Vec::new();
+    for frame in 0..3 {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
+            time: Some(frame as f64 * 0.05),
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(input, |ui| {
+            show_transcript(ui, &mut model, &mut list, &theme);
+        });
+        full.textures_delta.clear();
+        texts.clear();
+        for clipped in &full.shapes {
+            painted_texts(&clipped.shape, &mut texts);
+        }
+    }
+    let painted: Vec<&str> = texts.iter().map(|(text, _)| text.as_str()).collect();
+    assert!(
+        painted.contains(&"cargo build"),
+        "no title painted: {painted:?}"
+    );
+    assert!(
+        painted.contains(&"running"),
+        "no running status: {painted:?}"
+    );
+    assert!(
+        !painted.contains(&"done"),
+        "an open call reads done: {painted:?}"
+    );
 }

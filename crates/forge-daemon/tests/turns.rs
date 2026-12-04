@@ -136,7 +136,10 @@ impl TurnDriver for FakeDriver {
                     installed: true,
                     version: Some("1".into()),
                     capabilities: CAPS,
+                    models: Vec::new(),
+                    models_source: None,
                     model_choices: Vec::new(),
+                    acp: None,
                 })
                 .collect()
         })
@@ -347,8 +350,9 @@ impl Store for ControlledStore {
         &self,
         session: SessionId,
         engine: EngineKind,
+        agent: Option<&forge_core::acp::AgentId>,
     ) -> Result<Option<ResumeToken>, forge_store::StoreError> {
-        self.inner.last_resume_token(session, engine)
+        self.inner.last_resume_token(session, engine, agent)
     }
 
     fn update_session(
@@ -494,6 +498,7 @@ fn start_turn(session: SessionId, mode: AgentMode, engine: EngineKind) -> StartT
         effort: None,
         attachments: Vec::new(),
         approves_plan: None,
+        acp: None,
     }
 }
 
@@ -1322,12 +1327,6 @@ async fn live_ask_cannot_write_codex() {
 }
 
 #[tokio::test]
-#[ignore = "spends opencode quota; run explicitly"]
-async fn live_ask_cannot_write_opencode() {
-    live_ask_cannot_write(EngineKind::Opencode).await;
-}
-
-#[tokio::test]
 async fn repo_ops_refused_while_turn_writes() {
     let driver = Arc::new(FakeDriver::new(Behavior::Hang));
     let h = harness("repo-busy", driver).await;
@@ -1368,5 +1367,32 @@ async fn repo_ops_refused_while_turn_writes() {
         .unwrap();
     assert!(matches!(branch.result, Err(RepoError::BusyProject)));
 
+    h.daemon.stop().await.unwrap();
+}
+
+/// The picker's "Update model lists" switch round-trips over IPC and is kept in the store
+/// (D134). The test daemon is offline, so turning it on fetches nothing.
+#[tokio::test]
+async fn model_updates_switch_is_kept_and_reported() {
+    let driver = Arc::new(FakeDriver::new(Behavior::Complete));
+    let h = harness("model-updates", driver).await;
+    let (_, on) = h.client.engine_list().await.unwrap();
+    assert!(on, "the switch starts on");
+
+    let (_, on) = h.client.set_model_updates(false).await.unwrap();
+    assert!(!on);
+    assert_eq!(
+        h.store
+            .kv_get(forge_daemon::model_lists::SWITCH_KEY)
+            .unwrap(),
+        Some("off".to_owned())
+    );
+    let (_, on) = h.client.engine_list().await.unwrap();
+    assert!(!on, "Engines reports the kept state");
+
+    let (_, on) = h.client.set_model_updates(true).await.unwrap();
+    assert!(on);
+    let (_, on) = h.client.engine_list().await.unwrap();
+    assert!(on);
     h.daemon.stop().await.unwrap();
 }

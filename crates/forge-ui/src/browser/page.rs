@@ -22,7 +22,6 @@ pub fn letterbox(area: Rect, width: u32, height: u32) -> Rect {
     Rect::from_center_size(area.center(), size)
 }
 
-/// Letterboxed destination rectangle for one device preset.
 pub fn device_letterbox(area: Rect, preset: DevicePreset) -> Rect {
     let spec = preset.spec();
     letterbox(area, spec.width, spec.height)
@@ -182,12 +181,24 @@ pub fn show_page(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
             out.actions
                 .push(BrowserAction::Unsubscribe { tab: old_tab });
         }
+        let notice = pane.blocked_notice.clone();
         ui.centered_and_justified(|ui| {
-            ui.label(
-                RichText::new("No browser tab")
-                    .font(font_regular(theme.text.page_title))
-                    .color(c.text_muted),
-            );
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new("No browser tab")
+                        .font(font_regular(theme.text.page_title))
+                        .color(c.text_muted),
+                );
+                // A failed `+` explains itself here; there is no tab to carry a banner.
+                if let Some(notice) = notice {
+                    ui.add_space(theme.space.s8);
+                    ui.label(
+                        RichText::new(notice)
+                            .font(font_regular(theme.text.base))
+                            .color(c.error),
+                    );
+                }
+            });
         });
         return;
     };

@@ -11,6 +11,7 @@ use forge_core::ipc::{HELLO_TIMEOUT_MS, MAX_FRAME_BYTES};
 use forge_paths::{DataDir, PathsError};
 use forge_store::{Store, StoreError};
 
+pub mod acp_agents;
 pub mod browser_wire;
 pub mod client;
 mod frame;
@@ -18,6 +19,7 @@ pub mod hub;
 pub mod hydra_wire;
 pub mod index_wire;
 mod lock;
+pub mod model_lists;
 pub mod repo;
 mod server;
 pub mod terminals;
@@ -38,25 +40,19 @@ pub use turns::{CliTurnDriver, TurnDriver, TurnService};
 /// How long the daemon waits with no client and no running work before it exits.
 pub const DEFAULT_IDLE_EXIT: Duration = Duration::from_secs(10 * 60);
 
-/// Errors from running the daemon.
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonError {
     /// Another daemon already serves this data folder.
     #[error("a daemon is already running for this data folder")]
     AlreadyRunning,
-    /// An I/O call failed.
     #[error("i/o: {0}")]
     Io(#[from] std::io::Error),
-    /// A Forge path could not be built.
     #[error("paths: {0}")]
     Paths(#[from] PathsError),
-    /// The store failed.
     #[error("store: {0}")]
     Store(#[from] StoreError),
-    /// The token could not be created or read.
     #[error("token: {0}")]
     Token(String),
-    /// Git checkpointing could not be initialized.
     #[error("git: {0}")]
     Git(#[from] forge_git::GitError),
 }
@@ -67,7 +63,6 @@ pub enum DaemonError {
 pub struct BusyCounter(Arc<AtomicUsize>);
 
 impl BusyCounter {
-    /// A new counter at zero.
     pub fn new() -> Self {
         Self::default()
     }
@@ -78,7 +73,6 @@ impl BusyCounter {
         BusyGuard(Arc::clone(&self.0))
     }
 
-    /// How many guards are alive.
     pub fn count(&self) -> usize {
         self.0.load(Ordering::SeqCst)
     }
@@ -94,23 +88,22 @@ impl Drop for BusyGuard {
     }
 }
 
-/// How the daemon runs.
 #[derive(Debug, Clone)]
 pub struct DaemonConfig {
-    /// The data folder it serves.
     pub data: DataDir,
-    /// How long a new connection has to send `Hello`.
     pub hello_timeout: Duration,
     /// Exit after this long with no client and nothing running; `None` never exits on idle.
     pub idle_exit: Option<Duration>,
     /// Longest accepted frame in bytes.
     pub max_frame_bytes: usize,
-    /// Work that keeps the daemon alive.
     pub busy: BusyCounter,
     /// Engine driver override. `None` uses detected CLIs lazily.
     pub turn_driver: Option<Arc<dyn turns::TurnDriver>>,
     /// Browser service factory override. `None` launches real Chrome lazily.
     pub browser_factory: Option<Arc<dyn browser_wire::BrowserFactory>>,
+    /// Fetch the models.dev catalogue while "Update model lists" is on (D134). Only the real
+    /// daemon sets this; tests never reach the network.
+    pub model_lists_online: bool,
 }
 
 impl DaemonConfig {
@@ -124,6 +117,7 @@ impl DaemonConfig {
             busy: BusyCounter::new(),
             turn_driver: None,
             browser_factory: None,
+            model_lists_online: false,
         }
     }
 }

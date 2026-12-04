@@ -33,11 +33,9 @@ pub fn agent_count_label(count: usize) -> String {
     }
 }
 
-/// Inputs the title bar reads or changes.
 pub struct TitleBarInput<'a> {
     pub app: &'a mut AppKind,
     pub project_name: Option<&'a str>,
-    /// Known projects for the project menu.
     pub recent_projects: &'a [crate::project_menu::RecentProject],
     pub branch: Option<&'a str>,
     pub agents_running: usize,
@@ -46,44 +44,30 @@ pub struct TitleBarInput<'a> {
     pub right_visible: &'a mut bool,
     pub mode: &'a mut LayoutMode,
     pub dev_state: DevButtonState,
-    /// Whether the main-area browser view is open.
     pub browser_open: bool,
-    /// Agent-tab and user-tab counts.
     pub browser_counts: (usize, usize),
-    /// Active browser tab segment.
     pub browser_segment: &'a mut BrowserTabSegment,
 }
 
 /// Where the title bar's interactive parts ended up this frame.
 #[derive(Clone, Copy, Debug)]
 pub struct TitleBarOutput {
-    /// The whole bar.
     pub rect: Rect,
     /// One rect per app switch item, in `AppKind::ALL` order.
     pub app_rects: [Rect; 3],
-    /// The project chip/button.
     pub project_button: Rect,
-    /// The branch chip.
     pub branch_chip: Rect,
-    /// Agentic and IDE mode switch items.
     pub mode_rects: [Rect; 2],
-    /// The search palette placeholder.
     pub search: Rect,
-    /// The agents-running chip.
     pub agents_chip: Rect,
-    /// Browser, left, bottom and right layout buttons.
     pub browser: Rect,
-    /// Whether the browser globe was clicked this frame.
     pub browser_clicked: bool,
-    /// Agent/My tabs segmented control items.
+    /// The branch chip was clicked: open source control.
+    pub branch_clicked: bool,
     pub browser_segment_rects: [Rect; 2],
-    /// Left, bottom and right layout buttons.
     pub layout_rects: [Rect; 3],
-    /// Run/Stop dev server button in IDE mode.
     pub dev_button: Rect,
-    /// Whether Run/Stop dev was clicked this frame.
     pub dev_clicked: bool,
-    /// Settings button.
     pub settings: Rect,
     /// Minimise, maximise and close in that order.
     pub window_buttons: [Rect; 3],
@@ -404,7 +388,13 @@ fn project_button_ui(
     (rect, width)
 }
 
-fn branch_chip(ui: &mut Ui, x: f32, center_y: f32, theme: &Theme, label: &str) -> (Rect, f32) {
+fn branch_chip(
+    ui: &mut Ui,
+    x: f32,
+    center_y: f32,
+    theme: &Theme,
+    label: &str,
+) -> (Rect, f32, bool) {
     let c = theme.colors;
     let pad = 9.0;
     let g = text(ui, label, font_medium(theme.text.chip), c.text_muted);
@@ -425,7 +415,7 @@ fn branch_chip(ui: &mut Ui, x: f32, center_y: f32, theme: &Theme, label: &str) -
     );
     draw_branch_icon(ui, icon_rect, c.text_muted);
     galley_at(ui, rect, icon_rect.right() + 5.0, g, c.text_muted);
-    (rect, width)
+    (rect, width, response.clicked())
 }
 
 fn mode_switch(
@@ -585,6 +575,7 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
         agents_chip: Rect::NOTHING,
         browser: Rect::NOTHING,
         browser_clicked: false,
+        branch_clicked: false,
         browser_segment_rects: [Rect::NOTHING; 2],
         layout_rects: [Rect::NOTHING; 3],
         dev_button: Rect::NOTHING,
@@ -639,8 +630,9 @@ pub fn title_bar(ui: &mut Ui, theme: &Theme, input: &mut TitleBarInput<'_>) -> T
             x += used + theme.space.s8;
             if let Some(branch) = input.branch {
                 let label = format!(" {branch}");
-                let (rect, used) = branch_chip(ui, x, center_y, theme, &label);
+                let (rect, used, clicked) = branch_chip(ui, x, center_y, theme, &label);
                 out.branch_chip = rect;
+                out.branch_clicked = clicked;
                 x += used + theme.space.s8;
             }
             let (modes, used) = mode_switch(ui, x, center_y, theme, input.mode);

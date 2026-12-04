@@ -29,21 +29,15 @@ pub enum TranscriptLoad {
 
 /// Per-session UI state that survives switching sessions.
 pub struct SessionUi {
-    /// Folded transcript blocks.
     pub model: TranscriptModel,
-    /// Virtual-layout cache.
     pub list: VirtualList,
-    /// Stored-transcript load lifecycle.
     pub transcript_load: TranscriptLoad,
     /// Highest session-topic event seq folded into this UI state.
     pub transcript_seq: u64,
     /// Live events waiting for the stored transcript load, keyed by seq.
     pub transcript_backlog: BTreeMap<u64, Event>,
-    /// Composer draft text.
     pub draft: String,
-    /// Attached files.
     pub attachments: Vec<PathBuf>,
-    /// Currently running turn, if any.
     pub running_turn: Option<TurnId>,
     /// When the running turn started (for the status slot elapsed time).
     pub running_since_ms: Option<u64>,
@@ -51,7 +45,6 @@ pub struct SessionUi {
     pub tool_calls: usize,
     /// Cumulative input tokens (context ring).
     pub input_tokens: u64,
-    /// Cumulative output tokens.
     pub output_tokens: u64,
     /// The session's last error line for the status slot.
     pub last_error: Option<String>,
@@ -93,7 +86,6 @@ impl Default for SessionUi {
 pub struct IndexState {
     /// Installed backend kind (`None` until the first status reply).
     pub backend: forge_core::index::IndexKind,
-    /// Backend version once installed.
     pub version: Option<String>,
     /// Automatic indexing flag; default on, matching the daemon's own default.
     pub auto: bool,
@@ -103,7 +95,6 @@ pub struct IndexState {
     pub status_requested: bool,
     /// An install command is in flight; the chip shows Installing until its reply.
     pub installing: bool,
-    /// Open install-dialog surface, if any.
     pub install_dialog: Option<crate::index_install::InstallDialog>,
 }
 
@@ -122,7 +113,6 @@ impl Default for IndexState {
 }
 
 impl IndexState {
-    /// Replace the derived snapshot from a daemon-wide view reply.
     pub fn apply_view(&mut self, view: &forge_core::index::IndexView) {
         self.backend = view.backend;
         self.version = view.version.clone();
@@ -147,31 +137,53 @@ impl IndexState {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentLists {
+    pub reading: HashMap<crate::agent::port::PortCommandId, forge_core::acp::AgentId>,
+    pub read_errors: HashMap<forge_core::acp::AgentId, String>,
+    pub add_error: Option<String>,
+}
+
+impl AgentLists {
+    pub fn is_reading(&self, agent: &forge_core::acp::AgentId) -> bool {
+        self.reading.values().any(|reading| reading == agent)
+    }
+
+    pub fn read_error(&self, agent: &forge_core::acp::AgentId) -> Option<&str> {
+        self.read_errors.get(agent).map(String::as_str)
+    }
+
+    pub fn track_read(
+        &mut self,
+        command: crate::agent::port::PortCommandId,
+        agent: forge_core::acp::AgentId,
+    ) {
+        self.read_errors.remove(&agent);
+        self.reading.insert(command, agent);
+    }
+}
+
 /// Everything the agentic screen knows, fed only by port events.
 pub struct AgentState {
-    /// Daemon link state for the status bar.
     pub connection: crate::agent::port::PortConnection,
-    /// The open project, if any.
     pub project: Option<Project>,
     /// Git branch of the project, when it is a git worktree.
     pub branch: Option<String>,
     /// Sessions of the open project, store order.
     pub sessions: Vec<SessionRow>,
-    /// Selected session.
     pub selected: Option<SessionId>,
-    /// Detected engines for the composer pickers.
     pub engines: Vec<EngineInfo>,
-    /// Per-session UI state.
+    /// Whether the "Update model lists" switch is on (D134).
+    pub model_updates: bool,
+    pub agent_lists: AgentLists,
     pub session_ui: HashMap<SessionId, SessionUi>,
     /// Set when a new session was just created: the composer takes focus next frame.
     pub focus_composer: bool,
     /// Set when the project changes: the shell asks for the session list.
     pub sessions_stale: bool,
-    /// Whether `engines` was ever requested.
     pub engines_requested: bool,
     /// Rewind confirmation target: `(session, checkpoint)`.
     pub rewind_dialog: Option<(SessionId, u32)>,
-    /// Delete confirmation target.
     pub delete_dialog: Option<SessionId>,
     /// Whether the project has no git, for the "no checkpoints" note.
     pub no_checkpoints: bool,
@@ -188,13 +200,10 @@ pub struct AgentState {
     pub pending_open_root: Option<PathBuf>,
     /// Whether the last-project kv was ever requested (the shell asks once per run).
     pub last_project_requested: bool,
-    /// Hydra head state by lead session.
     pub heads: HashMap<SessionId, HeadsModel>,
     /// Leads whose head list was requested since this UI process started.
     pub heads_requested: std::collections::HashSet<SessionId>,
-    /// Open centre-pane diff view.
     pub diff_view: Option<DiffViewState>,
-    /// Code-index status for the status-bar chip and install dialog.
     pub index: IndexState,
     /// Known projects for the project menu, most recently used first.
     pub recent_projects: Vec<Project>,
@@ -211,6 +220,8 @@ impl Default for AgentState {
             sessions: Vec::new(),
             selected: None,
             engines: Vec::new(),
+            model_updates: true,
+            agent_lists: AgentLists::default(),
             session_ui: HashMap::new(),
             focus_composer: false,
             sessions_stale: false,
@@ -251,7 +262,6 @@ fn topic_heads(topic: &Topic) -> Option<SessionId> {
 }
 
 impl AgentState {
-    /// The selected session's row.
     pub fn selected_row(&self) -> Option<&SessionRow> {
         let id = self.selected?;
         self.sessions.iter().find(|row| row.session.id == id)
@@ -284,7 +294,6 @@ impl AgentState {
             .unwrap_or(true)
     }
 
-    /// Mark a transcript-load command as in flight for its session.
     pub fn track_transcript_load(
         &mut self,
         command: crate::agent::port::PortCommandId,
@@ -299,7 +308,6 @@ impl AgentState {
         running_count_including_heads(self)
     }
 
-    /// Engine info by kind.
     pub fn engine(&self, kind: forge_core::engine::EngineKind) -> Option<&EngineInfo> {
         self.engines.iter().find(|info| info.kind == kind)
     }
@@ -309,7 +317,6 @@ impl AgentState {
         self.engines.iter().any(|info| info.installed)
     }
 
-    /// Fold one drained port event into the state.
     pub fn apply(&mut self, event: &PortEvent) {
         match event {
             PortEvent::Connection(connection) => {
@@ -385,6 +392,32 @@ impl AgentState {
                 let ui = self.ui_for(session);
                 ui.sending = false;
                 ui.last_error = Some(message.clone());
+            }
+            return;
+        }
+        if matches!(
+            operation,
+            PortOperation::ReadAgentOptions | PortOperation::AddAgent | PortOperation::RemoveAgent
+        ) {
+            let reading = self.agent_lists.reading.remove(&command);
+            match result {
+                Ok(PortOutcome::Engines {
+                    engines,
+                    model_updates,
+                }) => {
+                    self.engines = engines.clone();
+                    self.model_updates = *model_updates;
+                    if operation != PortOperation::ReadAgentOptions {
+                        self.agent_lists.add_error = None;
+                    }
+                }
+                Err(message) => match reading {
+                    Some(agent) => {
+                        self.agent_lists.read_errors.insert(agent, message.clone());
+                    }
+                    None => self.agent_lists.add_error = Some(message.clone()),
+                },
+                Ok(_) => {}
             }
             return;
         }
@@ -519,8 +552,15 @@ impl AgentState {
             (PortOperation::ListProjects, Ok(PortOutcome::ProjectsListed { projects })) => {
                 self.recent_projects = projects.clone();
             }
-            (PortOperation::Engines, Ok(PortOutcome::Engines { engines })) => {
+            (
+                PortOperation::Engines,
+                Ok(PortOutcome::Engines {
+                    engines,
+                    model_updates,
+                }),
+            ) => {
                 self.engines = engines.clone();
+                self.model_updates = *model_updates;
             }
             (PortOperation::LoadLastProject, Ok(PortOutcome::LastProjectLoaded { root })) => {
                 // A project the user opened while the kv read was in flight wins.
@@ -831,7 +871,6 @@ pub fn relative_time(at_ms: u64, now: u64) -> String {
     format!("{}w", days / 7)
 }
 
-/// Sidebar status label for one session row.
 pub fn status_label(row: &SessionRow) -> &'static str {
     match row.status {
         SessionStatus::Running => "running",
@@ -895,6 +934,13 @@ pub fn build_start_turn(
     approves_plan: Option<u32>,
 ) -> StartTurn {
     let spec = settings.effective_engine_spec();
+    let acp = spec.agent.map(|agent| {
+        settings
+            .acp
+            .clone()
+            .filter(|acp| acp.agent == agent)
+            .unwrap_or_else(|| forge_core::acp::AcpSelection::new(agent))
+    });
     StartTurn {
         session,
         prompt,
@@ -904,11 +950,11 @@ pub fn build_start_turn(
         effort: spec.effort,
         attachments,
         approves_plan,
+        acp,
     }
 }
 
-/// Context-window size for the ring, by engine and model. Only Claude's window is known;
-/// the ring hides when this returns `None` rather than inventing numbers.
+/// Context-window size for the ring. `None` hides the ring.
 pub fn context_window_tokens(
     engine: forge_core::engine::EngineKind,
     model: Option<&str>,
@@ -1024,7 +1070,10 @@ mod tests {
             installed: true,
             version: None,
             capabilities,
+            models: Vec::new(),
+            models_source: None,
             model_choices: vec![],
+            acp: None,
         };
         assert!(!effort_visible(Some(&info)));
         info.capabilities.effort = true;
