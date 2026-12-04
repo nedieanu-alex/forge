@@ -302,7 +302,7 @@ fn role_name(role: Role) -> &'static str {
     }
 }
 
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     let flat: String = text
         .chars()
         .map(|c| match c {

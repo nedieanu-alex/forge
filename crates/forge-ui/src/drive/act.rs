@@ -6,6 +6,7 @@ use forge_core::ui_drive::{Hit, UiCondition, UiError, UiMods, UiTarget};
 
 use super::mark::DriveContext;
 use super::refs::Refs;
+use super::snapshot::clean;
 use super::tree::Tree;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,7 +51,7 @@ pub fn name(tree: &Tree, refs: &mut Refs, node: u64) -> String {
         Some(author) => author.to_owned(),
         None => refs.ref_for(node).unwrap_or_else(|| refs.mint(tree, node)),
     };
-    let label = tree.label(node);
+    let label = clean(&tree.label(node));
     if label.is_empty() {
         format!("[{tag}]")
     } else {
@@ -290,8 +291,8 @@ pub fn notices(before: &Tree, after: &Tree) -> Vec<String> {
         .into_iter()
         .filter(|&id| is_notice(after, id) && !is_notice(before, id))
         .map(|id| match after.author_id(id) {
-            Some(author) => format!("[{author}] \"{}\"", after.label(id)),
-            None => after.label(id),
+            Some(author) => format!("[{author}] \"{}\"", clean(&after.label(id))),
+            None => clean(&after.label(id)),
         })
         .collect()
 }

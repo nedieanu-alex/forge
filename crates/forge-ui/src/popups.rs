@@ -3,6 +3,7 @@
 use egui::{Align2, Area, CornerRadius, Frame, Margin, Order, RichText, Stroke, Ui, vec2};
 use forge_core::SessionId;
 
+use crate::drive::AgentControl;
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,10 +19,13 @@ pub fn rewind_dialog(ui: &mut Ui, theme: &Theme, checkpoint: u32) -> DialogChoic
     confirm_dialog(
         ui,
         theme,
-        "rewind_dialog",
-        &format!("Rewind files to checkpoint {checkpoint}?"),
-        "Changes from later turns will be reverted. A snapshot is kept so you can undo.",
-        "Rewind",
+        ConfirmCopy {
+            id: "rewind_dialog",
+            agent_id: "dialog.rewind.confirm",
+            title: &format!("Rewind files to checkpoint {checkpoint}?"),
+            body: "Changes from later turns will be reverted. A snapshot is kept so you can undo.",
+            confirm_label: "Rewind",
+        },
     )
 }
 
@@ -29,22 +33,33 @@ pub fn delete_dialog(ui: &mut Ui, theme: &Theme, title: &str) -> DialogChoice {
     confirm_dialog(
         ui,
         theme,
-        "delete_session_dialog",
-        &format!("Delete “{title}”?"),
-        "The session and its transcript are removed. Files in the project are untouched.",
-        "Delete",
+        ConfirmCopy {
+            id: "delete_session_dialog",
+            agent_id: "dialog.delete_session.confirm",
+            title: &format!("Delete “{title}”?"),
+            body: "The session and its transcript are removed. Files in the project are untouched.",
+            confirm_label: "Delete",
+        },
     )
 }
 
+struct ConfirmCopy<'a> {
+    id: &'a str,
+    agent_id: &'a str,
+    title: &'a str,
+    body: &'a str,
+    confirm_label: &'a str,
+}
+
 #[allow(deprecated)]
-fn confirm_dialog(
-    ui: &mut Ui,
-    theme: &Theme,
-    id: &str,
-    title: &str,
-    body: &str,
-    confirm_label: &str,
-) -> DialogChoice {
+fn confirm_dialog(ui: &mut Ui, theme: &Theme, copy: ConfirmCopy<'_>) -> DialogChoice {
+    let ConfirmCopy {
+        id,
+        agent_id,
+        title,
+        body,
+        confirm_label,
+    } = copy;
     let c = theme.colors;
     let mut choice = DialogChoice::Pending;
     let screen = ui.ctx().input(|i| i.viewport_rect());
@@ -88,6 +103,9 @@ fn confirm_dialog(
                                 .fill(c.primary_bg)
                                 .corner_radius(CornerRadius::same(theme.radii.r8)),
                             );
+                            AgentControl::button(agent_id, confirm_label)
+                                .protected()
+                                .attach(ui, &confirm);
                             if confirm.clicked() {
                                 choice = DialogChoice::Confirmed;
                             }

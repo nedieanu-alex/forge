@@ -2,6 +2,7 @@ use egui::{CornerRadius, Rect, RichText, TextureOptions, Ui};
 use forge_core::browser::TabId;
 
 use super::{BrowserAction, BrowserOutput, BrowserPane};
+use crate::drive::AgentControl;
 use crate::theme::{Theme, font_regular};
 
 pub const WEBVIEW2_DOWNLOAD_URL: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
@@ -135,10 +136,16 @@ fn show_problem(ui: &mut Ui, theme: &Theme, problem: &str) {
             );
             if cfg!(windows) {
                 ui.add_space(theme.space.s8);
-                ui.hyperlink_to(
+                let download = ui.hyperlink_to(
                     "Get the WebView2 Runtime from Microsoft",
                     WEBVIEW2_DOWNLOAD_URL,
                 );
+                AgentControl::link(
+                    "browser.webview2.download",
+                    "Get the WebView2 Runtime from Microsoft",
+                )
+                .protected()
+                .attach(ui, &download);
             }
         });
     });

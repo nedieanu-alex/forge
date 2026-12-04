@@ -29,6 +29,7 @@ use terminal_view::TerminalView;
 
 use crate::agent::AgentPort;
 use crate::agent::state::AgentState;
+use crate::drive::AgentControl;
 use crate::editor::{Editor, ReadOnlyReason, SaveMode, SaveOutcome, Tabs};
 use crate::theme::Theme;
 
@@ -873,7 +874,11 @@ impl IdeLayout {
             if ui.button("Save + Close").clicked() {
                 choice = CloseChoice::SaveClose;
             }
-            if ui.button("Close without saving").clicked() {
+            let discard = ui.button("Close without saving");
+            AgentControl::button("editor.close.discard", "Close without saving")
+                .protected()
+                .attach(ui, &discard);
+            if discard.clicked() {
                 choice = CloseChoice::Discard;
             }
             if ui.button("Cancel").clicked() {
@@ -934,10 +939,18 @@ impl IdeLayout {
                     .color(theme.colors.warn)
                     .size(theme.text.small),
             );
-            if ui.button("Reload").clicked() {
+            let reload = ui.button("Reload");
+            AgentControl::button("editor.conflict.reload", "Reload")
+                .protected()
+                .attach(ui, &reload);
+            if reload.clicked() {
                 choice = ConflictChoice::Reload;
             }
-            if ui.button("Overwrite").clicked() {
+            let overwrite = ui.button("Overwrite");
+            AgentControl::button("editor.conflict.overwrite", "Overwrite")
+                .protected()
+                .attach(ui, &overwrite);
+            if overwrite.clicked() {
                 choice = ConflictChoice::Overwrite;
             }
             if ui.button("Compare later").clicked() {

@@ -16,6 +16,7 @@ use super::tree::Tree;
 pub const SETTLE_MIN_S: f64 = 0.15;
 pub const SETTLE_MAX_S: f64 = 2.0;
 pub const PREPARE_PASSES: u32 = 5;
+pub const SHOT_MAX_S: f64 = 5.0;
 const ACT_REPAINT: Duration = Duration::from_millis(16);
 const WAIT_REPAINT: Duration = Duration::from_millis(100);
 
@@ -39,6 +40,7 @@ enum Phase {
     Shot {
         region: Option<Rect>,
         slot: ShotSlot,
+        deadline: f64,
     },
 }
 
@@ -212,7 +214,7 @@ impl UiDriver {
             }
             Phase::Settle { .. } => self.settle(ctx, tree, dctx, now),
             Phase::Wait { .. } => self.wait(ctx, &tree, now),
-            Phase::Shot { .. } => self.collect_shot(ctx),
+            Phase::Shot { .. } => self.collect_shot(ctx, now),
         }
     }
 
@@ -310,7 +312,11 @@ impl UiDriver {
                         .commands
                         .push(ViewportCommand::Screenshot(callback));
                 }
-                job.phase = Phase::Shot { region, slot };
+                job.phase = Phase::Shot {
+                    region,
+                    slot,
+                    deadline: now + SHOT_MAX_S,
+                };
                 return None;
             }
             UiRequest::Click {
@@ -482,12 +488,28 @@ impl UiDriver {
         }
     }
 
-    fn collect_shot(&mut self, ctx: &Context) -> Option<Answer> {
+    fn collect_shot(&mut self, ctx: &Context, now: f64) -> Option<Answer> {
         let job = self.job.as_ref()?;
-        let Phase::Shot { region, slot } = &job.phase else {
+        let Phase::Shot {
+            region,
+            slot,
+            deadline,
+        } = &job.phase
+        else {
             return None;
         };
-        let image = slot.lock().ok().and_then(|mut held| held.take())?;
+        let Some(image) = slot.lock().ok().and_then(|mut held| held.take()) else {
+            if now >= *deadline {
+                return self.finish(
+                    ctx,
+                    Err(UiError::Unavailable(format!(
+                        "the window did not deliver a screenshot within {SHOT_MAX_S} s; \
+                         use forge_ui_snapshot"
+                    ))),
+                );
+            }
+            return None;
+        };
         let image = crop(&image, *region, ctx.pixels_per_point());
         let call = job.call;
         self.shot = Some(Shot { call, image });

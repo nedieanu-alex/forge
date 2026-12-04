@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use egui::{CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, vec2};
 use forge_core::engine::{EngineKind, TokenUsage};
 
+use crate::drive::AgentControl;
 use crate::theme::{Theme, font_semibold};
 use crate::transcript::markdown::{MdDoc, estimate_height, render_markdown};
 use crate::transcript::tool_kind::{ToolKind, ordered_kinds};
@@ -300,8 +301,14 @@ fn plan_card_block(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if approved {
                         ui.label(muted("approved by you", theme, theme.text.meta));
-                    } else if ui.button("Approve").clicked() {
-                        actions.push(TranscriptAction::ApprovePlan { turn: turn_n });
+                    } else {
+                        let approve = ui.button("Approve");
+                        AgentControl::button(format!("plan.approve:{turn_n}"), "Approve")
+                            .protected()
+                            .attach(ui, &approve);
+                        if approve.clicked() {
+                            actions.push(TranscriptAction::ApprovePlan { turn: turn_n });
+                        }
                     }
                 });
             });

@@ -8,6 +8,7 @@ use forge_core::index::IndexPhase;
 use forge_core::{ProjectId, now_ms};
 
 use crate::agent::state::IndexState;
+use crate::drive::AgentControl;
 use crate::theme::{Theme, font_medium, font_regular};
 
 /// What the chip shows; one per row of the M6 plan's state list.
@@ -129,18 +130,36 @@ pub fn popup_status_line(index: &IndexState, project: Option<ProjectId>) -> Stri
     }
 }
 
-fn popup_row(ui: &mut Ui, theme: &Theme, label: &str, enabled: bool) -> bool {
+struct PopupRow<'a> {
+    agent_id: &'a str,
+    label: &'a str,
+    enabled: bool,
+    reason: &'a str,
+    people_only: bool,
+}
+
+fn popup_row(ui: &mut Ui, theme: &Theme, row: PopupRow<'_>) -> bool {
     let c = theme.colors;
     let response = ui.add_enabled(
-        enabled,
+        row.enabled,
         egui::Button::new(
-            RichText::new(label)
+            RichText::new(row.label)
                 .font(font_regular(theme.text.dense))
-                .color(if enabled { c.text_2 } else { c.text_disabled }),
+                .color(if row.enabled {
+                    c.text_2
+                } else {
+                    c.text_disabled
+                }),
         )
         .fill(Color32::TRANSPARENT)
         .stroke(Stroke::NONE),
     );
+    let control = AgentControl::menu_item(row.agent_id, row.label).enabled(row.enabled, row.reason);
+    if row.people_only {
+        control.protected().attach(ui, &response);
+    } else {
+        control.attach(ui, &response);
+    }
     response.clicked()
 }
 
@@ -192,20 +211,41 @@ pub fn show_index_chip(
             );
             ui.add_space(theme.space.s4);
             let installed = state != ChipState::OffInstall;
-            if popup_row(ui, theme, "Sync now", installed && project.is_some()) {
+            let needs_index = "install CodeGraph and open a project first";
+            let sync = PopupRow {
+                agent_id: "index.sync",
+                label: "Sync now",
+                enabled: installed && project.is_some(),
+                reason: needs_index,
+                people_only: false,
+            };
+            if popup_row(ui, theme, sync) {
                 action = Some(IndexAction::SyncNow);
                 egui::Popup::close_all(ui.ctx());
             }
-            if popup_row(ui, theme, "Re-index", installed && project.is_some()) {
+            let reindex = PopupRow {
+                agent_id: "index.reindex",
+                label: "Re-index",
+                enabled: installed && project.is_some(),
+                reason: needs_index,
+                people_only: false,
+            };
+            if popup_row(ui, theme, reindex) {
                 action = Some(IndexAction::Reindex);
                 egui::Popup::close_all(ui.ctx());
             }
-            let auto_label = if index.auto {
-                "✓ Auto-index"
-            } else {
-                "Auto-index"
+            let auto = PopupRow {
+                agent_id: "index.auto",
+                label: if index.auto {
+                    "✓ Auto-index"
+                } else {
+                    "Auto-index"
+                },
+                enabled: installed,
+                reason: "install CodeGraph first",
+                people_only: true,
             };
-            if popup_row(ui, theme, auto_label, installed) {
+            if popup_row(ui, theme, auto) {
                 action = Some(IndexAction::SetAuto(!index.auto));
                 egui::Popup::close_all(ui.ctx());
             }
@@ -220,6 +260,8 @@ pub fn show_index_chip(
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::NONE),
                 );
+                AgentControl::button("index.install.open", "Install CodeGraph…")
+                    .attach(ui, &response);
                 if response.clicked() {
                     action = Some(IndexAction::OpenInstall);
                     egui::Popup::close_all(ui.ctx());
