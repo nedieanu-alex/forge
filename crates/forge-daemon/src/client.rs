@@ -18,6 +18,7 @@ use forge_core::ipc::{
 use forge_core::ipc_browser::{BrowserRequest, BrowserResponse, BrowserServiceReply, ViewportHint};
 use forge_core::ipc_index::IndexResponse;
 use forge_core::ipc_term::{TermId, TermInfo, TermReply, TermRequest, TermSize, TermSpec};
+use forge_core::surface::{ActOutcome, ReadOutcome, SurfaceError, WaitOutcome};
 use forge_core::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic};
 use forge_paths::{DataDir, PathsError};
 use tokio::io::{BufReader, ReadHalf, WriteHalf, split};
@@ -515,6 +516,61 @@ impl Client {
         }
     }
 
+    pub async fn act(
+        &self,
+        cap: Option<McpCap>,
+        action: &str,
+        input: serde_json::Value,
+    ) -> Result<Result<ActOutcome, SurfaceError>, ClientError> {
+        let action = action.to_owned();
+        match self.request(Request::Act { cap, action, input }).await? {
+            Reply::Act { result } => Ok(result),
+            other => unexpected(other),
+        }
+    }
+
+    pub async fn read(
+        &self,
+        cap: Option<McpCap>,
+        resource: &str,
+        params: serde_json::Value,
+    ) -> Result<Result<ReadOutcome, SurfaceError>, ClientError> {
+        let resource = resource.to_owned();
+        match self
+            .request(Request::Read {
+                cap,
+                resource,
+                params,
+            })
+            .await?
+        {
+            Reply::Read { result } => Ok(result),
+            other => unexpected(other),
+        }
+    }
+
+    pub async fn wait(
+        &self,
+        cap: Option<McpCap>,
+        topics: Vec<String>,
+        session: Option<SessionId>,
+        budget_s: u32,
+    ) -> Result<Result<WaitOutcome, SurfaceError>, ClientError> {
+        let req = Request::Wait {
+            cap,
+            topics,
+            session,
+            budget_s,
+        };
+        match self
+            .request_with_timeout(req, wait_timeout(budget_s))
+            .await?
+        {
+            Reply::Waited { result } => Ok(result),
+            other => unexpected(other),
+        }
+    }
+
     /// The next ephemeral browser push of any browser subscription.
     pub async fn next_browser_event(&mut self) -> Result<(SubId, TabId, BrowserPush), ClientError> {
         self.browser_events
@@ -664,6 +720,10 @@ impl Client {
             }
         }
     }
+}
+
+pub fn wait_timeout(budget_s: u32) -> Duration {
+    REQUEST_TIMEOUT.max(crate::surface_wire::wait_budget(budget_s) + Duration::from_secs(10))
 }
 
 fn unexpected<T, R: std::fmt::Debug>(reply: R) -> Result<T, ClientError> {

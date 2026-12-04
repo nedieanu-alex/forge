@@ -43,16 +43,16 @@ const HELLO_MAX_FRAME: usize = 4096;
 /// Most connections allowed to sit in the handshake at once; more are dropped unanswered.
 const MAX_PRE_HELLO: u32 = 32;
 
-struct Shared {
-    hub: Arc<EventHub>,
+pub(crate) struct Shared {
+    pub(crate) hub: Arc<EventHub>,
     turns: TurnService,
     heads: forge_hydra::HeadService,
-    caps: Arc<McpCaps>,
+    pub(crate) caps: Arc<McpCaps>,
     repo: RepoService,
     terminals: Terminals,
     index: forge_index::IndexService,
     browser: BrowserServices,
-    store: Arc<dyn Store>,
+    pub(crate) store: Arc<dyn Store>,
     data: forge_paths::DataDir,
     /// Whether the model catalogue may be fetched (the real daemon only).
     model_lists_online: bool,
@@ -75,7 +75,7 @@ struct ConnectionSubs {
     handles: HashMap<SubId, AbortHandle>,
 }
 
-struct ConnectionState {
+pub(crate) struct ConnectionState {
     subs: Mutex<ConnectionSubs>,
     next_sub: AtomicU64,
 }
@@ -584,7 +584,7 @@ async fn handle_one_request(
     }
 }
 
-enum PendingStream {
+pub(crate) enum PendingStream {
     Events {
         sub: SubId,
         subscription: crate::hub::Subscription,
@@ -605,9 +605,9 @@ enum PendingStream {
     },
 }
 
-type Pending = Option<PendingStream>;
+pub(crate) type Pending = Option<PendingStream>;
 
-async fn handle_request(
+pub(crate) async fn handle_request(
     shared: &Shared,
     connection: &ConnectionState,
     req: Request,
@@ -852,22 +852,25 @@ async fn handle_request(
             }?;
             Ok((Reply::Heads { reply }, None))
         }
-        Request::Act { .. } => Ok((
-            Reply::Act {
-                result: Err(forge_core::surface::catalogue::unavailable("forge_do")),
-            },
+        Request::Act { cap, action, input } => Ok((
+            crate::surface_wire::act(shared, connection, cap, &action, input).await,
             None,
         )),
-        Request::Read { .. } => Ok((
-            Reply::Read {
-                result: Err(forge_core::surface::catalogue::unavailable("forge_read")),
-            },
+        Request::Read {
+            cap,
+            resource,
+            params,
+        } => Ok((
+            crate::surface_wire::read(shared, connection, cap, &resource, params).await,
             None,
         )),
-        Request::Wait { .. } => Ok((
-            Reply::Waited {
-                result: Err(forge_core::surface::catalogue::unavailable("forge_wait")),
-            },
+        Request::Wait {
+            cap,
+            topics,
+            session,
+            budget_s,
+        } => Ok((
+            crate::surface_wire::wait(shared, cap, &topics, session, budget_s).await,
             None,
         )),
     }
