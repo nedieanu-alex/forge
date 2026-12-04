@@ -6,7 +6,7 @@ expression: msgs
   {
     "t": "hello",
     "token": "sample-token",
-    "protocol": 15,
+    "protocol": 16,
     "client": "test"
   },
   {
@@ -265,6 +265,43 @@ expression: msgs
       ],
       "session": 7,
       "budget_s": 30
+    }
+  },
+  {
+    "t": "request",
+    "id": 26,
+    "req": {
+      "op": "ui",
+      "cap": null,
+      "request": {
+        "ui": "click",
+        "target": "composer.send",
+        "double": false,
+        "secondary": false
+      }
+    }
+  },
+  {
+    "t": "request",
+    "id": 27,
+    "req": {
+      "op": "ui_host"
+    }
+  },
+  {
+    "t": "request",
+    "id": 28,
+    "req": {
+      "op": "ui_answer",
+      "call": 5,
+      "result": {
+        "Err": {
+          "ui_error": "protected",
+          "detail": {
+            "what": "title.window.close"
+          }
+        }
+      }
     }
   }
 ]

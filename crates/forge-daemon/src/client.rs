@@ -788,7 +788,7 @@ async fn read_loop(
                     break;
                 }
             }
-            Ok(ServerMsg::Welcome { .. }) => {}
+            Ok(ServerMsg::UiCall { .. } | ServerMsg::Welcome { .. }) => {}
         }
     }
     // Dropping the senders wakes every waiting request with "connection closed".

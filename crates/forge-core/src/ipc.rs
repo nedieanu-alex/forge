@@ -17,10 +17,11 @@ use crate::ipc_index::IndexResponse;
 use crate::ipc_repo::{RepoReply, RepoRequest};
 use crate::ipc_term::{TermBytes, TermId, TermReply, TermRequest};
 use crate::surface::{ActOutcome, ReadOutcome, SurfaceError, WaitOutcome};
+use crate::ui_drive::{UiCall, UiError, UiReply, UiRequest};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 15;
+pub const PROTOCOL_VERSION: u32 = 16;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -228,6 +229,15 @@ pub enum Request {
         session: Option<SessionId>,
         budget_s: u32,
     },
+    Ui {
+        cap: Option<McpCap>,
+        request: UiRequest,
+    },
+    UiHost,
+    UiAnswer {
+        call: u64,
+        result: Result<UiReply, UiError>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +274,11 @@ pub enum ServerMsg {
         sub: SubId,
         tab: TabId,
         push: BrowserPush,
+    },
+    UiCall {
+        sub: SubId,
+        call: u64,
+        request: UiCall,
     },
     Bye {
         reason: IpcError,
@@ -339,6 +354,13 @@ pub enum Reply {
     Waited {
         result: Result<WaitOutcome, SurfaceError>,
     },
+    Ui {
+        result: Result<UiReply, UiError>,
+    },
+    UiHosting {
+        sub: SubId,
+    },
+    UiAnswered,
 }
 
 fn switch_on() -> bool {
@@ -438,6 +460,10 @@ mod tests {
             checkpoint: Some(1),
             settings: SessionSettings::default(),
         }
+    }
+
+    fn ui_target(s: &str) -> crate::ui_drive::UiTarget {
+        s.parse().unwrap_or_else(|_| unreachable!())
     }
 
     fn agent(id: &str) -> AgentId {
@@ -677,6 +703,30 @@ mod tests {
                     budget_s: 30,
                 },
             },
+            ClientMsg::Request {
+                id: 26,
+                req: Request::Ui {
+                    cap: None,
+                    request: crate::ui_drive::UiRequest::Click {
+                        target: ui_target("composer.send"),
+                        double: false,
+                        secondary: false,
+                    },
+                },
+            },
+            ClientMsg::Request {
+                id: 27,
+                req: Request::UiHost,
+            },
+            ClientMsg::Request {
+                id: 28,
+                req: Request::UiAnswer {
+                    call: 5,
+                    result: Err(crate::ui_drive::UiError::Protected {
+                        what: "title.window.close".into(),
+                    }),
+                },
+            },
         ];
         insta::assert_json_snapshot!(msgs);
     }
@@ -900,6 +950,35 @@ mod tests {
                     }),
                 }),
             },
+            ServerMsg::Response {
+                id: 23,
+                result: Ok(Reply::Ui {
+                    result: Ok(crate::ui_drive::UiReply::Shot {
+                        png: vec![137, 80, 78, 71],
+                        width: 2,
+                        height: 1,
+                    }),
+                }),
+            },
+            ServerMsg::Response {
+                id: 24,
+                result: Ok(Reply::UiHosting { sub: 4 }),
+            },
+            ServerMsg::Response {
+                id: 25,
+                result: Ok(Reply::UiAnswered),
+            },
+            ServerMsg::UiCall {
+                sub: 4,
+                call: 5,
+                request: crate::ui_drive::UiCall {
+                    project: Some(ProjectId(1)),
+                    request: crate::ui_drive::UiRequest::WaitFor {
+                        condition: crate::ui_drive::UiCondition::Gone(ui_target("n3")),
+                        timeout_s: 10,
+                    },
+                },
+            },
         ];
         insta::assert_json_snapshot!(msgs);
     }
@@ -952,5 +1031,67 @@ mod tests {
         };
         let line = serde_json::to_string(&heads).unwrap();
         assert_eq!(serde_json::from_str::<ServerMsg>(&line).unwrap(), heads);
+    }
+
+    #[test]
+    fn ui_messages_cross_the_wire() {
+        let call = crate::ui_drive::UiCall {
+            project: Some(ProjectId(2)),
+            request: crate::ui_drive::UiRequest::Type {
+                target: Some(ui_target("composer")),
+                text: "hi".into(),
+                submit: false,
+            },
+        };
+        let client = [
+            ClientMsg::Request {
+                id: 1,
+                req: Request::Ui {
+                    cap: None,
+                    request: call.request.clone(),
+                },
+            },
+            ClientMsg::Request {
+                id: 2,
+                req: Request::UiHost,
+            },
+            ClientMsg::Request {
+                id: 3,
+                req: Request::UiAnswer {
+                    call: 9,
+                    result: Err(crate::ui_drive::UiError::NoWindow),
+                },
+            },
+        ];
+        for msg in client {
+            let line = serde_json::to_string(&msg).unwrap();
+            assert!(!line.contains('\n'));
+            assert_eq!(serde_json::from_str::<ClientMsg>(&line).unwrap(), msg);
+        }
+        let server = [
+            ServerMsg::UiCall {
+                sub: 1,
+                call: 9,
+                request: call,
+            },
+            ServerMsg::Response {
+                id: 1,
+                result: Ok(Reply::Ui {
+                    result: Err(crate::ui_drive::UiError::TakenOver),
+                }),
+            },
+            ServerMsg::Response {
+                id: 2,
+                result: Ok(Reply::UiHosting { sub: 1 }),
+            },
+            ServerMsg::Response {
+                id: 3,
+                result: Ok(Reply::UiAnswered),
+            },
+        ];
+        for msg in server {
+            let line = serde_json::to_string(&msg).unwrap();
+            assert_eq!(serde_json::from_str::<ServerMsg>(&line).unwrap(), msg);
+        }
     }
 }

@@ -1,0 +1,18 @@
+---
+source: crates/forge-core/src/ui_drive.rs
+expression: "texts.join(\"\\n\")"
+---
+no_window: the Forge window is not open. Open Forge to use forge_ui tools.
+other_project: the Forge window shows project 3, not this session's project. Switch the window to this project, then retry.
+stale_ref: n12 is from an older snapshot. Call forge_ui_snapshot again and use the new refs.
+not_found: nothing matches `composer.snd`. Closest: composer.send, composer.stop. Call forge_ui_snapshot to list what is on screen.
+protected: `title.window.close` is a protected control (window, approval or security). Ask the person to use it.
+disabled: `composer.send` is disabled: the composer is empty. Fix the cause or pick another control.
+covered_by_webview: `browser.page` is under a web view, so a click would land on the page. Use the browser tools for page content.
+not_visible: Forge did not answer; it may be minimised. Ask the person to restore the window, then retry.
+taken_over: the person used the mouse or keyboard, so the agent stopped driving. Ask before you continue.
+busy: another forge_ui call is still running. Wait for it to finish, then retry.
+not_allowed: ui access is off for this project
+timeout: the condition was not met after 10000 ms. Take a snapshot to see the current state.
+unavailable: screenshots need a window
+bad_input: text is longer than 4096 characters

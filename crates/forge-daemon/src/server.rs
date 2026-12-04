@@ -873,6 +873,17 @@ pub(crate) async fn handle_request(
             crate::surface_wire::wait(shared, cap, &topics, session, budget_s).await,
             None,
         )),
+        Request::Ui { .. } => Ok((
+            Reply::Ui {
+                result: Err(forge_core::ui_drive::UiError::NoWindow),
+            },
+            None,
+        )),
+        Request::UiHost => Err(ipc_error(
+            IpcErrorCode::BadRequest,
+            "the window driver link is not available yet",
+        )),
+        Request::UiAnswer { .. } => Ok((Reply::UiAnswered, None)),
     }
 }
 
