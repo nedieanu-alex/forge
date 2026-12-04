@@ -5,6 +5,7 @@ use forge_core::browser::{BrowserCall, BrowserError, BrowserReply};
 use forge_core::hydra::{HeadCall, HeadReply, McpScope, WaitHeads};
 use forge_core::index::{ExploreTool, IndexCall, IndexError, IndexReply};
 use forge_core::surface::{ActOutcome, ReadOutcome, SurfaceError, WaitOutcome};
+use forge_core::ui_drive::{UiError, UiReply, UiRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -43,6 +44,18 @@ pub trait ToolBackend: Send {
             Err(ToolError::new(
                 "browser tools are not available on this backend",
             ))
+        })
+    }
+
+    fn ui<'a>(
+        &'a self,
+        request: UiRequest,
+    ) -> BoxFuture<'a, Result<Result<UiReply, UiError>, ToolError>> {
+        let _ = request;
+        Box::pin(async {
+            Ok(Err(UiError::Unavailable(
+                "forge_ui tools are not available on this backend".into(),
+            )))
         })
     }
 
@@ -132,6 +145,15 @@ pub async fn tools_list<B: ToolBackend>(backend: &B) -> Result<Value, ToolError>
         .filter(|name| name.starts_with("browser_"))
     {
         if let Some(schema) = crate::browser_tools::browser_tool_schema(name) {
+            tools.push(schema);
+        }
+    }
+    for name in scope
+        .tool_names()
+        .into_iter()
+        .filter(|name| name.starts_with("forge_ui_"))
+    {
+        if let Some(schema) = crate::ui_tools::ui_tool_schema(name) {
             tools.push(schema);
         }
     }

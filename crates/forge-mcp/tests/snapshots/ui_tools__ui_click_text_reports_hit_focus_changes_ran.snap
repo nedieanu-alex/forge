@@ -1,0 +1,13 @@
+---
+source: crates/forge-mcp/tests/ui_tools.rs
+expression: text
+---
+click title.browser.mine → hit [n41] "title bar drag area", not the target
+focus: none
+changes:
+  + button "Back" [browser.back]
+  ~ switch "Code" selected
+  … 3 more
+notices: notice.saved: Saved
+ran: browser.open (declared: browser.open)
+settled in 180 ms

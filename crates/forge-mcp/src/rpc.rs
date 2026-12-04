@@ -191,6 +191,9 @@ async fn tool_call_result<B: ToolBackend>(
     if forge_core::hydra::ENTRY_TOOLS.contains(&name) {
         return Ok(crate::entry_tools::call(name, arguments, backend, config.max_wait_s).await);
     }
+    if name.starts_with("forge_ui_") {
+        return Ok(ui_call(name, arguments, backend).await);
+    }
     if name.starts_with("browser_") {
         let call = match crate::browser_call_from_tool(name, arguments) {
             Ok(call) => call,
@@ -233,6 +236,29 @@ async fn tool_call_result<B: ToolBackend>(
     match forward(call, backend).await {
         Ok(text) => Ok(tool_success(&text)),
         Err(err) => Ok(tool_error(err.message())),
+    }
+}
+
+async fn ui_call<B: ToolBackend>(name: &str, arguments: Value, backend: &B) -> Value {
+    let access = backend.scope().ui_access();
+    if !access.tool_names().contains(&name) {
+        return tool_error(&format!("unknown tool {name:?}"));
+    }
+    let request = match crate::ui_request_from_tool(name, arguments) {
+        Ok(request) => request,
+        Err(err) => return tool_error(err.message()),
+    };
+    if let Err(err) = request.validate() {
+        return crate::ui_error_value(&err);
+    }
+    if !forge_core::ui_drive::ui_allows(access, &request) {
+        return tool_error("ui access does not permit this call");
+    }
+    let step = crate::ui_tools::ui_step_text(&request);
+    match backend.ui(request).await {
+        Ok(Ok(reply)) => crate::ui_reply_value(&step, &reply),
+        Ok(Err(err)) => crate::ui_error_value(&err),
+        Err(err) => tool_error(err.message()),
     }
 }
 

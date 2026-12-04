@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use forge_core::browser::{BrowserAccess, BrowserCall, BrowserError, BrowserReply};
-use forge_core::hydra::{HeadCall, HeadReply, HeadsView, McpScope, builtin_recipes};
+use forge_core::hydra::{HeadCall, HeadReply, HeadsView, McpScope, UiAccess, builtin_recipes};
 use forge_core::index::{IndexCall, IndexError, IndexReply};
 use forge_mcp::{BoxFuture, ToolBackend, ToolError, tools_list};
 
@@ -56,6 +56,20 @@ async fn tools_list_fits_the_token_budget_for_every_turn_kind() {
             McpScope::heads_and_index()
                 .with_build(true)
                 .with_browser(BrowserAccess::Full),
+        ),
+        (
+            "build + ui-read",
+            McpScope::index_only()
+                .with_build(true)
+                .with_browser(BrowserAccess::Full)
+                .with_ui(UiAccess::Read),
+        ),
+        (
+            "build + ui-drive",
+            McpScope::index_only()
+                .with_build(true)
+                .with_browser(BrowserAccess::Full)
+                .with_ui(UiAccess::Drive),
         ),
     ];
     for (kind, scope) in kinds {
