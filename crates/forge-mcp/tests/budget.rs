@@ -71,6 +71,13 @@ async fn tools_list_fits_the_token_budget_for_every_turn_kind() {
                 .with_browser(BrowserAccess::Full)
                 .with_ui(UiAccess::Drive),
         ),
+        (
+            "pair-lead build + ui-drive",
+            McpScope::heads_and_index()
+                .with_build(true)
+                .with_browser(BrowserAccess::Full)
+                .with_ui(UiAccess::Drive),
+        ),
     ];
     for (kind, scope) in kinds {
         let list = tools_list(&Scoped(scope)).await.expect("tools/list");
