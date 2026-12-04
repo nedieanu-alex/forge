@@ -108,7 +108,7 @@ impl McpAttach {
             "--cap".to_owned(),
             self.cap.as_str().to_owned(),
             "--tool-groups".to_owned(),
-            self.scope.as_tool_groups().to_owned(),
+            self.scope.as_tool_groups(),
             "--max-wait-s".to_owned(),
             self.max_wait_s.to_string(),
         ]

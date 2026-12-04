@@ -818,7 +818,8 @@ impl TurnService {
         } else {
             McpScope::index_only()
         }
-        .with_browser(browser_access);
+        .with_browser(browser_access)
+        .with_build(start.mode == AgentMode::Build);
         let engine_mcp = if is_acp {
             McpMode::AcpSession
         } else {

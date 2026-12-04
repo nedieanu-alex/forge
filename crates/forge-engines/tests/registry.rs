@@ -517,7 +517,7 @@ const HEAD_TOOLS: [&str; 7] = [
 
 fn scoped_tools(scope: McpScope) -> Vec<&'static str> {
     let mut tools = Vec::new();
-    if scope == McpScope::heads_and_index() {
+    if scope.allows_heads() {
         tools.extend(HEAD_TOOLS);
     }
     tools.push("codegraph_explore");
@@ -528,6 +528,10 @@ fn scoped_tools(scope: McpScope) -> Vec<&'static str> {
 fn claude_mcp_launch_allows_only_scoped_forge_tools() {
     for (mode, scope) in [
         (TurnMode::Build, McpScope::heads_and_index()),
+        (
+            TurnMode::Build,
+            McpScope::heads_and_index().with_build(true),
+        ),
         (TurnMode::Build, McpScope::index_only()),
         (TurnMode::ReadOnly, McpScope::index_only()),
     ] {
