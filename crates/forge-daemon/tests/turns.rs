@@ -1191,7 +1191,7 @@ async fn rewind_restores_files_and_next_prompt_notes_it() {
         requests[1]
             .1
             .prompt
-            .starts_with("forge note: files were rewound to checkpoint 0."),
+            .contains("\n\nforge note: files were rewound to checkpoint 0."),
         "{}",
         requests[1].1.prompt
     );

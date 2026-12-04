@@ -848,6 +848,38 @@ impl TurnService {
                 scope,
                 max_wait_s: config.max_wait_s,
             });
+        let prompt = if mcp.is_some() {
+            let project_id = row.session.project;
+            let project_name = blocking(&self.inner.store, move |s| {
+                s.projects().map(|projects| {
+                    projects
+                        .into_iter()
+                        .find(|p| p.id == project_id)
+                        .map(|p| p.name)
+                })
+            })
+            .await?
+            .unwrap_or_default();
+            let engine_label = match policy.model.as_ref() {
+                Some(model) => format!("{} {}", engine_name.to_lowercase(), model.as_str()),
+                None => engine_name.to_lowercase(),
+            };
+            let primer = forge_core::surface::primer(&forge_core::surface::PrimerFacts {
+                project: &project_name,
+                project_id,
+                session: start.session,
+                mode: start.mode,
+                engine: &engine_label,
+                context_tokens: turns.last().and_then(|last| last.input_tokens),
+            });
+            format!(
+                "{primer}
+
+{prompt}"
+            )
+        } else {
+            prompt
+        };
         let request = TurnRequest {
             prompt,
             model: policy.model.as_ref().map(|m| m.as_str().to_owned()),
