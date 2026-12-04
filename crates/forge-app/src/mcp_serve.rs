@@ -3,10 +3,12 @@
 use std::process::ExitCode;
 
 use anyhow::Context as _;
+use forge_core::SessionId;
 use forge_core::browser::{BrowserCall, BrowserError, BrowserReply};
 use forge_core::hydra::{HeadCall, HeadReply, McpCap, McpScope};
 use forge_core::index::{IndexCall, IndexError, IndexReply};
 use forge_core::ipc_browser::BrowserRequest;
+use forge_core::surface::{ActOutcome, ReadOutcome, SurfaceError, WaitOutcome};
 use forge_daemon::client::Client;
 use forge_mcp::{BoxFuture, ServerConfig, ToolBackend, ToolError};
 use forge_paths::DataDir;
@@ -109,6 +111,46 @@ impl ToolBackend for DaemonBackend {
                     )),
                     Err(err) => Ok(Err(err)),
                 })
+        })
+    }
+
+    fn act<'a>(
+        &'a self,
+        action: String,
+        input: serde_json::Value,
+    ) -> BoxFuture<'a, Result<Result<ActOutcome, SurfaceError>, ToolError>> {
+        Box::pin(async move {
+            self.client
+                .act(Some(self.cap.clone()), &action, input)
+                .await
+                .map_err(|err| ToolError::new(err.to_string()))
+        })
+    }
+
+    fn read<'a>(
+        &'a self,
+        resource: String,
+        params: serde_json::Value,
+    ) -> BoxFuture<'a, Result<Result<ReadOutcome, SurfaceError>, ToolError>> {
+        Box::pin(async move {
+            self.client
+                .read(Some(self.cap.clone()), &resource, params)
+                .await
+                .map_err(|err| ToolError::new(err.to_string()))
+        })
+    }
+
+    fn wait<'a>(
+        &'a self,
+        topics: Vec<String>,
+        session: Option<SessionId>,
+        budget_s: u32,
+    ) -> BoxFuture<'a, Result<Result<WaitOutcome, SurfaceError>, ToolError>> {
+        Box::pin(async move {
+            self.client
+                .wait(Some(self.cap.clone()), topics, session, budget_s)
+                .await
+                .map_err(|err| ToolError::new(err.to_string()))
         })
     }
 }
