@@ -1,0 +1,8 @@
+---
+source: crates/forge-mcp/tests/entry.rs
+expression: text
+---
+error bad_input · `session.create`: unknown field `titel`
+valid: project
+example: forge_do("session.create", {})
+next: did you mean `project`?

@@ -1,0 +1,7 @@
+---
+source: crates/forge-mcp/tests/entry.rs
+expression: text
+---
+[1] sessions · rev 7
+[2] error not_allowed · Plan and Ask turns only read; ask the user to switch to Build
+(step 3 not run)

@@ -899,6 +899,7 @@ impl McpScope {
         if self.allows_index() {
             names.push("codegraph_explore");
         }
+        names.extend(ENTRY_TOOLS);
         names.extend(self.browser.tool_names());
         names.extend(self.ui.tool_names());
         names

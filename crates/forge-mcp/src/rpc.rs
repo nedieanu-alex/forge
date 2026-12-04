@@ -188,6 +188,9 @@ async fn tool_call_result<B: ToolBackend>(
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    if forge_core::hydra::ENTRY_TOOLS.contains(&name) {
+        return Ok(crate::entry_tools::call(name, arguments, backend, config.max_wait_s).await);
+    }
     if name.starts_with("browser_") {
         let call = match crate::browser_call_from_tool(name, arguments) {
             Ok(call) => call,
@@ -238,14 +241,14 @@ async fn forward<B: ToolBackend>(call: HeadCall, backend: &B) -> Result<String, 
     tools::reply_text(&reply)
 }
 
-fn tool_success(text: &str) -> Value {
+pub(crate) fn tool_success(text: &str) -> Value {
     json!({
         "content": [{"type": "text", "text": text}],
         "isError": false,
     })
 }
 
-fn tool_error(message: &str) -> Value {
+pub(crate) fn tool_error(message: &str) -> Value {
     json!({
         "content": [{"type": "text", "text": message}],
         "isError": true,

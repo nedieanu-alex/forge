@@ -1,10 +1,14 @@
 use std::pin::Pin;
 
+use forge_core::SessionId;
 use forge_core::browser::{BrowserCall, BrowserError, BrowserReply};
 use forge_core::hydra::{HeadCall, HeadReply, McpScope, WaitHeads};
 use forge_core::index::{ExploreTool, IndexCall, IndexError, IndexReply};
+use forge_core::surface::{ActOutcome, ReadOutcome, SurfaceError, WaitOutcome};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+const NOT_ON_BACKEND: &str = "forge_find/read/do/wait are not available on this backend";
 
 /// Default `subagent_wait` budget in seconds.
 pub const DEFAULT_WAIT_BUDGET_S: u32 = 45;
@@ -40,6 +44,34 @@ pub trait ToolBackend: Send {
                 "browser tools are not available on this backend",
             ))
         })
+    }
+
+    fn act<'a>(
+        &'a self,
+        action: String,
+        input: Value,
+    ) -> BoxFuture<'a, Result<Result<ActOutcome, SurfaceError>, ToolError>> {
+        let _ = (action, input);
+        Box::pin(async { Err(ToolError::new(NOT_ON_BACKEND)) })
+    }
+
+    fn read<'a>(
+        &'a self,
+        resource: String,
+        params: Value,
+    ) -> BoxFuture<'a, Result<Result<ReadOutcome, SurfaceError>, ToolError>> {
+        let _ = (resource, params);
+        Box::pin(async { Err(ToolError::new(NOT_ON_BACKEND)) })
+    }
+
+    fn wait<'a>(
+        &'a self,
+        topics: Vec<String>,
+        session: Option<SessionId>,
+        budget_s: u32,
+    ) -> BoxFuture<'a, Result<Result<WaitOutcome, SurfaceError>, ToolError>> {
+        let _ = (topics, session, budget_s);
+        Box::pin(async { Err(ToolError::new(NOT_ON_BACKEND)) })
     }
 }
 
@@ -93,6 +125,7 @@ pub async fn tools_list<B: ToolBackend>(backend: &B) -> Result<Value, ToolError>
     if scope.allows_index() {
         tools.push(explore_tool_schema(&backend.explore_tool()));
     }
+    tools.extend(crate::entry_tools::schemas());
     for name in scope
         .tool_names()
         .into_iter()
@@ -301,7 +334,7 @@ pub fn index_error_text(error: &IndexError) -> String {
     }
 }
 
-fn parse_args<T: for<'de> Deserialize<'de>>(arguments: Value) -> Result<T, ToolError> {
+pub(crate) fn parse_args<T: for<'de> Deserialize<'de>>(arguments: Value) -> Result<T, ToolError> {
     serde_json::from_value(arguments)
         .map_err(|err| ToolError::new(format!("invalid tool arguments: {err}")))
 }
