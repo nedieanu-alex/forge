@@ -63,6 +63,7 @@ pub(crate) struct TabState {
     pub(crate) steer_read_at: Option<forge_core::UnixMs>,
     pub(crate) user_drove: bool,
     pub(crate) recording: Option<Recorder>,
+    pub(crate) closed: Option<&'static str>,
 }
 
 impl TabState {
@@ -92,6 +93,7 @@ impl TabState {
             steer_read_at: None,
             user_drove: false,
             recording: None,
+            closed: None,
         }
     }
 
@@ -175,6 +177,7 @@ pub(crate) struct TabHandle {
     pub(crate) state: Mutex<TabState>,
     pub(crate) action_lock: tokio::sync::Mutex<()>,
     pub(crate) control_notify: Notify,
+    pub(crate) closed_notify: Notify,
     pub(crate) redactor: Arc<Redactor>,
 }
 
@@ -197,12 +200,28 @@ impl TabHandle {
             state: Mutex::new(TabState::new(owner)),
             action_lock: tokio::sync::Mutex::new(()),
             control_notify: Notify::new(),
+            closed_notify: Notify::new(),
             redactor: Redactor::new(),
         }
     }
 
     pub(crate) fn page_snapshot(&self) -> BrowserPush {
         lock(&self.state).page_push()
+    }
+
+    pub(crate) fn mark_closed(&self, why: &'static str) {
+        lock(&self.state).closed = Some(why);
+        self.closed_notify.notify_waiters();
+    }
+
+    pub(crate) async fn closed(&self) -> &'static str {
+        loop {
+            let notified = self.closed_notify.notified();
+            if let Some(why) = lock(&self.state).closed {
+                return why;
+            }
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(50), notified).await;
+        }
     }
 
     pub(crate) fn invalidate_refs_after_user_drive(&self) {

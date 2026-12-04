@@ -433,6 +433,122 @@ async fn agent_tab_opens_a_window_view_in_its_own_profile_and_attaches_to_it() {
 }
 
 #[tokio::test]
+async fn agent_and_user_close_the_agents_tab_through_close_view_only() {
+    let (fake, services, project, _root) = views_harness("agent-close");
+    let mut window = services.host_views();
+    let (pushes_tx, mut pushes) = tokio::sync::mpsc::unbounded_channel();
+    let window_fake = fake.clone();
+    tokio::spawn(async move {
+        let mut views = 0;
+        while let Some(push) = window.recv().await {
+            if matches!(push, BrowserPush::OpenView { .. }) {
+                views += 1;
+                let target = format!("view-{views}");
+                answer_view(&window_fake, &push, &target, &target);
+            }
+            if pushes_tx.send(push).is_err() {
+                break;
+            }
+        }
+    });
+    let mut next_push = async move || {
+        tokio::time::timeout(Duration::from_secs(5), pushes.recv())
+            .await
+            .expect("a window push")
+            .expect("window open")
+    };
+
+    navigate(&services, project, BrowserAccess::ReadOnly).await;
+    let BrowserPush::OpenView { tab, .. } = next_push().await else {
+        panic!("expected OpenView");
+    };
+    let reply = services
+        .agent_call(project, caller(BrowserAccess::ReadOnly), BrowserCall::Close)
+        .await
+        .expect("browser_close");
+    assert!(matches!(
+        reply,
+        forge_core::browser::BrowserReply::Text { .. }
+    ));
+    assert_eq!(next_push().await, BrowserPush::CloseView { tab });
+    assert!(services.view(project).await.expect("view").tabs.is_empty());
+    services
+        .agent_call(project, caller(BrowserAccess::ReadOnly), BrowserCall::Close)
+        .await
+        .expect("closing twice is quiet");
+
+    navigate(&services, project, BrowserAccess::Full).await;
+    let BrowserPush::OpenView { tab, .. } = next_push().await else {
+        panic!("expected OpenView");
+    };
+    services
+        .control(tab, forge_core::browser::ControlCmd::Stop)
+        .await
+        .expect("stop");
+    services.close_tab(tab).await.expect("the user closes it");
+    assert_eq!(next_push().await, BrowserPush::CloseView { tab });
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call.method, "Target.closeTarget" | "Browser.close")),
+        "WebView2 tabs close through CloseView only (D153)"
+    );
+}
+
+#[tokio::test]
+async fn a_turn_end_closes_the_agents_tab_through_close_view() {
+    let data = data_dir("turn-end-close");
+    let store: Arc<dyn Store> = Arc::new(SqliteStore::open(&data.db_path()).expect("store"));
+    let project_root = root("turn-end-close");
+    let project = store
+        .upsert_project(&project_root, "turn-end-close")
+        .expect("project")
+        .id;
+    let session = store.create_session(project, "agent").expect("session").id;
+    let fake = Arc::new(FakeCdp::new());
+    let hub = Arc::new(EventHub::new(store.clone(), 16));
+    let services = BrowserServices::new(
+        store,
+        hub,
+        Some(Arc::new(ViewsFactory { fake: fake.clone() })),
+    );
+    let (endings, rx) = tokio::sync::broadcast::channel(4);
+    services.close_tabs_after_turns(rx);
+    let mut window = services.host_views();
+    let window_fake = fake.clone();
+    let opened = tokio::spawn(async move {
+        let push = window.recv().await.expect("OpenView push");
+        answer_view(&window_fake, &push, "turn-view", "turn-view");
+        let BrowserPush::OpenView { tab, .. } = push else {
+            panic!("expected OpenView");
+        };
+        (tab, window)
+    });
+    services
+        .agent_call(
+            project,
+            Caller::Agent {
+                session,
+                access: BrowserAccess::Full,
+            },
+            BrowserCall::Navigate {
+                url: url("https://example.com/"),
+            },
+        )
+        .await
+        .expect("navigate");
+    let (tab, mut window) = opened.await.expect("window task");
+
+    endings.send(session).expect("turn ended");
+    let closed = tokio::time::timeout(Duration::from_secs(5), window.recv())
+        .await
+        .expect("the turn end closes the view");
+    assert_eq!(closed, Some(BrowserPush::CloseView { tab }));
+    assert!(services.view(project).await.expect("view").tabs.is_empty());
+}
+
+#[tokio::test]
 async fn browser_tools_without_a_window_say_open_forge() {
     let (fake, services, project, _root) = views_harness("no-window");
     let call = || {

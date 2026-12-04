@@ -169,6 +169,9 @@ mod tests {
             BrowserRequest::AgentCall {
                 call: Box::new(BrowserCall::Click { target }),
             },
+            BrowserRequest::AgentCall {
+                call: Box::new(BrowserCall::Close),
+            },
             BrowserRequest::Control {
                 tab: TabId(4),
                 cmd: ControlCmd::TakeOver,

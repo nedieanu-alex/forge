@@ -212,6 +212,7 @@ pub async fn serve_locked(
         Arc::clone(&hub),
         config.browser_factory.clone(),
     );
+    browser.close_tabs_after_turns(turns.session_turn_endings());
     let shared = Arc::new(Shared {
         hub,
         turns,

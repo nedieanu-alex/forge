@@ -1070,3 +1070,281 @@ async fn an_ended_session_loses_its_tab_and_only_its_own_profile_folder() {
     service.end_session(SessionId(99)).await;
     assert!(other.exists());
 }
+
+fn closed_tabs(views: &FakeViews) -> Vec<TabId> {
+    views
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            FakeViewEvent::Closed { tab } => Some(tab),
+            FakeViewEvent::Opened { .. } => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_user_closes_the_agents_tab_in_every_control_state() {
+    for cmd in [
+        None,
+        Some(ControlCmd::Pause),
+        Some(ControlCmd::TakeOver),
+        Some(ControlCmd::Stop),
+    ] {
+        let (_temp, fake, service, views) = fake_service_with_views(false);
+        fake.respond_for("Accessibility.getFullAXTree", snapshot_nodes());
+        service
+            .call(
+                caller(),
+                BrowserCall::Navigate {
+                    url: url("https://example.com"),
+                },
+            )
+            .await
+            .expect("agent tab");
+        let tab = service.view().tabs[0].id;
+        if let Some(cmd) = cmd {
+            service.control(tab, cmd).expect("control");
+        }
+
+        service.close_tab(tab).await.expect("the user closes it");
+        assert!(service.view().tabs.is_empty(), "{cmd:?}");
+        assert_eq!(closed_tabs(&views), vec![tab], "{cmd:?}");
+
+        let err = service
+            .call(caller(), BrowserCall::Snapshot)
+            .await
+            .expect_err("the closed tab is not silently reopened");
+        if cmd == Some(ControlCmd::Stop) {
+            assert_eq!(
+                err,
+                BrowserError::Stopped,
+                "closing keeps Stop's revocation"
+            );
+            continue;
+        }
+        let text = err.to_string();
+        assert!(
+            text.contains("user closed") && text.contains("browser_navigate"),
+            "{cmd:?}: {text}"
+        );
+        service
+            .call(
+                caller(),
+                BrowserCall::Navigate {
+                    url: url("https://example.com/again"),
+                },
+            )
+            .await
+            .expect("browser_navigate opens a new tab");
+        assert_eq!(service.view().tabs.len(), 1);
+        service
+            .call(caller(), BrowserCall::Snapshot)
+            .await
+            .expect("the new tab works");
+    }
+}
+
+#[tokio::test]
+async fn closing_the_agents_tab_ends_its_waiting_call_at_once() {
+    let (_temp, _fake, service) = fake_service(false);
+    service
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com"),
+            },
+        )
+        .await
+        .expect("agent tab");
+    let tab = service.view().tabs[0].id;
+    service
+        .control(tab, ControlCmd::TakeOver)
+        .expect("take over");
+    let waiting_service = service.clone();
+    let waiting =
+        tokio::spawn(async move { waiting_service.call(caller(), BrowserCall::Snapshot).await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    service.close_tab(tab).await.expect("close");
+    let err = tokio::time::timeout(Duration::from_millis(200), waiting)
+        .await
+        .expect("the waiting call ends at once, not after the pause budget")
+        .expect("join")
+        .expect_err("the waiting call fails");
+    assert!(err.to_string().contains("user closed"), "{err}");
+}
+
+#[tokio::test]
+async fn browser_close_closes_only_the_callers_tab_and_repeats_quietly() {
+    let (_temp, _fake, service, views) = fake_service_with_views(false);
+    let other = Caller::Agent {
+        session: SessionId(8),
+        access: BrowserAccess::Full,
+    };
+    let reader = Caller::Agent {
+        session: SESSION,
+        access: BrowserAccess::ReadOnly,
+    };
+    for who in [caller(), other] {
+        service
+            .call(
+                who,
+                BrowserCall::Navigate {
+                    url: url("https://example.com"),
+                },
+            )
+            .await
+            .expect("agent tab");
+    }
+    let user_tab = service
+        .open_user_tab(ProjectId(3), None)
+        .await
+        .expect("user tab");
+    let mine = service
+        .view()
+        .tabs
+        .iter()
+        .find(|row| row.owner == TabOwner::Agent { session: SESSION })
+        .map(|row| row.id)
+        .expect("my tab");
+
+    service
+        .call(reader, BrowserCall::Close)
+        .await
+        .expect("read-only access may close its own tab");
+    let left = service
+        .view()
+        .tabs
+        .iter()
+        .map(|row| row.owner)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        left,
+        vec![
+            TabOwner::Agent {
+                session: SessionId(8)
+            },
+            TabOwner::User
+        ]
+    );
+    assert_eq!(closed_tabs(&views), vec![mine]);
+    assert!(service.view().tabs.iter().any(|row| row.id == user_tab));
+
+    service
+        .call(caller(), BrowserCall::Close)
+        .await
+        .expect("closing again is not an error");
+    assert_eq!(closed_tabs(&views), vec![mine]);
+    let none = Caller::Agent {
+        session: SESSION,
+        access: BrowserAccess::None,
+    };
+    assert!(service.call(none, BrowserCall::Close).await.is_err());
+}
+
+async fn agent_tab(service: &BrowserService) -> TabId {
+    service
+        .call(
+            caller(),
+            BrowserCall::Navigate {
+                url: url("https://example.com"),
+            },
+        )
+        .await
+        .expect("agent tab");
+    service
+        .view()
+        .tabs
+        .iter()
+        .find(|row| row.owner == TabOwner::Agent { session: SESSION })
+        .map(|row| row.id)
+        .expect("agent tab row")
+}
+
+#[tokio::test]
+async fn agent_tab_closes_when_its_turn_ends() {
+    let (_temp, _fake, service, views) = fake_service_with_views(false);
+    let tab = agent_tab(&service).await;
+    service
+        .call(
+            Caller::Agent {
+                session: SessionId(8),
+                access: BrowserAccess::Full,
+            },
+            BrowserCall::Navigate {
+                url: url("https://other.example"),
+            },
+        )
+        .await
+        .expect("another session's tab");
+    let user_tab = service
+        .open_user_tab(ProjectId(3), None)
+        .await
+        .expect("user tab");
+
+    service.end_turn(SESSION);
+
+    assert_eq!(closed_tabs(&views), vec![tab], "only this session's tab");
+    let left = service.view().tabs;
+    assert_eq!(left.len(), 2);
+    assert!(left.iter().any(|row| row.id == user_tab));
+    service.end_turn(SESSION);
+    assert_eq!(closed_tabs(&views), vec![tab], "ending again is quiet");
+}
+
+#[tokio::test]
+async fn taken_over_tab_survives_turn_end() {
+    let (_temp, _fake, service, views) = fake_service_with_views(false);
+    let taken = agent_tab(&service).await;
+    service
+        .control(taken, ControlCmd::TakeOver)
+        .expect("take over");
+    service.end_turn(SESSION);
+    assert!(closed_tabs(&views).is_empty(), "a taken-over tab stays");
+
+    service
+        .control(taken, ControlCmd::HandBack)
+        .expect("hand back");
+    let watched = service
+        .subscribe(
+            taken,
+            forge_core::ipc_browser::ViewportHint {
+                width: 800,
+                height: 600,
+            },
+        )
+        .await
+        .expect("the person is looking at it");
+    service.end_turn(SESSION);
+    assert!(closed_tabs(&views).is_empty(), "the selected tab stays");
+
+    drop(watched);
+    service.end_turn(SESSION);
+    assert_eq!(closed_tabs(&views), vec![taken]);
+}
+
+#[tokio::test]
+async fn next_turn_opens_a_fresh_tab() {
+    let (_temp, fake, service, views) = fake_service_with_views(false);
+    fake.respond_for("Accessibility.getFullAXTree", snapshot_nodes());
+    let first = agent_tab(&service).await;
+    service.close_tab(first).await.expect("the user closes it");
+    service.end_turn(SESSION);
+
+    service
+        .call(caller(), BrowserCall::Snapshot)
+        .await
+        .expect("a later turn's first call opens a fresh tab");
+    let rows = service.view().tabs;
+    assert_eq!(rows.len(), 1);
+    assert_ne!(rows[0].id, first);
+    let profiles = opened_profiles(&views)
+        .into_iter()
+        .map(|(_, profile)| profile)
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(
+        profiles.len(),
+        1,
+        "the fresh tab reuses the session's profile"
+    );
+}

@@ -163,6 +163,18 @@ async fn primer_prefixed_once_when_mcp_attached() {
 }
 
 #[tokio::test]
+async fn a_finished_turn_names_its_session_for_browser_cleanup() {
+    let rig = rig("session-ending", false);
+    let mut endings = rig.turns.session_turn_endings();
+    run_turn(&rig, "do the thing").await;
+    let ended = tokio::time::timeout(Duration::from_secs(5), endings.recv())
+        .await
+        .expect("a session ending")
+        .expect("open channel");
+    assert_eq!(ended, rig.session);
+}
+
+#[tokio::test]
 async fn no_primer_without_mcp() {
     let rig = rig("detached", false);
     run_turn(&rig, "do the thing").await;

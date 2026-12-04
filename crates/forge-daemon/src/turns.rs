@@ -407,6 +407,7 @@ struct Inner {
     busy: BusyCounter,
     state: Mutex<TurnsState>,
     ended: watch::Sender<u64>,
+    session_ended: tokio::sync::broadcast::Sender<SessionId>,
     caps: Arc<crate::hydra_wire::McpCaps>,
     lead_mcp: std::sync::Mutex<Option<LeadMcp>>,
     ui_access_env: std::sync::Mutex<Option<String>>,
@@ -437,6 +438,7 @@ impl TurnService {
                 busy,
                 state: Mutex::new(TurnsState::default()),
                 ended,
+                session_ended: tokio::sync::broadcast::channel(64).0,
                 caps: Arc::new(crate::hydra_wire::McpCaps::default()),
                 lead_mcp: std::sync::Mutex::new(None),
                 ui_access_env: std::sync::Mutex::new(None),
@@ -447,6 +449,10 @@ impl TurnService {
     /// A counter bumped whenever a turn's terminal bookkeeping finishes.
     pub fn turn_endings(&self) -> watch::Receiver<u64> {
         self.inner.ended.subscribe()
+    }
+
+    pub fn session_turn_endings(&self) -> tokio::sync::broadcast::Receiver<SessionId> {
+        self.inner.session_ended.subscribe()
     }
 
     pub async fn session_running(&self, session: SessionId) -> bool {
@@ -1384,6 +1390,7 @@ impl TurnService {
         }
         drop(state);
         self.inner.caps.revoke_turn(turn);
+        let _ = self.inner.session_ended.send(session);
         self.inner
             .ended
             .send_modify(|value| *value = value.wrapping_add(1));

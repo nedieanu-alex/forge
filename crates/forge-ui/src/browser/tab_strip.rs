@@ -44,7 +44,7 @@ fn fit_label(
     ui.painter().layout_no_wrap("…".to_owned(), font, color)
 }
 
-/// Draw the canvas tab strip. User tabs get editable navigation in the toolbar and "×".
+/// Draw the canvas tab strip. Every tab has "×", an agent's included, in every control state.
 pub fn show_tab_strip(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut BrowserOutput) {
     let c = theme.colors;
     ui.spacing_mut().item_spacing.x = theme.space.s4;
@@ -54,12 +54,7 @@ pub fn show_tab_strip(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &
     for tab in tabs {
         let active = pane.selected == Some(tab.id);
         let label = tab_label(&tab.title, &tab.url).to_owned();
-        let has_close = pane.segment == BrowserTabSegment::User;
-        let close_reserve = if has_close {
-            theme.sizes.sidebar_action + theme.space.s8
-        } else {
-            0.0
-        };
+        let close_reserve = theme.sizes.sidebar_action + theme.space.s8;
         let measure =
             ui.painter()
                 .layout_no_wrap(label.clone(), font_regular(theme.text.dense), c.text);
@@ -122,38 +117,36 @@ pub fn show_tab_strip(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &
         let x = rect.left() + theme.space.s14 + theme.sizes.chip_dot_large + theme.space.s8;
         let y = rect.center().y - galley.size().y / 2.0;
         ui.painter().galley(egui::pos2(x, y), galley, color);
-        if has_close {
-            let close_size = theme.sizes.sidebar_action;
-            let close_rect = egui::Rect::from_center_size(
-                egui::pos2(rect.right() - theme.space.s14, rect.center().y),
-                vec2(close_size, close_size),
-            );
-            let close = ui.interact(
+        let close_size = theme.sizes.sidebar_action;
+        let close_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - theme.space.s14, rect.center().y),
+            vec2(close_size, close_size),
+        );
+        let close = ui.interact(
+            close_rect,
+            ui.scope_id().with(("browser_close_tab", tab.id)),
+            Sense::click(),
+        );
+        if close.hovered() {
+            ui.painter().rect_filled(
                 close_rect,
-                ui.scope_id().with(("browser_close_tab", tab.id)),
-                Sense::click(),
+                CornerRadius::same(theme.radii.r6),
+                c.hover_strong,
             );
+        }
+        ui.painter().text(
+            close_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "×",
+            font_regular(theme.text.dense),
             if close.hovered() {
-                ui.painter().rect_filled(
-                    close_rect,
-                    CornerRadius::same(theme.radii.r6),
-                    c.hover_strong,
-                );
-            }
-            ui.painter().text(
-                close_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "×",
-                font_regular(theme.text.dense),
-                if close.hovered() {
-                    c.text
-                } else {
-                    c.text_muted
-                },
-            );
-            if close.clicked() {
-                out.actions.push(BrowserAction::CloseTab { tab: tab.id });
-            }
+                c.text
+            } else {
+                c.text_muted
+            },
+        );
+        if close.clicked() {
+            out.actions.push(BrowserAction::CloseTab { tab: tab.id });
         }
         ui.allocate_rect(rect, Sense::hover());
     }
