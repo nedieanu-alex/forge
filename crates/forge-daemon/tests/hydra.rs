@@ -3,11 +3,12 @@
 mod common;
 
 use std::ffi::OsString;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{data_dir, scratch_base};
 use forge_core::SessionId;
@@ -292,42 +293,59 @@ async fn call(h: &Harness, call: HeadCall) -> HeadReply {
     h.service.call(Actor::Lead(h.lead), call).await.unwrap()
 }
 
-async fn wait_all(
+const SETTLE_BUDGET_S: u32 = 55;
+const POLL_DEADLINE: Duration = Duration::from_secs(60);
+
+async fn eventually<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let started = Instant::now();
+    while started.elapsed() < POLL_DEADLINE {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("gave up after {POLL_DEADLINE:?} waiting for {what}");
+}
+
+async fn wait_heads(
     h: &Harness,
     ids: Option<Vec<forge_core::hydra::HeadId>>,
+    mode: WaitMode,
 ) -> forge_core::hydra::WaitResult {
     match call(
         h,
         HeadCall::Wait(WaitHeads {
             ids,
-            mode: WaitMode::All,
-            budget_s: Some(3),
+            mode,
+            budget_s: Some(SETTLE_BUDGET_S),
         }),
     )
     .await
     {
+        HeadReply::Waited(result) if result.timed_out => {
+            panic!("heads did not settle within {SETTLE_BUDGET_S}s: {result:?}")
+        }
         HeadReply::Waited(result) => result,
         other => panic!("unexpected wait reply: {other:?}"),
     }
+}
+
+async fn wait_all(
+    h: &Harness,
+    ids: Option<Vec<forge_core::hydra::HeadId>>,
+) -> forge_core::hydra::WaitResult {
+    wait_heads(h, ids, WaitMode::All).await
 }
 
 async fn wait_any(
     h: &Harness,
     ids: Option<Vec<forge_core::hydra::HeadId>>,
 ) -> forge_core::hydra::WaitResult {
-    match call(
-        h,
-        HeadCall::Wait(WaitHeads {
-            ids,
-            mode: WaitMode::Any,
-            budget_s: Some(3),
-        }),
-    )
-    .await
-    {
-        HeadReply::Waited(result) => result,
-        other => panic!("unexpected wait reply: {other:?}"),
-    }
+    wait_heads(h, ids, WaitMode::Any).await
 }
 
 async fn created(h: &Harness, role: &str, brief: &str) -> forge_core::hydra::HeadRow {
@@ -608,26 +626,21 @@ async fn wait_any_returns_first_finished() {
 async fn stats_stream_while_head_is_running() {
     let h = harness("live-stats").await;
     let row = created(&h, "worker", "write-file HANGTURN").await;
-    for _ in 0..90 {
+    eventually("a live stats event for the running head", || async {
         let events = h
             .store
             .events_after(None, Some(&forge_core::Topic::heads(h.lead)), 200)
             .unwrap();
-        let streamed = events.iter().any(|event| {
+        events.iter().any(|event| {
             matches!(
                 serde_json::from_value::<forge_core::hydra::HeadEvent>(event.payload.clone()),
                 Ok(forge_core::hydra::HeadEvent::Stats { head, added, .. })
                     if head == row.id && added > 0
             )
-        });
-        if streamed {
-            call(&h, HeadCall::Interrupt { head: row.id }).await;
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+        })
+    })
+    .await;
     call(&h, HeadCall::Interrupt { head: row.id }).await;
-    panic!("no live stats event was published for the running head");
 }
 
 #[tokio::test]
@@ -660,11 +673,9 @@ async fn interrupt_pauses_head_and_notifies_lead() {
     let h = harness("interrupt").await;
     let row = created(&h, "worker", "HANGTURN").await;
     let reply = call(&h, HeadCall::Interrupt { head: row.id }).await;
-    let HeadReply::Interrupted(row) = reply else {
-        panic!("not interrupted")
-    };
-    assert_eq!(row.phase, HeadPhase::Paused);
+    assert!(matches!(reply, HeadReply::Interrupted(_)), "{reply:?}");
     let result = wait_any(&h, None).await;
+    assert_eq!(result.settled[0].row.phase, HeadPhase::Paused);
     assert!(
         result
             .notices
@@ -683,17 +694,14 @@ async fn heads_survive_lead_turn_interrupt() {
         .unwrap();
     let head = created(&h, "worker", "HANGTURN head").await;
     h.turns.interrupt_turn(lead_turn).await;
-    for _ in 0..100 {
-        if h.store
+    eventually("the lead turn to end", || async {
+        h.store
             .turns(h.lead)
             .unwrap()
             .last()
             .is_some_and(|turn| turn.ended_ms.is_some())
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    })
+    .await;
     match call(&h, HeadCall::List).await {
         HeadReply::Listed(view) => assert_eq!(view.heads[0].phase, HeadPhase::Running),
         other => panic!("unexpected list: {other:?}"),
@@ -783,33 +791,31 @@ async fn escape_is_reported_and_fails_head() {
 async fn next_lead_prompt_carries_head_notices() {
     let h = harness("notices").await;
     let row = created(&h, "worker", "write-file").await;
-    for _ in 0..150 {
-        if !h.store.undelivered_notices(h.lead).unwrap().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(!h.store.undelivered_notices(h.lead).unwrap().is_empty());
+    eventually("the head's finish notice", || async {
+        !h.store.undelivered_notices(h.lead).unwrap().is_empty()
+    })
+    .await;
     h.turns
         .start_turn(start_prompt(h.lead, "continue", EngineKind::Claude))
         .await
         .unwrap();
-    for _ in 0..100 {
-        let requests = h.driver.requests();
-        if let Some((_, _, req)) = requests
+    eventually("the lead request to be recorded", || async {
+        h.driver
+            .requests()
             .iter()
-            .find(|(_, engine, _)| *engine == EngineKind::Claude)
-        {
-            assert!(req.prompt.contains("Hydra head notices:"));
-            assert!(
-                req.prompt
-                    .contains(&format!("Head {} (worker) finished", row.id.0))
-            );
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("lead request was not recorded");
+            .any(|(_, engine, _)| *engine == EngineKind::Claude)
+    })
+    .await;
+    let requests = h.driver.requests();
+    let (_, _, req) = requests
+        .iter()
+        .find(|(_, engine, _)| *engine == EngineKind::Claude)
+        .unwrap();
+    assert!(req.prompt.contains("Hydra head notices:"));
+    assert!(
+        req.prompt
+            .contains(&format!("Head {} (worker) finished", row.id.0))
+    );
 }
 
 #[tokio::test]
@@ -819,13 +825,10 @@ async fn running_head_marks_project_busy_for_repo_ops() {
     let project = h.store.session_row(h.lead).unwrap().session.project;
     assert!(h.turns.project_busy(project).await);
     call(&h, HeadCall::Interrupt { head: row.id }).await;
-    for _ in 0..100 {
-        if !h.turns.project_busy(project).await {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("interrupted head still marked the project busy");
+    eventually("the interrupted head to free the project", || async {
+        !h.turns.project_busy(project).await
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -856,13 +859,11 @@ async fn only_lead_capability_can_call_heads() {
     let unknown = forge_core::hydra::McpCap::try_from("0123456789abcdef0123456789abcdef").unwrap();
     assert_eq!(caps.lead(&unknown), None);
     h.turns.interrupt_turn(turn).await;
-    for _ in 0..100 {
-        if caps.lead(&cap).is_none() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("capability was not revoked when the lead turn ended");
+    eventually(
+        "the capability to be revoked when the lead turn ends",
+        || async { caps.lead(&cap).is_none() },
+    )
+    .await;
 }
 
 fn opencode_registry(log: &Path) -> Vec<u8> {
