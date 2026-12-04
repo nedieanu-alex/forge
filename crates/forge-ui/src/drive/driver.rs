@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn crop_clamps_to_the_image() {
-        let image = ColorImage::filled([10, 8], egui::Color32::RED);
+        let image = ColorImage::filled([10, 8], egui::Color32::TRANSPARENT);
         let region = Rect::from_min_max(egui::pos2(2.0, 1.0), egui::pos2(40.0, 4.0));
         assert_eq!(crop(&image, Some(region), 1.0).resolution(), [8, 3]);
         assert_eq!(crop(&image, Some(region), 2.0).resolution(), [6, 6]);
