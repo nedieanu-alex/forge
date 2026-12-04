@@ -84,6 +84,12 @@ impl McpCaps {
             .map(|entry| entry.lead)
     }
 
+    pub fn session(&self, cap: &McpCap) -> Option<(SessionId, McpScope)> {
+        lock_caps(&self.inner)
+            .get(cap.as_str())
+            .map(|entry| (entry.lead, entry.scope))
+    }
+
     pub fn scope(&self, cap: &McpCap) -> Option<McpScope> {
         lock_caps(&self.inner)
             .get(cap.as_str())

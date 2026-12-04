@@ -22,6 +22,7 @@ mod lock;
 pub mod model_lists;
 pub mod repo;
 mod server;
+mod surface_wire;
 pub mod terminals;
 mod token;
 mod transport;
