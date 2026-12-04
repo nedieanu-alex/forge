@@ -1,6 +1,3 @@
-//! Optional frame-and-step recording. Recording is deliberately simple JPEG files plus JSON;
-//! no encoder or new runtime dependency.
-
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -11,7 +8,6 @@ const MAX_FRAMES: usize = 500;
 const MAX_BYTES: u64 = 150 * 1024 * 1024;
 const MIN_FRAME_MS: i64 = 250;
 
-/// Active recording for one tab.
 #[derive(Debug)]
 pub(crate) struct Recorder {
     dir: PathBuf,
@@ -39,8 +35,7 @@ impl Recorder {
         })
     }
 
-    /// Recording directory.
-    /// Store one changed frame when it is at least 250 ms after the previous stored frame.
+    /// D141
     pub(crate) fn record_frame(&mut self, jpeg: &FrameBytes) -> io::Result<bool> {
         if self.frames >= MAX_FRAMES || self.bytes >= MAX_BYTES {
             return Ok(false);

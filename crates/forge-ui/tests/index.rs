@@ -1,5 +1,3 @@
-//! Focused tests for the M6 code-index chip, install dialog and transcript classification.
-
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::path::PathBuf;

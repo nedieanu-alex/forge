@@ -47,7 +47,6 @@ impl Host {
         Ok(Host::injected(Arc::new(cdp), Some(child)))
     }
 
-    /// Whether the direct Chrome process exited.
     pub(crate) fn child_exited(&mut self) -> bool {
         self.child
             .as_mut()

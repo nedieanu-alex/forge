@@ -9,13 +9,10 @@ use std::time::SystemTime;
 /// One folder to watch and how many levels below it to list (1 = its direct entries).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchRoot {
-    /// The folder.
     pub path: PathBuf,
-    /// Levels to list below it.
     pub depth: u8,
 }
 
-/// The folders to watch and the subtrees to leave out.
 #[derive(Debug, Clone, Default)]
 pub struct WatchRoots {
     roots: Vec<WatchRoot>,
@@ -59,7 +56,6 @@ impl WatchRoots {
         WatchRoots::new(roots)
     }
 
-    /// Watch exactly these folders.
     pub fn new(roots: Vec<WatchRoot>) -> Self {
         WatchRoots {
             roots,
@@ -84,7 +80,6 @@ struct Entry {
     mtime: Option<SystemTime>,
 }
 
-/// What was listed at one moment.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     entries: BTreeMap<PathBuf, Entry>,
@@ -141,7 +136,6 @@ fn walk(dir: &Path, depth: u8, roots: &WatchRoots, snap: &mut Snapshot) {
     }
 }
 
-/// How an entry changed between two snapshots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
     /// Not in the first snapshot, in the second.
@@ -152,12 +146,9 @@ pub enum ChangeKind {
     Removed,
 }
 
-/// One difference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
-    /// The entry.
     pub path: PathBuf,
-    /// What happened to it.
     pub kind: ChangeKind,
 }
 
@@ -190,12 +181,10 @@ impl Snapshot {
         changes
     }
 
-    /// Number of listed entries.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// Whether nothing was listed.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -262,7 +251,6 @@ impl Noise {
         Noise { patterns }
     }
 
-    /// Whether the list explains this change.
     pub fn is_noise(&self, path: &Path, kind: ChangeKind) -> bool {
         let text = normalize(&path.to_string_lossy());
         self.patterns.iter().any(|p| {

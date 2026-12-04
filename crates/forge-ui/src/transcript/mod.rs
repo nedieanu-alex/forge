@@ -1,5 +1,3 @@
-//! Transcript engine: event folding, markdown, highlighting and virtualized layout.
-
 pub mod blocks;
 pub mod highlight;
 pub mod markdown;
@@ -20,12 +18,9 @@ pub use model::{TranscriptEventError, TranscriptModel, split_plan_steps};
 pub use tool_kind::ToolKind;
 pub use virtual_list::{ScrollAnchor, VirtualList, VisibleRange};
 
-/// What one transcript frame produced.
 #[derive(Debug, Clone, Default)]
 pub struct TranscriptOutput {
-    /// User actions emitted by visible blocks.
     pub actions: Vec<TranscriptAction>,
-    /// Number of blocks egui laid out this frame.
     pub laid_out_blocks: usize,
 }
 

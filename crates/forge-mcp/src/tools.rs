@@ -1,5 +1,3 @@
-//! The Hydra and code-index tools exposed over MCP, and their protocol-boundary conversions.
-
 use std::pin::Pin;
 
 use forge_core::browser::{BrowserCall, BrowserError, BrowserReply};
@@ -10,8 +8,7 @@ use serde_json::{Value, json};
 
 /// Default `subagent_wait` budget in seconds.
 pub const DEFAULT_WAIT_BUDGET_S: u32 = 45;
-/// Default upper bound for one wait call. Codex's default tool timeout is 60 seconds;
-/// this keeps one call below it so a timeout means "still running", not a dead tool call.
+/// D137
 pub const DEFAULT_MAX_WAIT_S: u32 = 55;
 
 /// A boxed future, so the backend trait stays object safe without an async-trait crate.
@@ -19,15 +16,12 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The transport-independent daemon boundary used by the MCP server.
 pub trait ToolBackend: Send {
-    /// Tool groups this server instance may expose.
     fn scope(&self) -> McpScope;
 
-    /// Static metadata of the backend's explore tool.
     fn explore_tool(&self) -> ExploreTool {
         ExploreTool::codegraph()
     }
 
-    /// Forward one head call.
     fn heads<'a>(&'a self, call: HeadCall) -> BoxFuture<'a, Result<HeadReply, ToolError>>;
 
     /// Forward one index call. Domain errors stay typed so the adapter can make them actionable.
@@ -50,7 +44,6 @@ pub trait ToolBackend: Send {
     }
 }
 
-/// A backend or tool-input failure shown to the calling agent as a tool error.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct ToolError {
@@ -65,7 +58,6 @@ impl ToolError {
         }
     }
 
-    /// The error text.
     pub fn message(&self) -> &str {
         &self.message
     }
@@ -277,7 +269,6 @@ pub fn head_call_from_tool(
     }
 }
 
-/// Parse the explore tool's input at the MCP boundary.
 pub fn explore_call_from_tool(
     name: &str,
     tool: &ExploreTool,
@@ -290,7 +281,6 @@ pub fn explore_call_from_tool(
     Ok(IndexCall::Explore { query: args.query })
 }
 
-/// Render one explore answer as compact tool text.
 pub fn explore_text(explored: &forge_core::index::Explored) -> String {
     if explored.stale {
         format!("⚠ index updating\n\n{}", explored.text)

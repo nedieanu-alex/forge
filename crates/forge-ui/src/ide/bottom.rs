@@ -1,5 +1,3 @@
-//! IDE bottom panel: Terminal | Problems | Tests | Output. S3/S5 own the real panes.
-
 use egui::{Align2, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
 
 use crate::agent::AgentPort;

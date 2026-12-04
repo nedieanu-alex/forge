@@ -14,14 +14,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
 
-/// Exact-value secret set for one browser service.
 #[derive(Debug, Default)]
 pub(crate) struct Redactor {
     secrets: Mutex<BTreeSet<String>>,
 }
 
 impl Redactor {
-    /// Empty redactor.
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
@@ -60,7 +58,6 @@ pub(crate) struct SecretTap<'a> {
 }
 
 impl<'a> SecretTap<'a> {
-    /// Wrap one CDP link for one sign-in injection.
     pub(crate) fn new(inner: &'a dyn CdpLink, redactor: Arc<Redactor>) -> Self {
         SecretTap { inner, redactor }
     }

@@ -7,7 +7,6 @@ use crate::agent::state::{AgentState, running_count_including_heads};
 use crate::index_chip::{IndexAction, show_index_chip};
 use crate::theme::{Theme, font_regular};
 
-/// Draw the status bar contents into its 24 px strip.
 pub fn show_status_bar(
     ui: &mut Ui,
     theme: &Theme,

@@ -70,7 +70,7 @@ impl GitRunner {
             cmd.arg("-c").arg(hooks);
             #[cfg(windows)]
             {
-                // The user's global setting is not assumed; this is scoped to Forge's own git process.
+                // D139
                 cmd.arg("-c").arg("core.longpaths=true");
             }
             cmd.args(args);

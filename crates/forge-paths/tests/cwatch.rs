@@ -1,4 +1,3 @@
-//! Tests for the C: / home watch, on temp folders.
 #![allow(clippy::expect_used)]
 
 use std::fs::{self, File, FileTimes};

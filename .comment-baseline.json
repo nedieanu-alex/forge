@@ -1,0 +1,23 @@
+{
+  "forge-app": 295,
+  "forge-auto": 0,
+  "forge-bench": 72,
+  "forge-browser": 135,
+  "forge-canvas": 0,
+  "forge-core": 611,
+  "forge-daemon": 300,
+  "forge-engines": 555,
+  "forge-evidence": 0,
+  "forge-git": 94,
+  "forge-hydra": 16,
+  "forge-index": 91,
+  "forge-install": 19,
+  "forge-mcp": 30,
+  "forge-paths": 266,
+  "forge-remote": 0,
+  "forge-seo": 0,
+  "forge-store": 34,
+  "forge-term": 19,
+  "forge-ui": 999,
+  "forge-vault": 0
+}

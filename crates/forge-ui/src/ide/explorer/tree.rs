@@ -10,7 +10,6 @@ use super::badges::GitBadge;
 /// Entries shown before a directory offers "Show more". Scanning happens off-thread.
 pub const DEFAULT_DIR_CAP: usize = 200;
 
-/// A file or directory row in the Explorer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExplorerEntry {
     pub path: PathBuf,
@@ -20,7 +19,6 @@ pub struct ExplorerEntry {
     pub badge: Option<GitBadge>,
 }
 
-/// One loaded directory.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DirListing {
     pub entries: Vec<ExplorerEntry>,
@@ -34,8 +32,6 @@ impl DirListing {
     }
 }
 
-/// Build the root gitignore matcher. Nested ignore files are a later refinement of the
-/// local adapter; the repository root file and `.git/info/exclude` cover the common case.
 pub fn ignore_matcher(root: &Path) -> Gitignore {
     let mut builder = GitignoreBuilder::new(root);
     let _ = builder.add(root.join(".gitignore"));

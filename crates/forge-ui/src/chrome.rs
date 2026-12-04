@@ -1,11 +1,8 @@
-//! Frameless-window hit regions and resize chrome.
-
 use egui::{CursorIcon, Pos2, Rect, ResizeDirection, Sense, Ui, ViewportCommand};
 
 /// Thickness of the invisible resize border in points.
 pub const RESIZE_BORDER: f32 = 6.0;
 
-/// The three window controls Forge draws itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowButton {
     Minimize,
@@ -13,7 +10,6 @@ pub enum WindowButton {
     Close,
 }
 
-/// What one window point means for frameless-window chrome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChromeRegion {
     Content,
@@ -52,7 +48,6 @@ pub fn region_at(pos: Pos2, layout: &ChromeLayout<'_>, maximized: bool) -> Chrom
     ChromeRegion::Content
 }
 
-/// Which resize direction `pos` belongs to, if any.
 pub fn resize_direction_at(pos: Pos2, window: Rect, maximized: bool) -> Option<ResizeDirection> {
     if maximized || !window.contains(pos) {
         return None;

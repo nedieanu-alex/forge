@@ -17,7 +17,6 @@ use std::time::Duration;
 /// inherit that hidden console.
 #[cfg(windows)]
 pub const CHILD_CREATION_FLAGS: u32 = 0x0800_0000;
-/// Flags for a long-lived background child: no window and its own process group.
 #[cfg(windows)]
 pub const BACKGROUND_CREATION_FLAGS: u32 = CHILD_CREATION_FLAGS | 0x0000_0200;
 /// `CREATE_BREAKAWAY_FROM_JOB`, tried first so the child outlives a parent job.
@@ -28,39 +27,25 @@ const BREAKAWAY_FLAG: u32 = 0x0100_0000;
 /// variables, then `env_overrides` overlays the result; unrelated variables stay inherited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSpec {
-    /// The executable path or program name.
     pub program: OsString,
-    /// Arguments passed without a shell.
     pub args: Vec<OsString>,
-    /// Inherited environment variables the child must not see.
     pub env_removals: Vec<OsString>,
-    /// Environment variables that replace same-named inherited variables.
     pub env_overrides: Vec<(OsString, OsString)>,
-    /// The child's working folder.
     pub cwd: PathBuf,
-    /// stdin behavior.
     pub stdin: StdioMode,
-    /// stdout behavior.
     pub stdout: StdioMode,
-    /// stderr behavior.
     pub stderr: StdioMode,
 }
 
-/// How one standard stream is connected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StdioMode {
-    /// Connect the stream to the operating system's null device.
     Null,
-    /// Give the parent an owned blocking pipe end.
     Pipe,
 }
 
-/// A child process exit status in one cross-platform shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessExit {
-    /// The exit code when the OS reports one.
     pub code: Option<i32>,
-    /// The terminating signal on Unix.
     pub signal: Option<i32>,
 }
 
@@ -74,32 +59,26 @@ pub struct ContainedChild {
 }
 
 impl ContainedChild {
-    /// The OS process id of the direct child.
     pub fn pid(&self) -> u32 {
         self.inner.pid()
     }
 
-    /// Take the parent-owned stdin pipe end once.
     pub fn take_stdin(&mut self) -> Option<File> {
         self.inner.take_stdin()
     }
 
-    /// Take the parent-owned stdout pipe end once.
     pub fn take_stdout(&mut self) -> Option<File> {
         self.inner.take_stdout()
     }
 
-    /// Take the parent-owned stderr pipe end once.
     pub fn take_stderr(&mut self) -> Option<File> {
         self.inner.take_stderr()
     }
 
-    /// Return the exit status if the direct child has exited.
     pub fn try_wait(&mut self) -> io::Result<Option<ProcessExit>> {
         self.inner.try_wait()
     }
 
-    /// Block until the direct child exits and return its status.
     pub fn wait(&mut self) -> io::Result<ProcessExit> {
         self.inner.wait()
     }
@@ -167,25 +146,18 @@ pub fn adopt_into_job(pid: u32) -> io::Result<TreeGuard> {
     }
 }
 
-/// Terminal dimensions in character cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TerminalPtySize {
-    /// Rows.
     pub rows: u16,
-    /// Columns.
     pub cols: u16,
 }
 
-/// A terminal child exit in the shape the terminal monitor reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalExit {
-    /// Process exit code.
     pub code: u32,
-    /// Signal name on Unix.
     pub signal: Option<String>,
 }
 
-/// The parent-owned master side of a terminal PTY.
 pub struct TerminalMaster {
     #[cfg(windows)]
     inner: wintree::TerminalMaster,
@@ -194,23 +166,19 @@ pub struct TerminalMaster {
 }
 
 impl TerminalMaster {
-    /// Clone the readable output end for a reader thread.
     pub fn try_clone_reader(&self) -> io::Result<Box<dyn io::Read + Send>> {
         self.inner.try_clone_reader()
     }
 
-    /// Take the single writable input end.
     pub fn take_writer(&mut self) -> io::Result<Box<dyn io::Write + Send>> {
         self.inner.take_writer()
     }
 
-    /// Resize the pseudoterminal.
     pub fn resize(&self, size: TerminalPtySize) -> io::Result<()> {
         self.inner.resize(size)
     }
 }
 
-/// The shell process spawned inside a terminal PTY.
 pub struct TerminalChild {
     #[cfg(windows)]
     inner: wintree::TerminalChild,
@@ -219,18 +187,15 @@ pub struct TerminalChild {
 }
 
 impl TerminalChild {
-    /// The operating-system process id.
     pub fn process_id(&self) -> u32 {
         self.inner.process_id()
     }
 
-    /// Return the exit status when the shell has exited.
     pub fn try_wait(&mut self) -> io::Result<Option<TerminalExit>> {
         self.inner.try_wait()
     }
 }
 
-/// A terminal shell, its PTY master side, and the tree guard that contains it.
 pub struct SpawnedTerminal {
     master: TerminalMaster,
     child: TerminalChild,
@@ -238,7 +203,6 @@ pub struct SpawnedTerminal {
 }
 
 impl SpawnedTerminal {
-    /// Split into the master, child and tree owned by the terminal service.
     pub fn into_parts(self) -> (TerminalMaster, TerminalChild, TreeGuard) {
         (self.master, self.child, self.tree)
     }
@@ -303,14 +267,10 @@ pub fn open_in_file_manager(path: &std::path::Path) -> io::Result<()> {
     cmd.spawn().map(|_| ())
 }
 
-/// Whether this process has a console and whether its window is visible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConsoleState {
-    /// No console attached.
     Absent,
-    /// A console exists but its window is hidden.
     Hidden,
-    /// A console with a visible window.
     Visible,
 }
 
@@ -1117,9 +1077,7 @@ mod wintree {
             entries.retain(|(existing, _)| folded_key(existing) != folded);
             entries.push((key.clone(), value.clone()));
         }
-        // `PWD`/`OLDPWD` are POSIX shell variables; Forge inherits them when started from
-        // Git Bash. A child must not see the parent's folder as its own (opencode works in
-        // `PWD` instead of its real working folder), and Windows has no use for them.
+        // D62
         entries.retain(|(key, _)| {
             let folded = folded_key(key);
             folded != folded_key(OsStr::new("PWD")) && folded != folded_key(OsStr::new("OLDPWD"))
@@ -1357,7 +1315,6 @@ mod wintree {
         Ok(PseudoCon(con))
     }
 
-    /// Parent-owned master side of a Windows ConPTY terminal.
     pub struct TerminalMaster {
         con: PseudoCon,
         readable: File,
@@ -1395,7 +1352,6 @@ mod wintree {
         }
     }
 
-    /// The Windows shell process created inside the pseudoconsole.
     pub struct TerminalChild {
         process: OwnedHandle,
         pid: u32,
@@ -1516,7 +1472,6 @@ mod wintree {
     }
 
     impl TreeGuard {
-        /// Processes currently assigned to the job and still running.
         pub fn active_processes(&self) -> u32 {
             let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
             // SAFETY: `job` is live and `info` is a valid accounting-struct out-buffer for the
@@ -1757,7 +1712,7 @@ mod unixtree {
         for (key, value) in &spec.env_overrides {
             cmd.env(key, value);
         }
-        // The parent's `PWD` would name the parent's folder; a child must see its own.
+        // D62
         cmd.env("PWD", &spec.cwd).env_remove("OLDPWD");
         let mut child = cmd.spawn()?;
         let pgid = child.id() as i32;
@@ -1783,7 +1738,6 @@ mod unixtree {
         })
     }
 
-    /// Parent-owned master side of a Unix terminal PTY.
     pub struct TerminalMaster {
         inner: Box<dyn portable_pty::MasterPty + Send>,
     }
@@ -1813,7 +1767,6 @@ mod unixtree {
         }
     }
 
-    /// The Unix shell process created as the PTY session and process-group leader.
     pub struct TerminalChild {
         inner: Box<dyn portable_pty::Child + Send + Sync>,
         pid: u32,
@@ -1878,7 +1831,6 @@ mod unixtree {
         ))
     }
 
-    /// A process-group guard for an already-started PTY shell.
     pub struct TreeGuard {
         pid: i32,
         terminated: bool,
@@ -2043,7 +1995,6 @@ mod winsec {
             .collect()
     }
 
-    /// A security descriptor allocated by Windows, freed on drop.
     struct Descriptor(PSECURITY_DESCRIPTOR);
 
     impl Drop for Descriptor {
@@ -2261,7 +2212,6 @@ mod winsec {
         }
     }
 
-    /// The process id of the server end of a pipe client handle.
     pub fn pipe_server_process_id(handle: RawHandle) -> io::Result<u32> {
         let mut pid = 0u32;
         // SAFETY: `handle` is a live pipe handle owned by the caller; `pid` is a valid out-pointer.

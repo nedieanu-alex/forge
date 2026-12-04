@@ -1,5 +1,3 @@
-//! Domain types (Project, Session, Turn, Head, Pair, Workflow), IDs, events, errors.
-
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,12 +25,10 @@ pub fn now_ms() -> UnixMs {
         .unwrap_or(0)
 }
 
-/// Id of a project (a row id in the store).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ProjectId(pub i64);
 
-/// Id of a session (a row id in the store).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SessionId(pub i64);
@@ -48,86 +44,62 @@ pub struct EventSeq(pub u64);
 pub struct Topic(String);
 
 impl Topic {
-    /// A topic from any string.
     pub fn new(s: impl Into<String>) -> Self {
         Topic(s.into())
     }
 
-    /// The topic text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// The daemon's own topic.
     pub fn daemon() -> Self {
         Topic::new("daemon")
     }
 
-    /// The topic of one project.
     pub fn project(id: ProjectId) -> Self {
         Topic(format!("project:{}", id.0))
     }
 
-    /// The topic of one session.
     pub fn session(id: SessionId) -> Self {
         Topic(format!("session:{}", id.0))
     }
 
-    /// The heads topic of one lead session.
     pub fn heads(id: SessionId) -> Self {
         Topic(format!("heads:{}", id.0))
     }
 }
 
-/// A project folder Forge knows about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
-    /// Store id.
     pub id: ProjectId,
     /// Absolute project folder.
     pub root: PathBuf,
-    /// Display name.
     pub name: String,
-    /// When the project was first recorded.
     pub created_at_ms: UnixMs,
 }
 
-/// A conversation inside a project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
-    /// Store id.
     pub id: SessionId,
-    /// The owning project.
     pub project: ProjectId,
-    /// Display title.
     pub title: String,
-    /// When the session was created.
     pub created_at_ms: UnixMs,
 }
 
-/// An event before it has a sequence number.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewEvent {
-    /// What the event is about.
     pub topic: Topic,
     /// Event kind, for example `ping`.
     pub kind: String,
-    /// Free-form JSON body.
     pub payload: serde_json::Value,
 }
 
-/// A stored event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
-    /// Position in the event log.
     pub seq: EventSeq,
-    /// When the event was appended.
     pub at_ms: UnixMs,
-    /// What the event is about.
     pub topic: Topic,
-    /// Event kind.
     pub kind: String,
-    /// Free-form JSON body.
     pub payload: serde_json::Value,
 }
 

@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use crate::GitError;
 use crate::worktree::Worktrees;
 
-/// A before-turn audit snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EscapeAudit {
     repo: PathBuf,
@@ -15,7 +14,6 @@ pub struct EscapeAudit {
     git_metadata: String,
 }
 
-/// Paths whose contents changed between two audit snapshots.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EscapeReport {
     /// Monitored checkout or worktree paths whose tree oid changed.
@@ -42,7 +40,6 @@ impl EscapeAudit {
         })
     }
 
-    /// Compare the current state with this snapshot.
     pub async fn compare(&self, git: &Worktrees) -> Result<EscapeReport, GitError> {
         let mut escaped_paths = Vec::new();
         for (path, before) in &self.trees {

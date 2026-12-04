@@ -1,5 +1,3 @@
-//! Display blocks produced by the transcript fold, plus their egui rendering.
-
 use std::collections::BTreeMap;
 
 use egui::{CornerRadius, Frame, Margin, RichText, Sense, Stroke, Ui, vec2};
@@ -9,38 +7,25 @@ use crate::theme::{Theme, font_semibold};
 use crate::transcript::markdown::{MdDoc, estimate_height, render_markdown};
 use crate::transcript::tool_kind::{ToolKind, ordered_kinds};
 
-/// One tool call inside a grouped tool line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCallRow {
-    /// Engine tool call id.
     pub id: String,
-    /// Engine-reported tool name.
     pub name: String,
-    /// Classified kind.
     pub kind: ToolKind,
-    /// Bounded input summary.
     pub input: String,
-    /// Bounded output summary when the call ended with one.
     pub output: Option<String>,
-    /// Whether the tool reported an error.
     pub is_error: bool,
-    /// Event timestamp when the call started.
     pub started_ms: i64,
-    /// Event timestamp when the call ended.
     pub ended_ms: Option<i64>,
 }
 
-/// A group of consecutive tool calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolGroup {
-    /// Calls in arrival order.
     pub calls: Vec<ToolCallRow>,
-    /// Whether the user expanded the group.
     pub expanded: bool,
 }
 
 impl ToolGroup {
-    /// Count calls per kind in stable display order.
     pub fn counts(&self) -> BTreeMap<ToolKind, usize> {
         let mut counts = BTreeMap::new();
         for call in &self.calls {
@@ -63,7 +48,6 @@ impl ToolGroup {
         end.saturating_sub(start).max(0)
     }
 
-    /// The muted one-line summary shown in the transcript.
     pub fn summary(&self) -> String {
         let counts = self.counts();
         let total = self.calls.len();
@@ -132,89 +116,62 @@ fn format_count(count: usize, one: &'static str, many: &'static str) -> String {
     }
 }
 
-/// One step in a plan card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanStep {
-    /// Step text without its list marker.
     pub text: String,
     /// Whether the step is ticked. M3 ticks are all-or-nothing.
     pub done: bool,
 }
 
-/// Severity of an inline turn notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeKind {
-    /// Informational muted notice.
     Info,
-    /// Error notice.
     Error,
 }
 
-/// A transcript display block.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
-    /// A user prompt.
     User {
-        /// Prompt text.
         text: String,
         /// Whether a later rewind made this turn inactive.
         rewound: bool,
     },
-    /// Assistant markdown.
     Assistant {
-        /// Parsed markdown document.
         doc: MdDoc,
         /// Whether a later rewind made this turn inactive.
         rewound: bool,
     },
-    /// Collapsed thinking text.
     Thinking {
-        /// Thinking text.
         text: String,
         /// Whether a later rewind made this turn inactive.
         rewound: bool,
     },
-    /// Consecutive tool calls grouped into one summary.
     ToolGroup {
-        /// The group.
         group: ToolGroup,
         /// Whether a later rewind made this turn inactive.
         rewound: bool,
     },
-    /// A Plan-mode plan card.
     PlanCard {
-        /// Per-session plan turn number.
         turn_n: u32,
-        /// Parsed steps.
         steps: Vec<PlanStep>,
-        /// Whether the user approved it.
         approved: bool,
         /// Whether a later rewind made this turn inactive.
         rewound: bool,
     },
     /// A checkpoint row. Activating Rewind emits an action; no IPC happens here.
     CheckpointRow {
-        /// Checkpoint number.
         n: u32,
-        /// Whether the project is git-tracked.
         tracked: bool,
     },
-    /// The cost/usage footer under an Ask answer.
     AskFooter {
-        /// Engine that answered.
         engine: EngineKind,
-        /// Model text when reported or chosen.
         model: Option<String>,
-        /// Final usage.
         usage: TokenUsage,
         /// Whether a later rewind made this turn inactive.
         rewound: bool,
     },
-    /// Inline turn notice.
     Notice {
-        /// Severity.
         kind: NoticeKind,
-        /// Short notice text.
         text: String,
     },
 }
@@ -235,19 +192,10 @@ impl Block {
     }
 }
 
-/// An interaction the transcript reports to its caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TranscriptAction {
-    /// Rewind files to a checkpoint.
-    Rewind {
-        /// Checkpoint number.
-        checkpoint: u32,
-    },
-    /// Approve a plan turn.
-    ApprovePlan {
-        /// Per-session plan turn number.
-        turn: u32,
-    },
+    Rewind { checkpoint: u32 },
+    ApprovePlan { turn: u32 },
 }
 
 fn muted(text: &str, theme: &Theme, size: f32) -> RichText {
@@ -555,22 +503,18 @@ pub fn estimate_block_height(block: &Block, width: f32, theme: &Theme) -> f32 {
     }
 }
 
-/// Width of the canvas's centre column.
 pub fn transcript_column_width(theme: &Theme) -> f32 {
     theme.sizes.transcript_max_width
 }
 
-/// Maximum width of a user bubble from the approved canvas.
 fn user_bubble_max_width(theme: &Theme) -> f32 {
     theme.sizes.bubble_max_width
 }
 
-/// The canvas's vertical gap between blocks.
 pub fn block_gap(theme: &Theme) -> f32 {
     theme.space.s14
 }
 
-/// Allocate spacing constants consistently in one place for the transcript view.
 pub fn content_padding(theme: &Theme) -> egui::Vec2 {
     vec2(theme.space.s18, theme.space.s18)
 }

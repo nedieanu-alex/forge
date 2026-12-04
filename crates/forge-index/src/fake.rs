@@ -17,7 +17,6 @@ pub struct FakeIndex {
 }
 
 impl FakeIndex {
-    /// Create an empty fake backend.
     pub fn new() -> Self {
         Self::default()
     }

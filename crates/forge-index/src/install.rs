@@ -52,21 +52,14 @@ impl InstallSource {
     }
 }
 
-/// User-confirmed install input.
 pub type InstallOptions = forge_install::InstallOptions;
 
-/// Completed install.
 #[derive(Debug, Clone)]
 pub struct InstallOutcome {
-    /// Plan that was executed.
     pub plan: InstallPlan,
-    /// Final `codegraph-<version>` folder.
     pub install_dir: PathBuf,
-    /// Located executable.
     pub binary: PathBuf,
-    /// Install-map entry.
     pub record: InstallRecord,
-    /// Whether an existing valid install was reused instead of downloading again.
     pub reused_existing: bool,
 }
 
@@ -271,7 +264,6 @@ pub async fn install_codegraph_from(
     .await
 }
 
-/// Remove the files of a recorded CodeGraph install, then its InstallMap entry.
 pub fn uninstall_codegraph(data: &DataDir, path: &Path) -> Result<bool, IndexError> {
     uninstall(data, "codegraph", path).map_err(map_install_error)
 }
@@ -287,7 +279,6 @@ pub fn move_codegraph(
     move_install(data, "codegraph", from, to, c_confirmed).map_err(map_install_error)
 }
 
-/// Locate the CodeGraph executable below a recorded install folder.
 pub fn locate_binary(root: &Path) -> Option<PathBuf> {
     let direct = root.join(executable_name());
     if direct.is_file() {

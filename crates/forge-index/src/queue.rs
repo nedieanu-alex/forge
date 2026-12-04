@@ -5,21 +5,16 @@ use std::collections::{HashMap, VecDeque};
 
 use forge_core::ProjectId;
 
-/// Work the single index worker can perform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum JobKind {
-    /// Incremental sync.
     Sync,
     /// Full build/rebuild; stronger than sync.
     Build,
 }
 
-/// One queued job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Job {
-    /// Project being indexed.
     pub project: ProjectId,
-    /// Job kind.
     pub kind: JobKind,
 }
 
@@ -66,17 +61,14 @@ impl JobQueue {
         self.fifo.retain(|job| job.project != project);
     }
 
-    /// Queued kind for one project.
     pub fn queued(&self, project: ProjectId) -> Option<JobKind> {
         self.queued.get(&project).copied()
     }
 
-    /// Number of queued jobs.
     pub fn len(&self) -> usize {
         self.fifo.len()
     }
 
-    /// Whether nothing waits.
     pub fn is_empty(&self) -> bool {
         self.fifo.is_empty()
     }

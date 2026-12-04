@@ -10,7 +10,6 @@ const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-/// Colour tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Colors {
     pub bg: Color32,
@@ -42,23 +41,15 @@ pub struct Colors {
     pub hover_strong: Color32,
     /// Text of controls that are not built yet (approximate; not in the canvas).
     pub text_disabled: Color32,
-    /// Drop shadow colour of popups.
     pub shadow: Color32,
-    /// Dot of an idle session in the Earlier list.
     pub dot_idle: Color32,
-    /// Claude's engine dot in the composer engine chip.
     pub engine_claude: Color32,
-    /// Collapsed thinking lines in a transcript.
     pub thinking: Color32,
     /// Current editor line fill (white at 5% alpha).
     pub line_highlight: Color32,
-    /// Editor line-number colour.
     pub line_number: Color32,
-    /// LIVE badge background in the agent browser.
     pub live_bg: Color32,
-    /// LIVE badge text in the agent browser.
     pub live_text: Color32,
-    /// Blue-grey informational step dot in the agent browser.
     pub step_info: Color32,
 }
 
@@ -95,7 +86,6 @@ pub struct AnsiColors {
     pub bright_white: Color32,
 }
 
-/// Syntax highlighting colours (code blocks and, later, the editor).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SyntaxColors {
     pub keyword: Color32,
@@ -106,7 +96,6 @@ pub struct SyntaxColors {
     pub number: Color32,
 }
 
-/// Corner radii in points.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Radii {
     pub r6: u8,
@@ -117,7 +106,6 @@ pub struct Radii {
     pub r12: u8,
 }
 
-/// Spacing scale in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spacing {
     pub s2: f32,
@@ -132,7 +120,6 @@ pub struct Spacing {
     pub s22: f32,
 }
 
-/// Fixed component sizes in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sizes {
     pub title_bar: f32,
@@ -140,56 +127,35 @@ pub struct Sizes {
     pub status_bar: f32,
     pub button: f32,
     pub icon_button: f32,
-    /// Small painted glyph-sized icon inside sidebar controls.
     pub icon_small: f32,
-    /// Click target for one sidebar row action.
     pub sidebar_action: f32,
-    /// Expansion triangle in the Explorer tree.
     pub tree_expander: f32,
     pub sidebar: f32,
     pub right_panel: f32,
     pub composer_max_width: f32,
-    /// Transcript centre column.
     pub transcript_max_width: f32,
-    /// User-message bubble maximum width.
     pub bubble_max_width: f32,
     pub title_btn_w: f32,
     pub ring: f32,
     pub send_btn: f32,
     pub small_btn: f32,
-    /// Agents-running chip dot.
     pub chip_dot_small: f32,
-    /// Session status dot.
     pub chip_dot: f32,
-    /// Engine dot in composer chips.
     pub chip_dot_large: f32,
-    /// IDE Explorer width.
     pub explorer: f32,
-    /// IDE right panel width.
     pub ide_right_panel: f32,
-    /// Editor tab bar height.
     pub tab_bar: f32,
-    /// Editor breadcrumb strip height.
     pub breadcrumb: f32,
-    /// IDE bottom panel height.
     pub bottom_panel: f32,
-    /// Editor change-gutter lane width.
     pub gutter: f32,
-    /// Editor line-number column width.
     pub line_number_col: f32,
-    /// Agent-browser right panel width.
     pub browser_panel: f32,
-    /// Agent-browser bottom developer panel height.
     pub browser_devtools: f32,
-    /// Agent-browser steer/sign-in panel height.
     pub browser_steer: f32,
-    /// Agent-browser LIVE badge height.
     pub browser_badge: f32,
-    /// Agent-browser address field height.
     pub browser_address: f32,
 }
 
-/// Type sizes in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextSizes {
     pub base: f32,
@@ -199,25 +165,18 @@ pub struct TextSizes {
     pub session_title: f32,
     pub page_title: f32,
     pub mono: f32,
-    /// Smallest UI text (menu headers and hints).
     pub micro: f32,
     /// Line height as a multiple of the font size (canvas: 1.45).
     pub line: f32,
     /// Chip text (same size as metadata, named for the component).
     pub chip: f32,
-    /// Small chip text, for role chips in the Heads panel.
     pub chip_small: f32,
-    /// Editor text size.
     pub editor: f32,
-    /// Editor line height in points.
     pub editor_line: f32,
-    /// Terminal text size.
     pub terminal: f32,
-    /// Terminal line height in points.
     pub terminal_line: f32,
 }
 
-/// All tokens of one theme.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     pub colors: Colors,
@@ -229,22 +188,17 @@ pub struct Theme {
     pub text: TextSizes,
 }
 
-/// Font family name for Inter Medium (500).
 pub const FONT_MEDIUM: &str = "Inter-Medium";
-/// Font family name for Inter SemiBold (600).
 pub const FONT_SEMIBOLD: &str = "Inter-SemiBold";
 
-/// Inter Regular (400) at `size` points.
 pub fn font_regular(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
-/// Inter Medium (500) at `size` points.
 pub fn font_medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(FONT_MEDIUM.into()))
 }
 
-/// Inter SemiBold (600) at `size` points.
 pub fn font_semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(FONT_SEMIBOLD.into()))
 }
@@ -280,7 +234,6 @@ impl Theme {
         }
     }
 
-    /// One fixed ANSI palette entry.
     pub fn terminal_ansi(&self, index: u8) -> Color32 {
         let ansi = self.ansi;
         match index {
@@ -320,7 +273,6 @@ impl Theme {
         Color32::from_rgb(r, g, b)
     }
 
-    /// The default theme, Forge Dark.
     pub fn forge_dark() -> Self {
         Self {
             colors: Colors {
@@ -510,7 +462,6 @@ impl Theme {
         ctx.set_fonts(fonts);
     }
 
-    /// Map the tokens onto egui's visuals and text styles.
     pub fn apply(&self, ctx: &egui::Context) {
         let c = &self.colors;
         let mut v = egui::Visuals::dark();

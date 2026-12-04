@@ -1,5 +1,3 @@
-//! Unified-diff reading and hunk parsing.
-
 use std::ffi::OsString;
 use std::path::Path;
 

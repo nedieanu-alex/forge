@@ -34,22 +34,16 @@ const CLOSE_GRACE: Duration = Duration::from_millis(200);
 const INHERITED_COLOUR_POLICY_VARS: &[&str] =
     &["NO_COLOR", "CLICOLOR", "CLICOLOR_FORCE", "CARGO_TERM_COLOR"];
 
-/// Errors from terminal operations.
 #[derive(Debug, thiserror::Error)]
 pub enum TerminalError {
-    /// A wire value failed validation.
     #[error("bad input: {0}")]
     BadInput(String),
-    /// The terminal id is not open.
     #[error("terminal not found")]
     NoSuchTerminal,
-    /// Forge project paths failed.
     #[error("paths: {0}")]
     Paths(#[from] PathsError),
-    /// PTY setup or shell resolution failed.
     #[error("pty: {0}")]
     Pty(String),
-    /// I/O failed.
     #[error("i/o: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -57,13 +51,10 @@ pub enum TerminalError {
 /// One raw output chunk with the absolute sequence of its first byte.
 #[derive(Debug, Clone)]
 pub struct TermChunk {
-    /// First absolute byte sequence.
     pub seq: u64,
-    /// Raw output bytes.
     pub data: Vec<u8>,
 }
 
-/// An atomic replay snapshot.
 #[derive(Debug, Clone)]
 pub struct TermSnapshot {
     /// Absolute byte sequence immediately after `data`.
@@ -75,13 +66,10 @@ pub struct TermSnapshot {
 /// One terminal subscription. Receiving `None` means the UI dropped or the terminal closed;
 /// subscribe again to get a fresh atomic snapshot.
 pub struct TermSubscription {
-    /// Atomic replay snapshot.
     pub snapshot: TermSnapshot,
-    /// Live chunks after the snapshot.
     pub receiver: mpsc::Receiver<TermChunk>,
 }
 
-/// Byte ring with absolute stream positions.
 #[derive(Debug)]
 pub(crate) struct ByteRing {
     cap: usize,
@@ -157,7 +145,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Daemon-owned terminal sessions.
 #[derive(Clone)]
 pub struct Terminals {
     inner: Arc<Mutex<Inner>>,
@@ -310,7 +297,6 @@ impl Terminals {
         Ok(())
     }
 
-    /// List one project's terminals.
     pub fn list(&self, project: forge_core::ProjectId) -> Vec<TermInfo> {
         lock(&self.inner)
             .terminals
@@ -320,7 +306,6 @@ impl Terminals {
             .collect()
     }
 
-    /// Write input bytes to the PTY.
     pub fn input(&self, id: TermId, bytes: &[u8]) -> Result<(), TerminalError> {
         let writer = {
             let inner = lock(&self.inner);
@@ -336,7 +321,6 @@ impl Terminals {
         Ok(())
     }
 
-    /// Resize the PTY.
     pub fn resize(&self, id: TermId, size: TermSize) -> Result<(), TerminalError> {
         let size = TermSize::new(size.cols, size.rows).map_err(TerminalError::BadInput)?;
         let mut inner = lock(&self.inner);
@@ -355,7 +339,6 @@ impl Terminals {
         Ok(())
     }
 
-    /// Read an atomic replay snapshot.
     pub fn snapshot(&self, id: TermId) -> Result<TermSnapshot, TerminalError> {
         lock(&self.inner)
             .terminals

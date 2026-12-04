@@ -11,31 +11,23 @@ use crate::{DataDir, PathsError};
 
 const FILE_VERSION: u32 = 1;
 
-/// Who installed something.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum InstalledBy {
-    /// The user, by hand.
     User,
     /// Forge itself (Settings > Tools).
     Forge,
-    /// An agent session.
     Agent {
-        /// The session that installed it.
         session: String,
     },
 }
 
-/// What to record.
 #[derive(Debug, Clone)]
 pub struct NewInstall {
-    /// Tool name.
     pub name: String,
-    /// Version, if known.
     pub version: Option<String>,
     /// Where it lives; must be absolute.
     pub path: PathBuf,
-    /// Who installed it.
     pub installed_by: InstalledBy,
     /// The project it belongs to, if any (its folder is an allowed location).
     pub project_root: Option<PathBuf>,
@@ -43,22 +35,14 @@ pub struct NewInstall {
     pub user_chosen_location: bool,
 }
 
-/// One recorded install.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallRecord {
-    /// Tool name.
     pub name: String,
-    /// Version, if known.
     pub version: Option<String>,
-    /// Where it lives.
     pub path: PathBuf,
-    /// Total size of the files, in bytes.
     pub size_bytes: u64,
-    /// Who installed it.
     pub installed_by: InstalledBy,
-    /// When it was recorded, unix milliseconds.
     pub installed_at_ms: i64,
-    /// The project folder it was recorded under, if any.
     #[serde(default)]
     pub project_root: Option<PathBuf>,
     /// The user chose this location (so it may lie outside the project folder).
@@ -72,7 +56,6 @@ struct FileFormat {
     entries: Vec<InstallRecord>,
 }
 
-/// The list of installs, backed by a JSON file.
 #[derive(Debug)]
 pub struct InstallMap {
     file: PathBuf,

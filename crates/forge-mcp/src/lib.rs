@@ -1,5 +1,3 @@
-//! MCP server (`forge mcp-serve`, stdio) and MCP client registry for user servers.
-
 mod browser_tools;
 mod rpc;
 mod tools;

@@ -17,31 +17,21 @@ use crate::report::{
 use crate::stats::summarize;
 use crate::suite::Suite;
 
-/// How a benchmark run is shaped.
 #[derive(Debug, Clone)]
 pub struct BenchOptions {
-    /// Arms to run.
     pub arms: Vec<Arm>,
-    /// Repetitions per task per arm.
     pub runs: usize,
-    /// Report output directory.
     pub out_dir: PathBuf,
-    /// Scratch directory for repository copies.
     pub tmp_dir: PathBuf,
-    /// Optional model name for report metadata.
     pub model: Option<String>,
-    /// Optional effort name for report metadata.
     pub effort: Option<String>,
     /// CodeGraph version for report metadata when the arm has an installed backend.
     pub codegraph_version: Option<String>,
 }
 
-/// A completed benchmark and its report files.
 #[derive(Debug)]
 pub struct BenchRun {
-    /// Structured report data.
     pub report: BenchReport,
-    /// Written report files.
     pub files: ReportFiles,
 }
 

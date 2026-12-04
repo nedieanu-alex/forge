@@ -1,5 +1,3 @@
-//! Head lifecycle orchestration behind the daemon-independent `HeadService` API.
-
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -21,28 +19,21 @@ use forge_paths::project::ProjectDirs;
 use forge_store::{Store, StoreError};
 use tokio::sync::{Mutex, mpsc, watch};
 
-/// A boxed future used by object-safe service boundary traits.
 pub type BoxFuture<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 /// Publishes durable head events. Implemented by the daemon's event hub.
 pub trait HeadEventSink: Send + Sync {
-    /// Persist and broadcast one event.
     fn publish<'a>(&'a self, event: NewEvent) -> BoxFuture<'a, Result<(), StoreError>>;
 }
 
-/// Failure to start or control a head turn at the daemon boundary.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum HeadTurnError {
-    /// The head session is already busy.
     #[error("session busy: {0}")]
     Busy(String),
-    /// The requested engine is unavailable.
     #[error("engine is not installed or configured")]
     NoEngine,
-    /// Input failed validation.
     #[error("bad input: {0}")]
     BadInput(String),
-    /// Any other turn failure.
     #[error("{0}")]
     Other(String),
 }
@@ -50,11 +41,9 @@ pub enum HeadTurnError {
 /// One head turn start, with the filesystem placement already decided by `HeadService`.
 #[derive(Debug, Clone)]
 pub struct HeadTurnLaunch {
-    /// Turn row input.
     pub start: StartTurn,
     /// The lead checkout / repository root.
     pub project_root: PathBuf,
-    /// The working directory the engine must receive.
     pub cwd: PathBuf,
     /// Editing-head slug whose fence and scratch must be used; `None` for a read-only head.
     pub fence_slug: Option<HeadSlug>,
@@ -62,20 +51,16 @@ pub struct HeadTurnLaunch {
 
 /// The daemon-owned turn surface `HeadService` needs. Implementations hide `TurnService`.
 pub trait HeadTurns: Send + Sync {
-    /// Start one head turn.
     fn start<'a>(&'a self, launch: HeadTurnLaunch) -> BoxFuture<'a, Result<TurnId, HeadTurnError>>;
     /// Interrupt a running turn. Interrupt is idempotent.
     fn interrupt<'a>(&'a self, turn: TurnId) -> BoxFuture<'a, ()>;
     /// A counter bumped whenever any daemon turn reaches terminal bookkeeping.
     fn ended(&self) -> watch::Receiver<u64>;
-    /// Whether the lead session currently has a running turn.
     fn lead_running<'a>(&'a self, lead: SessionId) -> BoxFuture<'a, bool>;
 }
 
-/// Errors from head orchestration.
 #[derive(Debug, thiserror::Error)]
 pub enum HeadServiceError {
-    /// Domain authorization or lookup failed.
     #[error(transparent)]
     Domain(#[from] HeadError),
     /// The call was refused before state changed.
@@ -84,19 +69,14 @@ pub enum HeadServiceError {
     /// Merge was refused before anything was written.
     #[error("merge refused: {0:?}")]
     MergeRefused(MergeRefused),
-    /// Store failure.
     #[error("store: {0}")]
     Store(#[from] StoreError),
-    /// Git failure.
     #[error("git: {0}")]
     Git(#[from] forge_git::GitError),
-    /// Project path failure.
     #[error("paths: {0}")]
     Paths(#[from] PathsError),
-    /// Head turn failure.
     #[error("turn: {0}")]
     Turn(#[from] HeadTurnError),
-    /// Filesystem failure.
     #[error("i/o: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -142,14 +122,12 @@ struct Inner {
     restart_tx: mpsc::UnboundedSender<(HeadRecord, String)>,
 }
 
-/// Daemon-independent orchestration of Hydra heads.
 #[derive(Clone)]
 pub struct HeadService {
     inner: Arc<Inner>,
 }
 
 impl HeadService {
-    /// Build the service over durable state, git operations, daemon turns and event publication.
     pub fn new(
         store: Arc<dyn Store>,
         git: Worktrees,

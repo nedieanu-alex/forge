@@ -1,5 +1,3 @@
-//! Correctness checks applied after an engine answer.
-
 use std::path::{Component, Path, PathBuf};
 
 use forge_paths::fence::ProcessFence;
@@ -9,14 +7,11 @@ use serde::{Deserialize, Serialize};
 use crate::BenchError;
 use crate::suite::Check;
 
-/// The result of one correctness check.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CheckResult {
-    /// Whether the check passed completely.
     pub passed: bool,
     /// Partial score from 0.0 to 1.0.
     pub score: f32,
-    /// Short human-readable detail.
     pub detail: String,
 }
 

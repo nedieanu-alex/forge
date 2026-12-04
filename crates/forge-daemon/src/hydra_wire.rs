@@ -1,5 +1,3 @@
-//! Wiring between the daemon's turn/event services and `forge-hydra`.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -37,8 +35,7 @@ impl McpCaps {
     pub fn mint(&self, lead: SessionId, scope: McpScope) -> McpCap {
         let mut bytes = [0_u8; 16];
         if getrandom::fill(&mut bytes).is_err() {
-            // The OS CSPRNG failing is already fatal elsewhere in the daemon; this fallback
-            // still never reuses a value because it includes time and an atomic counter.
+            // D138
             use std::sync::atomic::{AtomicU64, Ordering};
             static NEXT: AtomicU64 = AtomicU64::new(1);
             let now = forge_core::now_ms() as u64;
@@ -87,7 +84,6 @@ impl McpCaps {
             .map(|entry| entry.lead)
     }
 
-    /// The tool scope recorded for one capability.
     pub fn scope(&self, cap: &McpCap) -> Option<McpScope> {
         lock_caps(&self.inner)
             .get(cap.as_str())
@@ -105,13 +101,11 @@ impl McpCaps {
     }
 }
 
-/// `HeadEventSink` over the daemon event hub.
 pub struct HubHeadEvents {
     hub: Arc<EventHub>,
 }
 
 impl HubHeadEvents {
-    /// Wrap the hub.
     pub fn new(hub: Arc<EventHub>) -> Self {
         Self { hub }
     }
@@ -126,13 +120,11 @@ impl HeadEventSink for HubHeadEvents {
     }
 }
 
-/// `HeadTurns` over the daemon-owned turn service.
 pub struct DaemonHeadTurns {
     turns: TurnService,
 }
 
 impl DaemonHeadTurns {
-    /// Wrap the turn service.
     pub fn new(turns: TurnService) -> Self {
         Self { turns }
     }

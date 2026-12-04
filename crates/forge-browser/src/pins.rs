@@ -1,32 +1,22 @@
-//! Chrome for Testing pins. Google publishes no checksums for these archives, so these
-//! sha256 values were computed from the one-time reviewed download recorded in
-//! `docs/evidence/M7/pins.txt`.
+//! D143
 
 use std::path::PathBuf;
 
 use forge_install::{ArchiveKind, PinnedArchive};
 
-/// Pinned Chrome for Testing version.
 pub const CFT_VERSION: &str = "158.0.8127.107";
-/// Chrome for Testing download base URL.
 pub const CFT_BASE_URL: &str = "https://storage.googleapis.com/chrome-for-testing-public";
 /// Exact install refusal while hashes are unpinned.
 pub const UNPINNED_CFT_MESSAGE: &str = "Chrome for Testing checksums are not pinned yet — ask the user to approve a one-time download to pin them";
 
-/// One per-platform Chrome for Testing pin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChromePin {
-    /// Platform key used by Chrome for Testing.
     pub platform: &'static str,
-    /// Asset file name.
     pub file: &'static str,
-    /// Exact compressed size.
     pub size: u64,
     /// Reviewed SHA-256. `None` is only for a test pin and is never installable.
     pub sha256: Option<&'static str>,
-    /// Maximum uncompressed payload size.
     pub unpacked_max: u64,
-    /// Executable relative to the extraction root.
     pub binary_rel: &'static str,
 }
 
@@ -59,7 +49,6 @@ pub const PINS: &[ChromePin] = &[
 ];
 
 impl ChromePin {
-    /// Download URL for this pin.
     pub fn url(&self) -> String {
         format!(
             "{CFT_BASE_URL}/{CFT_VERSION}/{}/{}",
@@ -67,7 +56,6 @@ impl ChromePin {
         )
     }
 
-    /// Generic installer form.
     pub fn archive(&self) -> PinnedArchive {
         PinnedArchive {
             name: "chrome-for-testing".into(),

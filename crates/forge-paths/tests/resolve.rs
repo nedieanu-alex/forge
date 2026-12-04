@@ -1,4 +1,3 @@
-//! Tests for data-folder resolution, pointer file, and IPC endpoint naming.
 #![allow(clippy::expect_used)]
 
 use std::path::{Path, PathBuf};

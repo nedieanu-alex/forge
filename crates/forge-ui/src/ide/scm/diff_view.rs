@@ -1,17 +1,12 @@
-//! Per-file unified diff display with hunk-level actions.
-
 use egui::{Rect, RichText, Sense, Ui, vec2};
 use forge_core::ipc_repo::{DiffSide, FileDiff, HunkRef};
 
 use crate::ide::paint;
 use crate::theme::{Theme, font_medium};
 
-/// A hunk mutation requested by one diff button.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffAction {
-    /// Stage this unstaged hunk.
     Stage(HunkRef),
-    /// Unstage this staged hunk.
     Unstage(HunkRef),
     /// Discard this unstaged hunk after confirmation.
     Discard(HunkRef),

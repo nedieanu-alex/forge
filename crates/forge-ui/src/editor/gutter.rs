@@ -16,7 +16,6 @@ pub enum GutterMark {
     Deleted,
 }
 
-/// Gutter marks by zero-based line.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GutterMarks {
     /// Marks keyed by zero-based line.
@@ -24,7 +23,6 @@ pub struct GutterMarks {
 }
 
 impl GutterMarks {
-    /// Mark at a zero-based line.
     pub fn at(&self, line: usize) -> Option<GutterMark> {
         self.lines.get(&line).copied()
     }

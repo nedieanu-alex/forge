@@ -15,17 +15,10 @@ use crate::transcript::blocks::{Block, NoticeKind, PlanStep, ToolCallRow, ToolGr
 use crate::transcript::markdown::MdDoc;
 use crate::transcript::tool_kind::ToolKind;
 
-/// An event payload could not be decoded at the transcript boundary.
 #[derive(Debug, thiserror::Error)]
 pub enum TranscriptEventError {
-    /// JSON payload did not match the event kind.
     #[error("invalid {kind} payload: {message}")]
-    InvalidPayload {
-        /// Store event kind.
-        kind: String,
-        /// Serde error.
-        message: String,
-    },
+    InvalidPayload { kind: String, message: String },
 }
 
 #[derive(Debug)]
@@ -78,22 +71,18 @@ pub struct TranscriptModel {
 }
 
 impl TranscriptModel {
-    /// Blocks in display order.
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
     }
 
-    /// Mutable blocks in display order, for expansion state and rendering.
     pub fn blocks_mut(&mut self) -> &mut [Block] {
         &mut self.blocks
     }
 
-    /// Number of folded blocks.
     pub fn len(&self) -> usize {
         self.blocks.len()
     }
 
-    /// Whether the transcript is empty.
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }
@@ -154,7 +143,6 @@ impl TranscriptModel {
         Ok(false)
     }
 
-    /// Apply one agent lifecycle event.
     pub fn apply_agent(&mut self, event: &AgentEvent) -> bool {
         match event {
             AgentEvent::TurnStarted {
@@ -223,7 +211,6 @@ impl TranscriptModel {
         self.apply_engine_at(event, 0)
     }
 
-    /// Apply one engine event at `at_ms`.
     pub fn apply_engine_at(&mut self, event: &EngineEvent, at_ms: UnixMs) -> bool {
         match event {
             EngineEvent::SessionStarted { model, .. } => {

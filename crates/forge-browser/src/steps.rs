@@ -8,7 +8,6 @@ use forge_core::{SessionId, now_ms};
 
 const STEP_CAP: usize = 1_000;
 
-/// One bounded service-wide step log.
 #[derive(Debug, Default)]
 pub(crate) struct StepLog {
     entries: VecDeque<BrowserStep>,
@@ -16,7 +15,6 @@ pub(crate) struct StepLog {
 }
 
 impl StepLog {
-    /// Append one step and return it.
     pub(crate) fn record(
         &mut self,
         session: SessionId,

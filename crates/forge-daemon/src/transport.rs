@@ -5,7 +5,6 @@ use std::io;
 use forge_paths::{DataDir, IpcEndpoint};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-/// A connected byte stream.
 pub trait Io: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Io for T {}
 

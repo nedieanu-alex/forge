@@ -1,5 +1,3 @@
-//! Stateful editor model: document plus cursor, selection, background jobs and bases.
-
 use std::path::Path;
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -10,7 +8,6 @@ use crate::editor::gutter::GutterMarks;
 use crate::editor::jobs::{GutterJob, HighlightJob};
 use crate::syntax::{HighlightedCode, language_for_path};
 
-/// One editor buffer and its interaction state.
 pub struct Editor {
     document: Document,
     cursor: usize,
@@ -22,18 +19,15 @@ pub struct Editor {
     agent_base: Option<String>,
     agent_result_base: Option<String>,
     user_base: Option<String>,
-    /// Find UI state.
     pub find: FindState,
 }
 
 impl Editor {
-    /// Open a file as an editor buffer.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, OpenError> {
         let document = Document::open(path)?;
         Ok(Self::from_document(document))
     }
 
-    /// Build an editor around an existing document.
     pub fn from_document(document: Document) -> Self {
         let language = language_for_path(document.path());
         let initial = document.text();
@@ -54,12 +48,10 @@ impl Editor {
         }
     }
 
-    /// Build an in-memory editor, useful for tests and new files.
     pub fn from_text(path: impl AsRef<Path>, text: &str) -> Self {
         Self::from_document(Document::from_text(path, text))
     }
 
-    /// Document model.
     pub fn document(&self) -> &Document {
         &self.document
     }
@@ -77,25 +69,21 @@ impl Editor {
         self.find.cached_matches(document).len()
     }
 
-    /// Cursor char index.
     pub fn cursor(&self) -> usize {
         self.cursor
     }
 
-    /// Ordered selection range in char indices, if one exists.
     pub fn selection_range(&self) -> Option<(usize, usize)> {
         let anchor = self.selection_anchor?;
         (anchor != self.cursor).then(|| (anchor.min(self.cursor), anchor.max(self.cursor)))
     }
 
-    /// Selected text.
     pub fn selected_text(&self) -> String {
         self.selection_range()
             .map(|(start, end)| self.document.slice_chars(start, end))
             .unwrap_or_default()
     }
 
-    /// Set the cursor, optionally extending the selection.
     pub fn set_cursor(&mut self, cursor: usize, extend_selection: bool) {
         let cursor = cursor.min(self.document.len_chars());
         if extend_selection {
@@ -108,7 +96,6 @@ impl Editor {
         self.cursor = cursor;
     }
 
-    /// Select the whole document.
     pub fn select_all(&mut self) {
         self.selection_anchor = Some(0);
         self.cursor = self.document.len_chars();
@@ -148,7 +135,6 @@ impl Editor {
         Ok(())
     }
 
-    /// Delete one grapheme forwards or delete the selection.
     pub fn delete_forward(&mut self) -> Result<(), EditError> {
         if let Some((start, end)) = self.selection_range() {
             self.document.replace_range(start, end, "")?;
@@ -164,7 +150,6 @@ impl Editor {
         Ok(())
     }
 
-    /// Undo one edit group.
     pub fn undo(&mut self) {
         if let Some(cursor) = self.document.undo() {
             self.cursor = cursor;
@@ -172,7 +157,6 @@ impl Editor {
         }
     }
 
-    /// Redo one edit group.
     pub fn redo(&mut self) {
         if let Some(cursor) = self.document.redo() {
             self.cursor = cursor;
@@ -180,13 +164,11 @@ impl Editor {
         }
     }
 
-    /// Move left by one grapheme.
     pub fn move_left(&mut self, extend: bool) {
         let next = self.prev_grapheme(self.cursor);
         self.set_cursor(next, extend);
     }
 
-    /// Move right by one grapheme.
     pub fn move_right(&mut self, extend: bool) {
         let next = self.next_grapheme(self.cursor);
         self.set_cursor(next, extend);
@@ -201,7 +183,6 @@ impl Editor {
         self.set_cursor(index, extend);
     }
 
-    /// Move to the start or end of the current line.
     pub fn move_home_end(&mut self, end: bool, extend: bool) {
         let (line, _) = self.document.line_col(self.cursor);
         let column = if end {
@@ -213,12 +194,10 @@ impl Editor {
         self.set_cursor(index, extend);
     }
 
-    /// Save the document with conflict protection.
     pub fn save(&mut self) -> Result<SaveOutcome, SaveError> {
         self.save_with_mode(SaveMode::IfUnchangedOnDisk)
     }
 
-    /// Save the document with an explicit conflict policy.
     pub fn save_with_mode(&mut self, mode: SaveMode) -> Result<SaveOutcome, SaveError> {
         self.document.save(mode)
     }
@@ -253,32 +232,26 @@ impl Editor {
         self.gutter.bump_base();
     }
 
-    /// Clear both agent checkpoints.
     pub fn clear_agent_base(&mut self) {
         self.agent_base = None;
         self.agent_result_base = None;
         self.gutter.bump_base();
     }
 
-    /// Set the uncommitted/HEAD base. Until git wiring lands this defaults to the
-    /// text as opened, which makes local typing visible as user edits.
     pub fn set_uncommitted_base(&mut self, text: impl Into<String>) {
         self.user_base = Some(text.into());
         self.gutter.bump_base();
     }
 
-    /// Clear the uncommitted/HEAD base and its gutter marks.
     pub fn clear_uncommitted_base(&mut self) {
         self.user_base = None;
         self.gutter.bump_base();
     }
 
-    /// Latest asynchronous gutter marks.
     pub fn gutter_marks(&self) -> Option<&GutterMarks> {
         self.gutter.marks()
     }
 
-    /// Latest asynchronous highlighted document.
     pub fn highlighted(&self) -> Option<&HighlightedCode> {
         self.highlight.highlighted()
     }
@@ -311,7 +284,6 @@ impl Editor {
         self.gutter.poll();
     }
 
-    /// Test hook for deterministic gutter assertions.
     pub fn set_gutter_marks_for_test(&mut self, marks: GutterMarks) {
         self.gutter.set_marks_for_test(marks);
     }

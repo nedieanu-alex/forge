@@ -1,5 +1,3 @@
-//! SQLite implementation of [`Store`].
-
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -23,19 +21,14 @@ use crate::{Store, StoreError};
 /// What `forge doctor` learns about a database without changing it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreHealth {
-    /// Whether the database file exists.
     pub exists: bool,
     /// Schema version in the file (0 when it does not exist).
     pub schema_version: u32,
-    /// Highest version this build supports.
     pub supported: u32,
-    /// The journal mode, for example `wal`.
     pub journal_mode: String,
-    /// Whether `PRAGMA quick_check` returned `ok`.
     pub quick_check_ok: bool,
 }
 
-/// A [`Store`] backed by one SQLite connection behind a mutex.
 #[derive(Debug)]
 pub struct SqliteStore {
     conn: Mutex<Connection>,
@@ -54,7 +47,7 @@ impl SqliteStore {
     /// Open (creating if needed) the database at `path`, set pragmas and migrate.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let mut conn = Connection::open(path)?;
-        // temp_store=MEMORY first: SQLite must never write temp files into the OS temp folder.
+        // D36: temp_store=MEMORY is set first.
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         // Refuse a newer database before touching its journal mode.
         let found = current_version(&conn)?;

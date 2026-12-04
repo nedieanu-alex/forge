@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use forge_core::ipc_repo::{StatusEntry, StatusState};
 
-/// The badge shown beside an Explorer row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GitBadge {
     Modified,
@@ -103,7 +102,7 @@ pub fn badges_from_repo_entries(entries: &[StatusEntry]) -> BTreeMap<String, Git
 /// Parse the `-z` form of porcelain v2 into repository-relative `/` paths.
 ///
 /// Branch headers and ignored entries carry no badge and are dropped. Non-UTF-8 or unsafe
-/// paths are dropped rather than guessed at; S2's repo service owns the complete parser.
+/// paths are dropped rather than guessed at.
 pub fn parse_porcelain_v2_z(bytes: &[u8]) -> BTreeMap<String, GitBadge> {
     let mut out = BTreeMap::new();
     let mut records = bytes.split(|b| *b == 0).filter(|r| !r.is_empty());

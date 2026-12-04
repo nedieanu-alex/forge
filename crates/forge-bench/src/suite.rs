@@ -1,5 +1,3 @@
-//! Suite parsing. TOML is parsed at the boundary into typed benchmark data.
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -8,55 +6,39 @@ use toml_edit::{DocumentMut, Table};
 
 use crate::BenchError;
 
-/// A benchmark suite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Suite {
-    /// Repositories measured by the suite.
     pub repos: Vec<RepoSpec>,
-    /// Tasks run against those repositories.
     pub tasks: Vec<Task>,
 }
 
-/// One repository in a suite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoSpec {
-    /// Stable repository name.
     pub name: String,
     /// Repository path, relative to the suite file unless absolute.
     pub path: PathBuf,
     /// Git URL for a real repository. Fixtures use `path` only.
     pub git: Option<String>,
-    /// Pinned commit for a git repository.
     pub commit: Option<String>,
 }
 
-/// One benchmark task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
-    /// Stable task id.
     pub id: String,
-    /// Repository name.
     pub repo: String,
-    /// Question, fix, feature or refactor.
     pub category: String,
-    /// Prompt given to the engine.
     pub prompt: String,
     /// External tools the task needs. The fake engine skips any non-empty list.
     pub requires: Vec<String>,
-    /// Correctness check.
     pub check: Check,
 }
 
-/// A correctness check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Check {
-    /// The answer must contain every `path:line` fact.
     Facts {
-        /// Required facts.
         facts: Vec<FileLine>,
     },
-    /// A command must exit successfully in the repository copy.
     Command {
         /// Program and arguments, never a shell invocation.
         argv: Vec<String>,
@@ -65,7 +47,6 @@ pub enum Check {
     },
 }
 
-/// One `path:line` fact.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct FileLine {
     /// Repository-relative path with `/` separators.
@@ -75,7 +56,6 @@ pub struct FileLine {
 }
 
 impl FileLine {
-    /// Parse `path:line`.
     pub fn parse(raw: &str) -> Result<Self, BenchError> {
         let (path, line) = raw
             .rsplit_once(':')
@@ -95,20 +75,17 @@ impl FileLine {
         })
     }
 
-    /// The canonical `path:line` text.
     pub fn text(&self) -> String {
         format!("{}:{}", self.path, self.line)
     }
 }
 
 impl Suite {
-    /// Load a suite file.
     pub fn load(path: &Path) -> Result<Self, BenchError> {
         let text = std::fs::read_to_string(path).map_err(crate::io_error(path.to_path_buf()))?;
         Self::parse(&text)
     }
 
-    /// Parse suite TOML.
     pub fn parse(text: &str) -> Result<Self, BenchError> {
         let doc = text
             .parse::<DocumentMut>()
@@ -177,7 +154,6 @@ impl Suite {
         Ok(())
     }
 
-    /// Serialize as suite TOML.
     pub fn to_toml(&self) -> String {
         let mut out = String::new();
         for repo in &self.repos {

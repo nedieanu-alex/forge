@@ -26,7 +26,6 @@ struct HighlightResult {
     code: HighlightedCode,
 }
 
-/// Asynchronous highlighter for one document.
 pub struct HighlightJob {
     language: Option<String>,
     tx: Sender<HighlightRequest>,
@@ -103,7 +102,6 @@ impl HighlightJob {
         self.highlighted.as_ref().map(|(_, code)| code)
     }
 
-    /// Revision of the latest non-stale highlighted document.
     pub fn highlighted_version(&self) -> Option<u64> {
         self.highlighted.as_ref().map(|(version, _)| *version)
     }
@@ -146,7 +144,6 @@ struct GutterResult {
     marks: GutterMarks,
 }
 
-/// Asynchronous gutter differ for one document.
 pub struct GutterJob {
     tx: Sender<GutterRequest>,
     rx: Receiver<GutterResult>,
@@ -158,7 +155,6 @@ pub struct GutterJob {
 }
 
 impl GutterJob {
-    /// Start the worker.
     pub fn new() -> Self {
         let (request_tx, request_rx) = mpsc::channel::<GutterRequest>();
         let (result_tx, result_rx) = mpsc::channel::<GutterResult>();
@@ -221,7 +217,6 @@ impl GutterJob {
         }
     }
 
-    /// Apply at most one finished result.
     pub fn poll(&mut self) {
         if let Ok(result) = self.rx.try_recv()
             && result.key == self.seen_key
@@ -236,7 +231,6 @@ impl GutterJob {
             || self.marks.as_ref().map(|(key, _)| *key) != Some(self.seen_key)
     }
 
-    /// Latest non-stale marks.
     pub fn marks(&self) -> Option<&GutterMarks> {
         self.marks.as_ref().map(|(_, marks)| marks)
     }

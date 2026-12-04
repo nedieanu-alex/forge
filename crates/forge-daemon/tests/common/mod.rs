@@ -18,7 +18,6 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-/// In-memory implementation of the `Store` trait.
 #[derive(Default)]
 pub struct MemStore {
     events: Mutex<Vec<Event>>,

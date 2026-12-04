@@ -1,5 +1,3 @@
-//! Dev-server command detection and the small command prompt.
-
 use std::path::Path;
 
 use egui::{CornerRadius, Key, Order, Pos2, Rect, Stroke, vec2};
@@ -9,21 +7,15 @@ use crate::theme::{Theme, font_medium, font_regular};
 /// What the title-bar dev button represents this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DevButtonState {
-    /// No dev terminal is running.
     #[default]
     Idle,
-    /// Forge is opening the dev terminal.
     Starting,
-    /// The dev terminal is open.
     Running,
-    /// The dev command exited.
     Exited,
-    /// The dev terminal could not open.
     Failed,
 }
 
 impl DevButtonState {
-    /// Button copy in the canvas style.
     pub fn label(self) -> &'static str {
         match self {
             DevButtonState::Idle => "▶ Run dev",
@@ -63,18 +55,13 @@ pub fn detect_dev_command(root: &Path) -> Option<String> {
         .then(|| "cargo run".to_owned())
 }
 
-/// What the small dev-command prompt produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DevPromptAction {
-    /// Still editing.
     Editing,
-    /// Run this command.
     Run(String),
-    /// Close without running.
     Cancel,
 }
 
-/// Draw the canvas-style command input under the dev button.
 pub fn show_command_prompt(
     ctx: &egui::Context,
     theme: &Theme,

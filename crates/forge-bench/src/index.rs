@@ -11,10 +11,8 @@ use forge_paths::install_map::InstallMap;
 
 use crate::BenchError;
 
-/// A CodeGraph binary resolved for one benchmark run.
 #[derive(Debug, Clone)]
 pub struct ResolvedCodeGraph {
-    /// Validated installed executable.
     pub binary: forge_index::InstalledBinary,
     /// Version recorded for the install, inferred from its folder, or the supported pin.
     pub version: String,
@@ -141,7 +139,6 @@ pub(crate) fn repo_root(path: &Path) -> Result<forge_core::index::RepoRoot, Benc
     forge_core::index::RepoRoot::new(path).map_err(|err| BenchError::Index(err.to_string()))
 }
 
-/// A text file in a repository copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SourceFile {
     pub(crate) relative: String,

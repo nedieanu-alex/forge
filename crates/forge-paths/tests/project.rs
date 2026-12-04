@@ -1,4 +1,3 @@
-//! Tests for the project `.forge/` layout.
 #![allow(clippy::expect_used)]
 
 use std::path::PathBuf;

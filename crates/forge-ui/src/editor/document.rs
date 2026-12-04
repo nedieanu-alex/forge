@@ -1,5 +1,3 @@
-//! Document storage, encoding detection, undo history and conflict-safe saving.
-
 use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File, OpenOptions};
 use std::hash::Hasher;
@@ -16,9 +14,7 @@ const UNDO_COALESCE: Duration = Duration::from_millis(500);
 /// Dominant line ending of the file on disk. Text inside the rope is always LF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineEnding {
-    /// Unix line endings.
     Lf,
-    /// Windows line endings.
     CrLf,
 }
 
@@ -31,28 +27,20 @@ impl LineEnding {
     }
 }
 
-/// Why a document cannot be edited or saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadOnlyReason {
     /// The bytes were not valid UTF-8. They are shown lossily and never written back.
     NotUtf8,
-    /// LF and CRLF are both present. The file is shown read-only so saving cannot
-    /// silently rewrite unrelated lines to one ending.
+    /// D136: LF and CRLF both present, so the file opens read-only.
     MixedLineEndings,
 }
 
-/// Document state as the shell presents it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocState {
-    /// Buffer and disk stamp agree.
     Clean,
-    /// Buffer has unsaved edits.
     Dirty,
-    /// The file changed on disk after it was loaded.
     ConflictOnDisk,
-    /// The file no longer exists on disk.
     DeletedOnDisk,
-    /// The file can be viewed but not edited.
     ReadOnly(ReadOnlyReason),
 }
 
@@ -85,45 +73,27 @@ pub(crate) fn hash_disk_bytes(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// Errors opening a document.
 #[derive(Debug, Error)]
 pub enum OpenError {
-    /// The file could not be read.
     #[error("read {}: {source}", path.display())]
     Io {
-        /// File path.
         path: PathBuf,
-        /// OS error.
         source: std::io::Error,
     },
-    /// Binary files are refused rather than displayed as editable text.
     #[error("{} is a binary file", path.display())]
-    Binary {
-        /// File path.
-        path: PathBuf,
-    },
-    /// Files above the editor budget are refused.
+    Binary { path: PathBuf },
     #[error("{} is too large to open ({len} bytes)", path.display())]
-    TooLarge {
-        /// File path.
-        path: PathBuf,
-        /// Size in bytes.
-        len: u64,
-    },
+    TooLarge { path: PathBuf, len: u64 },
 }
 
-/// Errors editing a document.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum EditError {
-    /// The document is read-only.
     #[error("document is read-only")]
     ReadOnly,
-    /// A char range was outside the rope or inverted.
     #[error("invalid edit range")]
     InvalidRange,
 }
 
-/// Save mode for [`Document::save`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveMode {
     /// Refuse to overwrite a file whose disk stamp changed since load or the last save.
@@ -132,37 +102,26 @@ pub enum SaveMode {
     Overwrite,
 }
 
-/// Result of a save call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveOutcome {
-    /// Bytes were written and the document is clean.
     Saved,
-    /// There were no unsaved edits.
     Unchanged,
     /// The disk file changed after our stamp. Nothing was overwritten.
     Conflict,
-    /// The document is read-only. Nothing was written.
     ReadOnly,
 }
 
-/// Errors writing a document.
 #[derive(Debug, Error)]
 pub enum SaveError {
-    /// The file or its temporary sibling could not be written.
     #[error("save {}: {source}", path.display())]
     Io {
-        /// Target path.
         path: PathBuf,
-        /// OS error.
         source: std::io::Error,
     },
     /// The target's permissions reject writes. This is detected before a temporary
     /// file is written so the failure is cheap and explicit.
     #[error("save {}: target is read-only", path.display())]
-    ReadOnly {
-        /// Target path.
-        path: PathBuf,
-    },
+    ReadOnly { path: PathBuf },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,7 +205,6 @@ impl Document {
         ))
     }
 
-    /// Make an in-memory document, used by tests and by a later new-file command.
     pub fn from_text(path: impl AsRef<Path>, text: &str) -> Self {
         let read_only = has_mixed_line_endings(text).then_some(ReadOnlyReason::MixedLineEndings);
         Self::parts(
@@ -282,7 +240,6 @@ impl Document {
         }
     }
 
-    /// Path on disk.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -298,17 +255,14 @@ impl Document {
         self.rope.to_string()
     }
 
-    /// Number of rope lines.
     pub fn len_lines(&self) -> usize {
         self.rope.len_lines()
     }
 
-    /// Number of rope chars.
     pub fn len_chars(&self) -> usize {
         self.rope.len_chars()
     }
 
-    /// Number of bytes in the normalized text.
     pub fn len_bytes(&self) -> usize {
         self.rope.len_bytes()
     }
@@ -326,25 +280,21 @@ impl Document {
         text
     }
 
-    /// Line length in chars, excluding the line terminator.
     pub fn line_len_chars(&self, line: usize) -> usize {
         self.line(line).chars().count()
     }
 
-    /// Convert a line and char column to a rope char index.
     pub fn char_index(&self, line: usize, column: usize) -> usize {
         let line = line.min(self.rope.len_lines().saturating_sub(1));
         self.rope.line_to_char(line) + column.min(self.line_len_chars(line))
     }
 
-    /// Convert a rope char index to a line and char column.
     pub fn line_col(&self, char_index: usize) -> (usize, usize) {
         let char_index = char_index.min(self.rope.len_chars());
         let line = self.rope.char_to_line(char_index);
         (line, char_index - self.rope.line_to_char(line))
     }
 
-    /// Text slice as a string.
     pub fn slice_chars(&self, start: usize, end: usize) -> String {
         let end = end.min(self.rope.len_chars());
         let start = start.min(end);
@@ -362,7 +312,6 @@ impl Document {
         self.change_revision
     }
 
-    /// Whether the buffer differs from the saved or loaded revision.
     pub fn is_dirty(&self) -> bool {
         self.revision != self.saved_revision
     }
@@ -372,22 +321,18 @@ impl Document {
         self.line_ending
     }
 
-    /// Whether the file had a UTF-8 BOM.
     pub fn has_bom(&self) -> bool {
         self.bom
     }
 
-    /// Read-only reason, if any.
     pub fn read_only(&self) -> Option<ReadOnlyReason> {
         self.read_only
     }
 
-    /// Content fingerprint this buffer was loaded or last saved with.
     pub(crate) fn disk_fingerprint(&self) -> Option<u64> {
         self.stamp.map(|stamp| stamp.hash)
     }
 
-    /// Presentation state for banners and status text.
     pub fn state(&self) -> Result<DocState, std::io::Error> {
         if let Some(reason) = self.read_only {
             return Ok(DocState::ReadOnly(reason));
@@ -457,7 +402,6 @@ impl Document {
         Ok(cursor_after)
     }
 
-    /// Replace the whole text as one undoable edit.
     pub fn replace_all(&mut self, text: &str) -> Result<(), EditError> {
         self.replace_range(0, self.rope.len_chars(), text)
             .map(|_| ())
@@ -592,9 +536,7 @@ fn detect_line_ending(text: &str) -> LineEnding {
 }
 
 fn normalize_newlines(text: &str) -> String {
-    // CRLF is normalized because it is unambiguously a line terminator. A lone CR
-    // may be meaningful content (for example inside a string literal), so it is
-    // preserved byte-for-byte in the rope and on save.
+    // D136
     text.replace("\r\n", "\n")
 }
 
@@ -635,9 +577,7 @@ fn write_preserving_links(
             fs::set_permissions(&tmp, permissions)?;
         }
         if hard_linked {
-            // Atomic replacement fundamentally cannot preserve hard links: every
-            // directory entry must keep the same inode. For that uncommon case,
-            // stage the bytes first and then rewrite the existing file in place.
+            // D136
             let mut file = OpenOptions::new().write(true).truncate(true).open(target)?;
             file.write_all(bytes)?;
             file.sync_all()?;
@@ -673,8 +613,7 @@ fn hard_link_count(path: &Path, _metadata: &fs::Metadata) -> u64 {
 
 #[cfg(not(any(unix, windows)))]
 fn hard_link_count(_path: &Path, _metadata: &fs::Metadata) -> u64 {
-    // Stable std does not expose a link count on this platform. Keeping the atomic
-    // rename is the safer default where hard-link detection is unavailable.
+    // D136
     1
 }
 

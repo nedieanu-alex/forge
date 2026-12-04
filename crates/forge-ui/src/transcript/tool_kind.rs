@@ -1,19 +1,10 @@
-//! Classification of engine tool names into the transcript's user-facing groups.
-
-/// The user-facing kind of one tool call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ToolKind {
-    /// A query against a project index.
     IndexQuery,
-    /// Reading one or more files.
     FileRead,
-    /// Searching files or symbols without an index query.
     Search,
-    /// Editing files.
     Edit,
-    /// Running a shell command or process.
     Command,
-    /// Anything else.
     Other,
 }
 
@@ -77,7 +68,6 @@ impl ToolKind {
         )
     }
 
-    /// Singular noun used in a grouped summary.
     pub fn noun(self) -> &'static str {
         match self {
             ToolKind::IndexQuery => "index query",
@@ -90,7 +80,6 @@ impl ToolKind {
     }
 }
 
-/// Ordered count of one kind inside a group.
 pub fn ordered_kinds() -> [ToolKind; 6] {
     [
         ToolKind::IndexQuery,

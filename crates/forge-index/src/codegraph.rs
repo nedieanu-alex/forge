@@ -1,7 +1,3 @@
-//! CodeGraph CLI backend. Every invocation is allow-listed, tree-contained and run with
-//! telemetry disabled. Exact CLI details marked V1-V6 are unverified until the first manual
-//! real-download check in the M6 plan.
-
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::PathBuf;
@@ -39,7 +35,6 @@ impl CodeGraph {
         CodeGraph { bin, fence }
     }
 
-    /// The executable path.
     pub fn binary(&self) -> &std::path::Path {
         self.bin.path()
     }
@@ -95,7 +90,6 @@ impl Index for CodeGraph {
                 return Ok(DiskState::Absent);
             }
             let cancel = CancelToken::new();
-            // V6 unverified: `status --json --strict` shape and its behavior on a half-built index.
             let output = self
                 .run(
                     root,
@@ -115,8 +109,6 @@ impl Index for CodeGraph {
         cancel: &'a CancelToken,
     ) -> BoxFuture<'a, Result<BuildStats, IndexError>> {
         Box::pin(async move {
-            // V4 unverified: whether `init` needs a non-interactive flag, and whether rebuilds
-            // must use `index`. The plan records `init` as build and `index` as rebuild.
             let command = if root.path().join(".codegraph").exists() {
                 "index"
             } else {
@@ -153,7 +145,6 @@ impl Index for CodeGraph {
         query: &'a forge_core::index::ExploreQuery,
     ) -> BoxFuture<'a, Result<Explored, IndexError>> {
         Box::pin(async move {
-            // V3 unverified: exact `explore --json` shape and whether it equals the MCP tool output.
             let output = self
                 .run(
                     root,
@@ -278,7 +269,6 @@ fn parse_explore_output(output: &[u8]) -> Result<String, IndexError> {
             }
         }
     }
-    // V3 unverified: tolerate a CLI that ignores `--json` and prints the same text as the MCP tool.
     Ok(trimmed.to_owned())
 }
 

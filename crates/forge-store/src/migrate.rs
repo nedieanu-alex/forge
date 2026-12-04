@@ -9,9 +9,7 @@ use crate::StoreError;
 pub struct Migration {
     /// The `user_version` after this step has applied.
     pub version: u32,
-    /// Short name, for logs.
     pub name: &'static str,
-    /// SQL batch to run.
     pub sql: &'static str,
 }
 
@@ -39,7 +37,6 @@ pub fn latest_version(migrations: &[Migration]) -> u32 {
     migrations.last().map_or(0, |m| m.version)
 }
 
-/// Read `PRAGMA user_version`.
 pub fn current_version(conn: &Connection) -> Result<u32, StoreError> {
     Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
 }

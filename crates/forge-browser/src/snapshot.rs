@@ -1,5 +1,3 @@
-//! Compact accessibility snapshots and snapshot-scoped element references.
-
 use std::collections::HashMap;
 
 use forge_core::browser::{BrowserError, Ref};
@@ -14,20 +12,16 @@ const SNAPSHOT_CAP_CHARS: usize = 20_000;
 pub(crate) struct SnapshotTarget {
     /// Chrome backend DOM node id used for internal geometry lookup.
     pub(crate) backend_node_id: Option<u64>,
-    /// Whether the node is visible.
     pub(crate) visible: bool,
-    /// Whether the node is enabled.
     pub(crate) enabled: bool,
 }
 
-/// A compact snapshot plus the reference index it minted.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CompactSnapshot {
     /// Model-facing text, already wrapped as untrusted page content.
     pub(crate) text: String,
     /// Valid references in table order.
     pub(crate) refs: Vec<Ref>,
-    /// Internal target lookup by reference text.
     pub(crate) targets: HashMap<String, SnapshotTarget>,
 }
 

@@ -1,8 +1,3 @@
-//! The project switcher popup (`design/canvases/ProjectMenu.dc.html`).
-//!
-//! Only "No project" works today, so it is the one active item. Everything else is shown
-//! disabled until the project system exists. The canvas's sample project names are not shipped.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,33 +14,25 @@ use crate::theme::{Theme, font_regular, font_semibold};
 /// Total popup width: the canvas card is 340 px minus 16 px of page padding on each side.
 const MENU_WIDTH: f32 = 308.0;
 
-/// Whether a menu row does something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemState {
-    /// The current choice (highlighted).
     Active,
-    /// Clickable.
     Enabled,
     /// Not built yet: shown dimmed and ignores input.
     Disabled,
 }
 
-/// One row of the menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
-    /// Small caps header.
     Header(&'static str),
-    /// A row with an optional right-aligned hint.
     Item {
         label: &'static str,
         hint: Option<&'static str>,
         state: ItemState,
     },
-    /// A 1 px divider.
     Divider,
 }
 
-/// The menu, top to bottom.
 pub const ENTRIES: &[Entry] = &[
     Entry::Header(copy::MENU_HEADER),
     Entry::Item {
@@ -82,14 +69,10 @@ static OPEN_FOLDER_CLICKED: AtomicBool = AtomicBool::new(false);
 /// Most projects listed under "Switch project".
 pub const MAX_RECENT: usize = 8;
 
-/// One known project row in the menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecentProject {
-    /// Display name.
     pub name: String,
-    /// Project folder.
     pub root: std::path::PathBuf,
-    /// The open project.
     pub active: bool,
 }
 
@@ -119,7 +102,6 @@ pub fn take_open_folder_click(_ctx: &egui::Context) -> bool {
     OPEN_FOLDER_CLICKED.swap(false, Ordering::SeqCst)
 }
 
-/// Is the project menu open for this button?
 pub fn is_open(button: &Response) -> bool {
     Popup::is_id_open(&button.ctx, Popup::default_response_id(button))
 }
@@ -153,8 +135,6 @@ pub fn show(button: &Response, theme: &Theme, recent: &[RecentProject]) {
                 match *entry {
                     Entry::Header(text) => {
                         header(ui, theme, text);
-                        // Known projects sit between the header and "No project", as in
-                        // the canvas.
                         for project in recent.iter().take(MAX_RECENT) {
                             let hint = root_hint(&project.root);
                             let state = if project.active {
@@ -175,8 +155,6 @@ pub fn show(button: &Response, theme: &Theme, recent: &[RecentProject]) {
                         }
                     }
                     Entry::Divider => divider(ui, theme),
-                    // "No project" is the current choice only when no project is open; closing
-                    // an open project is not built, so it is not offered then.
                     Entry::Item { label, hint, .. } if index == 1 && any_active => {
                         item(ui, theme, label, hint, ItemState::Disabled);
                     }

@@ -5,10 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::index::{IndexError, IndexReply};
 
-/// Reply payload for every index request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexResponse {
-    /// Domain result.
     pub result: Result<IndexReply, IndexError>,
 }
 

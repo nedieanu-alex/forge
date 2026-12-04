@@ -1,6 +1,3 @@
-//! Slice A tests for the engine event contract: JSON shape, truncation and the
-//! `EngineEvent` to `NewEvent` store mapping.
-
 use forge_core::engine::{
     EngineErrorKind, EngineEvent, EngineKind, EngineSessionId, ResumeToken, TimeoutKind,
     ToolSummary, TurnEnd,

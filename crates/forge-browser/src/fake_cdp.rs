@@ -11,14 +11,10 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::cdp::{BoxFuture, CdpError, CdpEvent, CdpLink, CdpSession};
 
-/// One recorded CDP command.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CdpCall {
-    /// Session, if any.
     pub session: Option<CdpSession>,
-    /// Method.
     pub method: &'static str,
-    /// Parameters.
     pub params: Value,
 }
 
@@ -30,7 +26,6 @@ struct FakeState {
     events: Vec<CdpEvent>,
 }
 
-/// Scripted fake transport.
 pub struct FakeCdp {
     state: Mutex<FakeState>,
     events_tx: broadcast::Sender<CdpEvent>,
@@ -49,7 +44,6 @@ impl Default for FakeCdp {
 }
 
 impl FakeCdp {
-    /// Empty fake.
     pub fn new() -> Self {
         Self::default()
     }
@@ -62,7 +56,6 @@ impl FakeCdp {
         }
     }
 
-    /// Fake with canned events.
     pub fn with_events(events: Vec<CdpEvent>) -> Self {
         let fake = Self::default();
         if let Ok(mut state) = fake.state.lock() {
@@ -90,7 +83,6 @@ impl FakeCdp {
         }
     }
 
-    /// Queue one failed response for one CDP method.
     pub fn fail_for(&self, method: &'static str, error: CdpError) {
         if let Ok(mut state) = self.state.lock() {
             state
@@ -106,7 +98,6 @@ impl FakeCdp {
         let _ = self.events_tx.send(event);
     }
 
-    /// Recorded calls.
     pub fn calls(&self) -> Vec<CdpCall> {
         self.state
             .lock()

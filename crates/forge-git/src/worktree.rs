@@ -1,5 +1,3 @@
-//! Git worktrees for Forge heads.
-
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
@@ -8,41 +6,31 @@ use forge_paths::fence::ProcessFence;
 use crate::runner::GitRunner;
 use crate::{GitError, parse_numstat};
 
-/// A head worktree and its branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worktree {
-    /// Worktree folder inside the project.
     pub path: PathBuf,
-    /// Forge head branch checked out there.
     pub branch: String,
 }
 
-/// What adding a worktree did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddOutcome {
-    /// Git created the worktree and branch.
     Added(Worktree),
     /// The same path and branch already existed, so nothing was changed.
     Reused(Worktree),
 }
 
-/// What a finalize commit did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FinalizeOutcome {
     /// Leftover changes were committed; the string is the new commit oid.
     Committed(String),
-    /// The worktree was already clean.
     Clean,
 }
 
-/// What removing a worktree did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoveOutcome {
-    /// Whether the head branch was deleted.
     pub branch_deleted: bool,
 }
 
-/// Added and removed line counts from `git diff --numstat`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Numstat {
     /// Added lines. Binary files count as zero.
@@ -258,7 +246,6 @@ impl Worktrees {
         Ok(RemoveOutcome { branch_deleted })
     }
 
-    /// The commit oid at the worktree's HEAD.
     pub async fn tip(&self, worktree: &Path) -> Result<String, GitError> {
         self.runner
             .stdout(
@@ -287,7 +274,6 @@ impl Worktrees {
         Ok(parse_numstat(&out))
     }
 
-    /// Whether a revision or ref resolves in `repo`.
     pub async fn ref_exists(&self, repo: &Path, reference: &str) -> Result<bool, GitError> {
         let out = self
             .runner

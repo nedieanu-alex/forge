@@ -1,29 +1,19 @@
-//! Inline branch picker for the source-control panel.
-
 use egui::{RichText, Ui};
 use forge_core::ipc_repo::BranchList;
 
 use crate::theme::Theme;
 
-/// Mutable branch-picker state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BranchPopupState {
-    /// Whether the inline picker is open.
     pub open: bool,
-    /// Branch filter text.
     pub filter: String,
-    /// New branch name.
     pub create: String,
 }
 
-/// What the picker asks the panel to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BranchAction {
-    /// Switch to this branch.
     Switch(String),
-    /// Create this branch at HEAD.
     Create(String),
-    /// Close the picker.
     Close,
 }
 

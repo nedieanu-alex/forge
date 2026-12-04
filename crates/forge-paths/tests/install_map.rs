@@ -1,4 +1,3 @@
-//! Tests for the install map.
 #![allow(clippy::expect_used)]
 
 use std::path::{Path, PathBuf};

@@ -60,7 +60,6 @@ pub fn circular_arrow(ui: &Ui, rect: Rect, color: Color32, clockwise: bool) {
     }
 }
 
-/// Filled expansion triangle used by the Explorer tree.
 pub fn expansion_triangle(ui: &Ui, center: Pos2, expanded: bool, size: f32, color: Color32) {
     let w = size;
     let h = size;

@@ -17,9 +17,7 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 const MAX_LOG_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_LOG_FILES: usize = 5;
 
-/// A size-capped rolling writer. Unlike tracing-appender's date-only roller this rotates before
-/// a file can grow past the cap, then prunes the oldest `prefix*.log` files. The active file is
-/// always the date-named base file; rotated copies gain `.N` before `.log`.
+/// D140
 struct SizeCappedAppender {
     dir: PathBuf,
     prefix: String,
@@ -110,8 +108,7 @@ impl SizeCappedAppender {
         if base.exists() {
             std::fs::rename(base, self.rotated_path(self.sequence))?;
         }
-        // The fresh active file is opened after rotation, so only max_files - 1 older
-        // files can fit under the total cap.
+        // D140
         self.prune(self.max_files.saturating_sub(1), None);
         Ok(())
     }

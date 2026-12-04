@@ -1,5 +1,3 @@
-//! Path breadcrumbs above the editor.
-
 use std::path::{Path, PathBuf};
 
 use egui::{RichText, Sense, Stroke, Ui, vec2};

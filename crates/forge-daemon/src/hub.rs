@@ -23,7 +23,6 @@ where
         .map_err(|_| StoreError::Poisoned)?
 }
 
-/// Publishes events and hands out subscriptions.
 pub struct EventHub {
     store: Arc<dyn Store>,
     tx: broadcast::Sender<Event>,
@@ -69,7 +68,6 @@ impl EventHub {
     }
 }
 
-/// A stream of events for one subscriber.
 pub struct Subscription {
     store: Arc<dyn Store>,
     rx: broadcast::Receiver<Event>,

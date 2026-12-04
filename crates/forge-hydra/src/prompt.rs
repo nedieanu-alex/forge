@@ -1,5 +1,3 @@
-//! Prompt prefixes for pair leads and heads.
-
 use forge_core::hydra::{HeadSlug, HydraPair, Role};
 
 /// Instructions prepended to a pair lead's Build prompt.

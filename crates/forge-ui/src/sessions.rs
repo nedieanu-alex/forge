@@ -12,14 +12,11 @@ use crate::agent::state::{
 };
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
-/// What happens to an inline rename after this frame's keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RenameResolution {
-    /// Keep editing.
     Editing,
     /// Commit this trimmed title.
     Commit(String),
-    /// Abandon the edit.
     Cancel,
 }
 
@@ -39,31 +36,22 @@ pub fn resolve_rename(draft: &str, enter: bool, escape: bool) -> RenameResolutio
     }
 }
 
-/// Actions inside the session ⋯ menu.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionMenuOutput {
-    /// Begin an inline rename of this session.
     pub rename: Option<SessionId>,
     /// Delete (after confirm) this session.
     pub delete: Option<SessionId>,
-    /// Set the idle-timeout setting of this session.
     pub idle_timeout: Option<(SessionId, u32)>,
     /// Set or clear the Ask-model override. The inner `None` means the engine default.
     pub ask_model: Option<(SessionId, Option<ModelId>)>,
 }
 
-/// What the sidebar asks the shell to do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionsOutput {
-    /// Create and select a new session.
     pub new_session: bool,
-    /// Select this session.
     pub select: Option<SessionId>,
-    /// Session-menu actions.
     pub menu: SessionMenuOutput,
-    /// Commit an inline rename.
     pub rename_commit: Option<(SessionId, String)>,
-    /// Cancel an inline rename.
     pub rename_cancel: Option<SessionId>,
 }
 

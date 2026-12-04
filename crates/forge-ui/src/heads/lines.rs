@@ -1,5 +1,3 @@
-//! Bounded stream lines shown inside one head card.
-
 use forge_core::engine::EngineEvent;
 
 /// Maximum lines kept per head. Older lines drop away; the newest activity stays visible.
@@ -15,7 +13,6 @@ pub enum HeadLineKind {
     Notice,
 }
 
-/// One display line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeadLine {
     pub kind: HeadLineKind,
@@ -61,12 +58,10 @@ impl HeadLines {
         self.push(HeadLineKind::Thinking, format!("thinking: {delta}"));
     }
 
-    /// All retained lines.
     pub fn lines(&self) -> &[HeadLine] {
         &self.lines
     }
 
-    /// Borrowed line text for tests and compact rendering.
     pub fn text(&self) -> impl Iterator<Item = &str> {
         self.lines.iter().map(|line| line.text.as_str())
     }

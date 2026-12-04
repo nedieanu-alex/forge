@@ -10,7 +10,6 @@ use std::time::{Duration, SystemTime};
 use super::badges::GitBadge;
 use super::tree::{DEFAULT_DIR_CAP, DirListing, scan_dir};
 
-/// Commands the Explorer sends to its worker.
 #[derive(Debug)]
 pub enum ExplorerCommand {
     SetRoot(PathBuf),
@@ -19,7 +18,6 @@ pub enum ExplorerCommand {
     Shutdown,
 }
 
-/// Results the worker returns to the UI thread.
 #[derive(Debug)]
 pub enum ExplorerUpdate {
     Dir {

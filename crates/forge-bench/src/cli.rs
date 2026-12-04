@@ -1,5 +1,3 @@
-//! Command line of the `forge-bench` binary.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -80,7 +78,6 @@ pub struct RunArgs {
     pub effort: Option<String>,
 }
 
-/// Index arm CLI value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum IndexArg {
     /// No index.
@@ -98,7 +95,6 @@ impl IndexArg {
     }
 }
 
-/// Engine CLI value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum EngineArg {
     /// Deterministic offline engine.
@@ -111,17 +107,13 @@ pub enum EngineArg {
     Opencode,
 }
 
-/// Engine selection after CLI parsing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineChoice {
-    /// Fake engine.
     Fake,
-    /// Real CLI engine kind.
     Real(EngineKind),
 }
 
 impl EngineArg {
-    /// Convert the CLI value.
     pub fn choice(self) -> EngineChoice {
         match self {
             EngineArg::Fake => EngineChoice::Fake,
@@ -132,7 +124,6 @@ impl EngineArg {
     }
 }
 
-/// Execute the parsed CLI.
 pub async fn execute(cli: Cli) -> Result<(), BenchError> {
     match cli.command {
         BenchCommand::List { suite } => {

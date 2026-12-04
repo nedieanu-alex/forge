@@ -14,23 +14,16 @@ use crate::{DataDir, PathsError};
 pub const POINTER_FILE_NAME: &str = "forge-data-dir.txt";
 const C_CONFIRMED_LINE: &str = "c-confirmed";
 
-/// Where the data folder came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataDirSource {
-    /// The `--data-dir` flag.
     Flag,
-    /// The pointer file.
     Pointer,
-    /// The per-user application-data default.
     Default,
 }
 
-/// A resolved data folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
-    /// The folder.
     pub dir: DataDir,
-    /// How it was found.
     pub source: DataDirSource,
     /// The folder is on the system drive and the user has not confirmed that yet. The caller
     /// shows a message box; on yes call [`confirm_c_folder`], on no call [`clear_pointer`]
@@ -39,7 +32,6 @@ pub struct Resolved {
     pub needs_c_confirmation: bool,
 }
 
-/// The pointer file's content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PointerRecord {
     /// The data folder it points at (absolute).
@@ -48,7 +40,6 @@ pub struct PointerRecord {
     pub c_confirmed: bool,
 }
 
-/// The folder holding the running executable.
 pub fn exe_dir() -> Result<PathBuf, PathsError> {
     let exe = std::env::current_exe().map_err(|source| PathsError::Io {
         path: PathBuf::from("<current exe>"),
@@ -111,7 +102,6 @@ pub fn read_pointer_record(exe_dir: &Path) -> Result<Option<PointerRecord>, Path
     }
 }
 
-/// The folder the pointer file names, if any.
 pub fn read_pointer(exe_dir: &Path) -> Result<Option<PathBuf>, PathsError> {
     Ok(read_pointer_record(exe_dir)?.map(|r| r.path))
 }

@@ -1,4 +1,3 @@
-//! Tests for the process fence environment.
 #![allow(clippy::expect_used)]
 
 use std::ffi::OsString;

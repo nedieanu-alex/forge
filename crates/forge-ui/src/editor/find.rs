@@ -1,5 +1,3 @@
-//! Find and replace over normalized document text.
-
 use std::ops::Range;
 
 use regex::Regex;
@@ -7,24 +5,17 @@ use thiserror::Error;
 
 use crate::editor::document::{Document, EditError};
 
-/// Matching options shown by the find bar toggles.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FindOptions {
-    /// Case-sensitive matching.
     pub case_sensitive: bool,
-    /// Interpret the query as a regex.
     pub regex: bool,
-    /// Whole-word matching.
     pub whole_word: bool,
 }
 
-/// Find/replace errors surfaced in the find bar.
 #[derive(Debug, Error)]
 pub enum FindError {
-    /// Invalid regex.
     #[error("invalid regex: {0}")]
     Regex(#[from] regex::Error),
-    /// The document refused the edit.
     #[error("{0}")]
     Edit(#[from] EditError),
 }
@@ -91,18 +82,12 @@ struct FindCacheKey {
     options: FindOptions,
 }
 
-/// Editable find-bar state owned by one editor.
 #[derive(Debug, Default)]
 pub struct FindState {
-    /// Whether the bar is open.
     pub open: bool,
-    /// Whether the replace row is visible.
     pub replace_open: bool,
-    /// Query text.
     pub query: String,
-    /// Replacement text.
     pub replacement: String,
-    /// Match options.
     pub options: FindOptions,
     /// Current match index, zero-based.
     pub current: usize,

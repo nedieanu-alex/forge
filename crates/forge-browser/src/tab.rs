@@ -165,7 +165,6 @@ impl TabState {
     }
 }
 
-/// One service-owned browser tab.
 pub(crate) struct TabHandle {
     pub(crate) id: TabId,
     pub(crate) owner: TabOwner,
@@ -211,7 +210,6 @@ impl TabHandle {
     }
 }
 
-/// Build the ephemeral frame push.
 pub(crate) fn frame_push(seq: u64, w: u32, h: u32, jpeg: Vec<u8>) -> BrowserPush {
     BrowserPush::Frame {
         seq,

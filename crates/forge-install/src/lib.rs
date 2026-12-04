@@ -16,23 +16,14 @@ use thiserror::Error;
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_TAR_FILE_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Installer failure. Transport, validation and policy failures share one boundary type.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum InstallError {
-    /// Validation or policy refused the call.
     #[error("{0}")]
     Refused(String),
-    /// The archive or download failed after validation.
     #[error("install backend: {0}")]
     Backend(String),
-    /// File IO failed.
     #[error("{path}: {message}")]
-    Io {
-        /// Path involved in the failure.
-        path: PathBuf,
-        /// IO error text.
-        message: String,
-    },
+    Io { path: PathBuf, message: String },
 }
 
 impl InstallError {
@@ -44,39 +35,29 @@ impl InstallError {
     }
 }
 
-/// Archive compression format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveKind {
-    /// ZIP archive.
     Zip,
-    /// gzip-compressed tar archive.
     TarGz,
 }
 
-/// A reviewed archive pin. `sha256` is optional only so a caller can ship a version/URL pin
-/// before checksums are approved; such a pin cannot be installed.
+/// D143
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinnedArchive {
-    /// InstallMap name and final folder stem, for example `codegraph`.
     pub name: String,
-    /// Exact version.
     pub version: String,
-    /// Asset file name below the source base URL.
     pub file: String,
-    /// Exact compressed size.
     pub size: u64,
     /// Lowercase hex SHA-256. `None` always refuses installation.
     pub sha256: Option<String>,
     /// Maximum accepted uncompressed payload size.
     pub unpacked_max: u64,
-    /// Compression format.
     pub kind: ArchiveKind,
     /// Expected executable path relative to the extraction root.
     pub binary_rel: PathBuf,
 }
 
 impl PinnedArchive {
-    /// Whether this pin has a usable hash.
     pub fn is_installable(&self) -> bool {
         self.sha256
             .as_deref()
@@ -109,7 +90,6 @@ impl InstallSource {
         })
     }
 
-    /// Normalized base URL.
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
@@ -120,44 +100,29 @@ impl InstallSource {
     }
 }
 
-/// User-visible install plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveInstallPlan {
-    /// Exact version.
     pub version: String,
-    /// Full archive URL.
     pub url: String,
-    /// Exact compressed size.
     pub size: u64,
-    /// User-chosen parent folder.
     pub dest: PathBuf,
-    /// SHA-256 pin, when approved.
     pub sha256: Option<String>,
 }
 
-/// User-confirmed install input.
 #[derive(Debug, Clone)]
 pub struct InstallOptions {
-    /// User-chosen parent folder.
     pub dest: PathBuf,
     /// Version shown to the user. It must equal the pin.
     pub version: String,
-    /// Explicit confirmation for a system-drive destination.
     pub c_confirmed: bool,
-    /// Who initiated the install.
     pub installed_by: InstalledBy,
 }
 
-/// Completed install.
 #[derive(Debug, Clone)]
 pub struct InstallOutcome {
-    /// Plan that was executed.
     pub plan: ArchiveInstallPlan,
-    /// Final `<name>-<version>` folder.
     pub install_dir: PathBuf,
-    /// Located executable.
     pub binary: PathBuf,
-    /// Install-map entry.
     pub record: InstallRecord,
     /// Whether an existing valid install was reused instead of downloading again.
     pub reused_existing: bool,

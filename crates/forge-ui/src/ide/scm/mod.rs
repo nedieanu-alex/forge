@@ -1,5 +1,3 @@
-//! Source-control panel state and rendering.
-
 mod branch_popup;
 mod diff_view;
 mod panel;
@@ -8,16 +6,12 @@ use forge_core::ipc_repo::{StatusEntry, StatusState};
 
 pub use panel::ScmPanel;
 
-/// Status entries grouped the way the source-control panel presents them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScmGroups {
-    /// Paths with index changes.
     pub staged: Vec<StatusEntry>,
     /// Tracked paths with unstaged work-tree changes.
     pub changes: Vec<StatusEntry>,
-    /// Untracked paths.
     pub untracked: Vec<StatusEntry>,
-    /// Paths with unresolved conflicts.
     pub conflicts: Vec<StatusEntry>,
 }
 

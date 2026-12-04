@@ -1,5 +1,3 @@
-//! Browser tab strip.
-
 use egui::{CornerRadius, CursorIcon, Sense, Stroke, StrokeKind, Ui, vec2};
 use forge_core::browser::Control;
 

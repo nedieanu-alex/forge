@@ -27,7 +27,6 @@ use crate::hydra_wire::McpCaps;
 
 /// Builds one project browser service. Tests inject a factory backed by `FakeCdp`.
 pub trait BrowserFactory: std::fmt::Debug + Send + Sync + 'static {
-    /// Build the service for one already-populated configuration.
     fn build(&self, config: BrowserServiceConfig) -> BrowserService;
 }
 
@@ -53,7 +52,6 @@ struct ServicesInner {
     event_order: AsyncMutex<()>,
 }
 
-/// One daemon-owned collection of lazy per-project browser services.
 #[derive(Clone)]
 pub struct BrowserServices {
     inner: Arc<ServicesInner>,
@@ -170,7 +168,6 @@ impl BrowserServices {
             .ok_or_else(|| BrowserError::Refused("browser tab not found".into()))
     }
 
-    /// Daemon-wide install status used by the CLI.
     pub fn status(&self) -> (Option<String>, Option<PathBuf>) {
         let (binary, version) = self.installed_chrome();
         (version, binary)
@@ -262,7 +259,6 @@ impl BrowserServices {
         Ok((Caller::Agent { session, access }, session, access))
     }
 
-    /// One capability-derived agent browser call.
     pub async fn agent_call(
         &self,
         project: ProjectId,
@@ -278,7 +274,6 @@ impl BrowserServices {
         result
     }
 
-    /// Open a user tab in the project profile.
     pub async fn open_user_tab(
         &self,
         project: ProjectId,

@@ -45,7 +45,6 @@ pub fn control_buttons(control: Control) -> ControlButtons {
     }
 }
 
-/// Canvas control-state copy.
 pub fn control_label(control: Control) -> &'static str {
     match control {
         Control::Agent => "Agent is driving",
@@ -169,7 +168,6 @@ fn device_segmented(
     ui.allocate_rect(outer, Sense::hover());
 }
 
-/// Draw the toolbar row.
 pub fn show_toolbar(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut BrowserOutput) {
     let c = theme.colors;
     let Some(tab) = pane.selected_tab() else {

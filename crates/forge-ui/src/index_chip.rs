@@ -15,33 +15,23 @@ use crate::theme::{Theme, font_medium, font_regular};
 pub enum ChipState {
     /// No backend installed: muted, offers the install entry point.
     OffInstall,
-    /// Backend installed but automatic indexing is off.
     Off,
-    /// An install is in flight. `pct` is reserved for a future progress wire; the daemon
-    /// currently reports none, so the chip always shows the indeterminate label.
     Installing {
-        /// Percent complete when a future daemon wire reports one.
         pct: Option<u8>,
     },
-    /// A build is queued or running.
     Indexing {
-        /// Percent complete when the backend reports one.
         pct: Option<u8>,
     },
-    /// An incremental sync is running.
     Syncing,
     /// The index is ready. `auto` appends the "· auto" suffix of the canvas copy.
     Synced {
-        /// Whether automatic indexing is enabled.
         auto: bool,
     },
     /// Files changed since the last successful sync.
     Stale,
-    /// The last build or sync failed.
     Failed,
 }
 
-/// Derive the chip state from the folded index state and the open project.
 pub fn chip_state(index: &IndexState, project: Option<ProjectId>) -> ChipState {
     if index.installing {
         return ChipState::Installing { pct: None };
@@ -59,7 +49,6 @@ pub fn chip_state(index: &IndexState, project: Option<ProjectId>) -> ChipState {
 }
 
 impl ChipState {
-    /// The chip label in the canvas copy's shape.
     pub fn label(&self) -> String {
         match self {
             ChipState::OffInstall => "Index off · Install".to_owned(),
@@ -101,16 +90,11 @@ impl ChipState {
     }
 }
 
-/// One action the chip popup asks the shell to run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IndexAction {
-    /// Open the install dialog.
     OpenInstall,
-    /// Incremental sync of the open project.
     SyncNow,
-    /// Full rebuild of the open project.
     Reindex,
-    /// Turn automatic indexing on or off.
     SetAuto(bool),
 }
 

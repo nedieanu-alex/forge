@@ -35,37 +35,30 @@ pub struct HeadsModel {
 }
 
 impl HeadsModel {
-    /// The pair view last listed by the daemon.
     pub fn pair(&self) -> Option<&PairView> {
         self.pair.as_ref()
     }
 
-    /// Set the pair view (used by sample data and tests).
     pub fn set_pair(&mut self, pair: Option<PairView>) {
         self.pair = pair;
     }
 
-    /// Rows in creation order.
     pub fn rows(&self) -> impl Iterator<Item = &HeadUi> {
         self.heads.values()
     }
 
-    /// Mutable rows in creation order.
     pub fn rows_mut(&mut self) -> impl Iterator<Item = &mut HeadUi> {
         self.heads.values_mut()
     }
 
-    /// One head by id.
     pub fn head(&self, id: HeadId) -> Option<&HeadUi> {
         self.heads.get(&id)
     }
 
-    /// One mutable head by id.
     pub fn head_mut(&mut self, id: HeadId) -> Option<&mut HeadUi> {
         self.heads.get_mut(&id)
     }
 
-    /// Number of running heads.
     pub fn running_count(&self) -> usize {
         self.rows()
             .filter(|head| head.row.phase == HeadPhase::Running)
@@ -104,7 +97,6 @@ impl HeadsModel {
         self.heads.retain(|id, _| seen.contains_key(id));
     }
 
-    /// Fold one daemon head event.
     pub fn apply_event(&mut self, event: &HeadEvent) {
         match event {
             HeadEvent::Created { head } => {
@@ -205,7 +197,6 @@ pub fn head_display_name(row: &HeadRow) -> String {
     format!("Head {}", row.id.0)
 }
 
-/// Present-tense role verb for compact status text.
 pub fn role_verb<'a>(model: &'a HeadsModel, row: &HeadRow) -> &'a str {
     match row.phase {
         HeadPhase::Running => model

@@ -1,5 +1,3 @@
-//! Pure benchmark statistics.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -7,82 +5,51 @@ use serde::{Deserialize, Serialize};
 use crate::arm::Arm;
 use crate::engine::RunOutcome;
 
-/// Statistics for all measured runs in one arm.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArmStats {
-    /// Arm.
     pub arm: Arm,
     /// Completed runs included. Skipped runs are excluded.
     pub runs: usize,
-    /// Median input tokens.
     pub median_input_tokens: f64,
-    /// Median output tokens.
     pub median_output_tokens: f64,
-    /// Median wall milliseconds.
     pub median_wall_ms: f64,
-    /// Minimum wall milliseconds.
     pub min_wall_ms: u64,
-    /// Maximum wall milliseconds.
     pub max_wall_ms: u64,
-    /// Median tool calls.
     pub median_tool_calls: f64,
-    /// Median file reads.
     pub median_file_reads: f64,
-    /// Median index queries.
     pub median_index_queries: f64,
-    /// Passed correctness checks.
     pub checks_passed: usize,
-    /// Total correctness checks.
     pub checks_total: usize,
-    /// Median partial correctness score.
     pub median_score: f64,
-    /// Per-category rollups.
     pub categories: BTreeMap<String, CategoryStats>,
 }
 
-/// Statistics for one task category.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CategoryStats {
-    /// Completed runs.
     pub runs: usize,
-    /// Median input tokens.
     pub median_input_tokens: f64,
-    /// Median wall milliseconds.
     pub median_wall_ms: f64,
-    /// Passed checks.
     pub checks_passed: usize,
-    /// Total checks.
     pub checks_total: usize,
 }
 
-/// Arm statistics within one repository.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RepoStats {
-    /// Repository name.
     pub repo: String,
-    /// One entry per arm.
     pub arms: Vec<ArmStats>,
 }
 
-/// One task whose correctness outcome differs between arms.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Disagreement {
-    /// Task id.
     pub task_id: String,
-    /// Repository name.
     pub repo: String,
-    /// Pass rate by arm name.
     pub pass_rates: BTreeMap<String, f64>,
 }
 
-/// Benchmark statistics.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Stats {
-    /// Overall arm rollups.
     pub arms: Vec<ArmStats>,
-    /// Per-repository arm rollups.
     pub repos: Vec<RepoStats>,
-    /// Tasks where arms disagree on correctness.
     pub disagreements: Vec<Disagreement>,
 }
 

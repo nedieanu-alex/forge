@@ -4,7 +4,6 @@ use egui::{Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, vec
 
 use crate::theme::Theme;
 
-/// One activity-bar destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivityItem {
     Sessions,
@@ -40,7 +39,6 @@ impl ActivityItem {
         ActivityItem::Settings,
     ];
 
-    /// Canvas label.
     pub fn label(self) -> &'static str {
         match self {
             ActivityItem::Sessions => "Sessions",
@@ -59,7 +57,6 @@ impl ActivityItem {
         }
     }
 
-    /// Whether S1 wires the destination. Later milestones render disabled with a tooltip.
     pub fn enabled(self) -> bool {
         matches!(
             self,
@@ -87,7 +84,6 @@ impl ActivityItem {
     }
 }
 
-/// What the activity bar asks the IDE shell to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivityAction {
     ShowExplorer,
@@ -148,11 +144,8 @@ fn plan_ring(ui: &Ui, rect: Rect, theme: &Theme, fraction: f32, color: Color32, 
     response.on_hover_text(label);
 }
 
-/// Canvas button size.
 const BUTTON: f32 = 30.0;
-/// Canvas icon size.
 const ICON: f32 = 18.0;
-/// Canvas gap between buttons.
 const GAP: f32 = 3.0;
 
 /// Draw the activity column. `active` is the visible side panel; disabled items are canvas
@@ -236,8 +229,6 @@ pub fn show_activity_bar(
     let settings_y = rect.bottom() - theme.space.s8 - settings_size.y;
     let rings_bottom = settings_y - theme.space.s8;
     let ring_x = rect.center().x - ring.x / 2.0;
-    // Plan-usage rings need real usage numbers from the engines; until then only the sample
-    // screenshot draws them, so the real app never shows made-up figures.
     if sample_mode {
         plan_ring(
             ui,

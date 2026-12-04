@@ -1,5 +1,3 @@
-//! Stateful source-control panel behind the additive repo port boundary.
-
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -131,7 +129,6 @@ impl ScmPanel {
         }
     }
 
-    /// Latest successful repository status.
     pub fn status(&self) -> Option<&RepoStatus> {
         self.status.as_ref()
     }
@@ -155,17 +152,14 @@ impl ScmPanel {
                 .is_some_and(|status| status.entries.iter().any(is_staged))
     }
 
-    /// The current user-visible notice, used by tests as well as the banner.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
 
-    /// The typed commit message, exposed for focused state tests.
     pub fn commit_message(&self) -> &str {
         &self.commit_message
     }
 
-    /// Set the commit message as the input widget would.
     pub fn set_commit_message(&mut self, message: impl Into<String>) {
         self.commit_message = message.into();
     }
@@ -206,12 +200,10 @@ impl ScmPanel {
         self.confirm_discard = Some(DiscardTarget::File(path.into()));
     }
 
-    /// Whether a discard confirmation is visible.
     pub fn discard_confirmation_pending(&self) -> bool {
         self.confirm_discard.is_some()
     }
 
-    /// Confirm the pending discard and send its repo mutation.
     pub fn confirm_discard(&mut self, port: &mut dyn AgentPort) {
         let Some(project) = self.project else {
             self.confirm_discard = None;
@@ -296,7 +288,6 @@ impl ScmPanel {
         }
     }
 
-    /// Draw the panel inside the IDE's left sidebar.
     pub fn show(&mut self, ui: &mut Ui, theme: &Theme, mut port: Option<&mut dyn AgentPort>) {
         if let Some(port) = port.as_deref_mut() {
             self.poll(port);

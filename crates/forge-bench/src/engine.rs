@@ -27,82 +27,56 @@ use crate::suite::Task;
 /// A boxed future, so benchmark engines stay object safe without another dependency.
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-/// One fresh repository copy given to an engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoCopy {
     root: PathBuf,
 }
 
 impl RepoCopy {
-    /// Wrap a copy root.
     pub fn new(root: PathBuf) -> Self {
         RepoCopy { root }
     }
 
-    /// The copy root.
     pub fn root(&self) -> &std::path::Path {
         &self.root
     }
 }
 
-/// Everything one engine run needs for one arm.
 pub struct ArmCtx {
-    /// Index arm.
     pub arm: Arm,
-    /// Fresh repository copy.
     pub workdir: RepoCopy,
-    /// Index backend for the CodeGraph arm.
     pub index: Option<Arc<dyn Index>>,
-    /// Per-turn index MCP attachment. S3 supplies the concrete index-only value.
     pub mcp: Option<McpAttach>,
 }
 
-/// What one engine run measured.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunOutcome {
-    /// Task id.
     pub task_id: String,
-    /// Repository name.
     pub repo: String,
-    /// Task category.
     pub category: String,
-    /// Arm name.
     pub arm: Arm,
-    /// Engine name.
     pub engine: String,
     /// Input tokens, exact for real engines that report them and approximate for fake runs.
     pub in_tokens: u64,
     /// Output tokens, exact for real engines that report them and approximate for fake runs.
     pub out_tokens: u64,
-    /// Exact cost in microdollars when the engine reports one.
     pub cost_micros: Option<u64>,
     /// Tool calls started by the engine, or scripted equivalents for the fake engine.
     pub tool_calls: u64,
-    /// File reads attributed to the agent.
     pub file_reads: u64,
-    /// Index queries attributed to the agent.
     pub index_queries: u64,
-    /// Wall time in milliseconds.
     pub wall_ms: u64,
-    /// Engine retries. CLI turns do not retry in M6.
     pub retries: u64,
-    /// Final answer text.
     pub answer: String,
-    /// Correctness result.
     pub check: CheckResult,
-    /// Whether the run was skipped instead of measured.
     pub skipped: bool,
-    /// Why it was skipped.
     pub skip_reason: Option<String>,
 }
 
-/// An engine the benchmark can run.
 pub trait BenchEngine: Send + Sync {
-    /// Stable display name.
     fn name(&self) -> String;
     /// Whether reports must be labelled synthetic.
     fn synthetic(&self) -> bool;
-    /// Run one task in one prepared arm context.
     fn run<'a>(
         &'a self,
         task: &'a Task,
@@ -221,7 +195,6 @@ pub struct RealCliEngine {
 }
 
 impl RealCliEngine {
-    /// Select an installed CLI engine.
     pub fn new(kind: EngineKind, model: Option<String>, effort: Option<Effort>) -> Self {
         RealCliEngine {
             kind,

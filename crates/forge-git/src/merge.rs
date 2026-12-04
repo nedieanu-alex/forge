@@ -8,7 +8,6 @@ use crate::runner::git_failure;
 use crate::worktree::{Numstat, Worktrees};
 use crate::{GitError, parse_numstat, safe_relative};
 
-/// A validated git patch and the paths it touches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Patch {
     bytes: Vec<u8>,
@@ -36,7 +35,6 @@ impl Patch {
         })
     }
 
-    /// Patch bytes in git apply format.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -46,21 +44,17 @@ impl Patch {
         &self.paths
     }
 
-    /// Line counts reported by git.
     pub fn numstat(&self) -> Numstat {
         self.numstat
     }
 
-    /// Whether the patch has no content.
     pub fn is_empty(&self) -> bool {
         self.bytes.is_empty()
     }
 }
 
-/// A patch application that succeeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Applied {
-    /// Number of files touched.
     pub files: u32,
     /// Added lines. Binary files count as zero.
     pub added: u32,
@@ -68,30 +62,22 @@ pub struct Applied {
     pub removed: u32,
 }
 
-/// The result of a checked patch application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApplyOutcome {
     /// The patch was written to the working tree only.
     Applied(Applied),
     /// `git apply --check` refused the patch and nothing was written.
-    Conflict {
-        /// Paths git reported as failing.
-        files: Vec<String>,
-    },
+    Conflict { files: Vec<String> },
 }
 
-/// The high-level result of merging one head tip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeResult {
     /// New changes were applied as uncommitted working-tree edits.
     Merged(Applied),
-    /// This tip was already recorded as merged.
     AlreadyMerged,
-    /// The commit range has no file changes.
     NothingToMerge,
     /// The patch does not apply; the checkout was not modified.
     Conflict {
-        /// Paths git reported as failing.
         files: Vec<String>,
     },
 }
@@ -126,7 +112,6 @@ impl Worktrees {
         Err(git_failure(&args, &out))
     }
 
-    /// Count commits in `base..tip`.
     pub async fn commit_count(&self, repo: &Path, base: &str, tip: &str) -> Result<u32, GitError> {
         let text = self
             .runner()
@@ -175,7 +160,6 @@ impl Worktrees {
         Ok(files)
     }
 
-    /// Produce the binary patch and validated path list for `base..tip`.
     pub async fn diff_patch(&self, repo: &Path, base: &str, tip: &str) -> Result<Patch, GitError> {
         let diff = self
             .runner()

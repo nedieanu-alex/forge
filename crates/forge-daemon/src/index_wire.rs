@@ -25,7 +25,6 @@ pub struct HubIndexEvents {
 }
 
 impl HubIndexEvents {
-    /// Wrap an event hub.
     pub fn new(hub: Arc<EventHub>) -> Self {
         HubIndexEvents { hub }
     }
@@ -59,7 +58,6 @@ pub struct DaemonIndexBusy {
 }
 
 impl DaemonIndexBusy {
-    /// Wrap a daemon busy counter.
     pub fn new(busy: BusyCounter) -> Self {
         DaemonIndexBusy { busy }
     }

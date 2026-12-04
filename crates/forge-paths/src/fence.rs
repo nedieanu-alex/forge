@@ -61,8 +61,7 @@ pub const FENCED_VARS: &[&str] = &[
     "XDG_CONFIG_HOME",
 ];
 
-/// Toolchain homes the user may already have set up (user answer 1): when the parent has one
-/// set, the fence keeps it instead of redirecting it into the project.
+/// D142
 pub const KEEP_IF_SET: &[&str] = &[
     "CARGO_HOME",
     "RUSTUP_HOME",
@@ -71,7 +70,6 @@ pub const KEEP_IF_SET: &[&str] = &[
     "ANDROID_AVD_HOME",
 ];
 
-/// Environment and console rules for child processes.
 #[derive(Debug, Clone)]
 pub struct ProcessFence {
     root: PathBuf,
@@ -188,11 +186,11 @@ impl ProcessFence {
                         // Same SDK folder for both names.
                         vars.push((*name, PathBuf::from(value)));
                     }
-                    // Rust pair: the user's setup is kept; the other half stays unset.
+                    // D142
                     continue;
                 }
                 if matches!(*name, "CARGO_HOME" | "RUSTUP_HOME") && rust_on_path {
-                    // A default install (no variables) found on PATH is the user's own.
+                    // D142
                     continue;
                 }
             }
@@ -216,7 +214,6 @@ impl ProcessFence {
         })
     }
 
-    /// The variables this fence sets, with their folders.
     pub fn vars(&self) -> &[(&'static str, PathBuf)] {
         &self.vars
     }

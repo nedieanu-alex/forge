@@ -30,12 +30,9 @@ impl EventListener for PtyWriteListener {
     }
 }
 
-/// Terminal size in character cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermSize {
-    /// Columns.
     pub cols: usize,
-    /// Rows.
     pub rows: usize,
 }
 
@@ -66,87 +63,60 @@ impl Dimensions for TermSize {
 /// A colour exactly as the terminal stream asked for it. The UI resolves the ANSI palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TermColor {
-    /// Terminal default foreground.
     DefaultForeground,
-    /// Terminal default background.
     DefaultBackground,
-    /// One of the 16 ANSI colours.
     Ansi(u8),
-    /// One of the 256 indexed colours.
     Indexed(u8),
-    /// A truecolour RGB value.
     Rgb([u8; 3]),
 }
 
-/// Attributes shared by one run of cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Style {
-    /// Foreground.
     pub fg: Option<TermColor>,
-    /// Background.
     pub bg: Option<TermColor>,
-    /// Bold.
     pub bold: bool,
-    /// Dim.
     pub dim: bool,
-    /// Italic.
     pub italic: bool,
     /// Underline of any kind.
     pub underline: bool,
-    /// Hidden.
     pub hidden: bool,
-    /// Strikeout.
     pub strikeout: bool,
 }
 
-/// Contiguous cells with one style.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
-    /// Text in the run.
     pub text: String,
-    /// Style of every cell in the run.
     pub style: Style,
 }
 
-/// One terminal row in display order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     /// Styled runs. Trailing unstyled blanks are omitted.
     pub runs: Vec<Run>,
 }
 
-/// Cursor state in screen-cell coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor {
     /// Zero-based row.
     pub row: usize,
     /// Zero-based column.
     pub col: usize,
-    /// Whether the terminal asked for a visible cursor.
     pub visible: bool,
 }
 
-/// Input modes that change key encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct InputModes {
     /// Application cursor keys (DECCKM).
     pub application_cursor: bool,
-    /// Bracketed paste mode.
     pub bracketed_paste: bool,
-    /// Application keypad mode.
     pub application_keypad: bool,
 }
 
-/// A compact immutable view the UI can paint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelSnapshot {
-    /// Visible rows.
     pub rows: Vec<Row>,
-    /// Cursor.
     pub cursor: Cursor,
-    /// Whether the alternate screen is active.
     pub alt_screen: bool,
-    /// Lines currently held in scrollback.
     pub scrollback_lines: usize,
 }
 
@@ -158,7 +128,6 @@ pub struct TermModel {
 }
 
 impl TermModel {
-    /// A model with `scrollback` lines of history.
     pub fn new(size: TermSize, scrollback: usize) -> Self {
         let config = Config {
             scrolling_history: scrollback,
@@ -174,7 +143,6 @@ impl TermModel {
         }
     }
 
-    /// Feed one chunk of PTY output.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
     }
@@ -185,7 +153,6 @@ impl TermModel {
         std::mem::take(&mut *lock(&self.writes))
     }
 
-    /// Resize and reflow the grid.
     pub fn resize(&mut self, size: TermSize) {
         self.term.resize(size);
     }
@@ -195,7 +162,6 @@ impl TermModel {
         self.term.scroll_display(Scroll::Delta(delta));
     }
 
-    /// Return the viewport to the newest output.
     pub fn scroll_to_bottom(&mut self) {
         self.term.scroll_display(Scroll::Bottom);
     }
@@ -205,7 +171,6 @@ impl TermModel {
         self.term.grid().display_offset()
     }
 
-    /// Current input modes.
     pub fn modes(&self) -> InputModes {
         let mode = self.term.mode();
         InputModes {
@@ -215,7 +180,6 @@ impl TermModel {
         }
     }
 
-    /// Copy the visible rows as styled runs.
     pub fn visible_rows(&self) -> Vec<Row> {
         let grid = self.term.grid();
         let offset = grid.display_offset() as i32;
@@ -235,7 +199,6 @@ impl TermModel {
             .collect()
     }
 
-    /// Current cursor.
     pub fn cursor(&self) -> Cursor {
         let point = self.term.grid().cursor.point;
         Cursor {
@@ -245,7 +208,6 @@ impl TermModel {
         }
     }
 
-    /// A compact render-ready copy.
     pub fn snapshot(&self) -> ModelSnapshot {
         ModelSnapshot {
             rows: self.visible_rows(),
@@ -368,38 +330,22 @@ fn named_color(named: NamedColor, foreground: bool) -> TermColor {
     TermColor::Ansi(ansi)
 }
 
-/// Keyboard key independent of egui.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
-    /// One Unicode character.
     Char(char),
-    /// Enter.
     Enter,
-    /// Backspace.
     Backspace,
-    /// Tab.
     Tab,
-    /// Escape.
     Escape,
-    /// Arrow up.
     Up,
-    /// Arrow down.
     Down,
-    /// Arrow right.
     Right,
-    /// Arrow left.
     Left,
-    /// Home.
     Home,
-    /// End.
     End,
-    /// Page up.
     PageUp,
-    /// Page down.
     PageDown,
-    /// Delete.
     Delete,
-    /// Insert.
     Insert,
     /// Function key, 1-based.
     F(u8),
@@ -408,15 +354,11 @@ pub enum Key {
 /// Modifier state. AltGr must be passed as control+alt by the UI and never as a shortcut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Modifiers {
-    /// Control.
     pub ctrl: bool,
-    /// Alt.
     pub alt: bool,
-    /// Shift.
     pub shift: bool,
 }
 
-/// Encode one key press using the terminal's current modes.
 pub fn key_to_bytes(key: Key, modifiers: Modifiers, modes: InputModes) -> Vec<u8> {
     let mut out = match key {
         Key::Char(c) => {

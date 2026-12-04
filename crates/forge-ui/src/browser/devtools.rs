@@ -6,7 +6,6 @@ use forge_core::browser::StepOutcome;
 use super::{BrowserPane, DevtoolsTab, clock_hms};
 use crate::theme::{Theme, font_regular};
 
-/// Draw the bottom developer panel.
 pub fn show_devtools(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane) {
     let c = theme.colors;
     ui.add_space(theme.space.s8);

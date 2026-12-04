@@ -14,7 +14,6 @@ pub struct ScrollAnchor {
     pub offset_in_block: f32,
 }
 
-/// The blocks that intersect the viewport.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VisibleRange {
     /// First visible block, inclusive.
@@ -23,9 +22,7 @@ pub struct VisibleRange {
     pub end: usize,
     /// Y coordinate of `start` in content space.
     pub start_y: f32,
-    /// Total virtual content height.
     pub total_height: f32,
-    /// Number of blocks in `[start, end)`.
     pub laid_out: usize,
 }
 
@@ -36,7 +33,6 @@ struct WidthLayout {
     dirty: bool,
 }
 
-/// Width-keyed virtual layout cache.
 #[derive(Debug)]
 pub struct VirtualList {
     len: usize,
@@ -58,12 +54,10 @@ impl VirtualList {
         }
     }
 
-    /// Current number of blocks.
     pub fn len(&self) -> usize {
         self.len
     }
 
-    /// Whether the list has no blocks.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -80,12 +74,10 @@ impl VirtualList {
         }
     }
 
-    /// Last scroll offset reported by egui.
     pub fn scroll_offset(&self) -> f32 {
         self.scroll_offset
     }
 
-    /// Store the scroll offset reported by the platform UI.
     pub fn set_scroll_offset(&mut self, offset: f32) {
         self.scroll_offset = offset.max(0.0);
     }
@@ -95,7 +87,6 @@ impl VirtualList {
         self.stick_to_bottom
     }
 
-    /// Set stick-to-bottom explicitly.
     pub fn set_stick_to_bottom(&mut self, stick: bool) {
         self.stick_to_bottom = stick;
     }
@@ -106,7 +97,6 @@ impl VirtualList {
         self.stick_to_bottom = max - self.scroll_offset <= self.estimated_height;
     }
 
-    /// Measure one block at `width`.
     pub fn measure(&mut self, index: usize, width: f32, height: f32) {
         if index >= self.len || !(height.is_finite() && height > 0.0) {
             return;
@@ -212,7 +202,6 @@ impl VirtualList {
         }
     }
 
-    /// Virtual height of one block at `width`, measured or estimated.
     pub fn height_at(&mut self, width: f32, index: usize) -> f32 {
         if index >= self.len {
             return 0.0;
@@ -221,7 +210,6 @@ impl VirtualList {
         prefix[index + 1] - prefix[index]
     }
 
-    /// Maximum scroll offset for the current virtual height.
     pub fn max_scroll(&mut self, width: f32, viewport_height: f32) -> f32 {
         if self.len == 0 {
             return 0.0;

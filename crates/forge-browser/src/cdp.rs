@@ -17,34 +17,25 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::tungstenite::Message;
 
-/// Boxed object-safe future.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// CDP target session id.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CdpSession(pub String);
 
-/// One CDP event.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CdpEvent {
-    /// Session the event belongs to, if any.
     pub session: Option<CdpSession>,
     /// CDP method, for example `Page.screencastFrame`.
     pub method: String,
-    /// Event parameters.
     pub params: Value,
 }
 
-/// CDP transport failure.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CdpError {
-    /// Transport failed.
     #[error("CDP transport: {0}")]
     Transport(String),
-    /// Chrome returned an error object.
     #[error("CDP error: {0}")]
     Chrome(String),
-    /// The transport or target closed.
     #[error("CDP connection closed")]
     Closed,
     /// Endpoint validation refused the connection before any network IO.
@@ -52,9 +43,7 @@ pub enum CdpError {
     Refused(String),
 }
 
-/// Raw object-safe CDP link.
 pub trait CdpLink: Send + Sync {
-    /// Send one CDP command.
     fn send<'a>(
         &'a self,
         session: Option<CdpSession>,
@@ -62,7 +51,6 @@ pub trait CdpLink: Send + Sync {
         params: Value,
     ) -> BoxFuture<'a, Result<Value, CdpError>>;
 
-    /// Events exposed by the transport.
     fn events(&self) -> BoxStream<'static, CdpEvent>;
 }
 

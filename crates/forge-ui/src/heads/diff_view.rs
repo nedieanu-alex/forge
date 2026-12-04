@@ -1,12 +1,9 @@
-//! Read-only diff view opened from a head card.
-
 use egui::{Color32, RichText, Stroke, Ui};
 
 use forge_core::hydra::HeadDiff;
 
 use crate::theme::{Theme, font_regular, font_semibold};
 
-/// State of the centre-pane diff overlay.
 #[derive(Clone, Debug)]
 pub struct DiffViewState {
     diff: HeadDiff,
@@ -16,7 +13,6 @@ pub struct DiffViewState {
 }
 
 impl DiffViewState {
-    /// Wrap one daemon diff reply.
     pub fn new(diff: HeadDiff) -> Self {
         Self {
             diff,
@@ -33,12 +29,10 @@ impl DiffViewState {
         self
     }
 
-    /// Per-file stats.
     pub fn files(&self) -> &[forge_core::hydra::HeadDiffFile] {
         &self.diff.files
     }
 
-    /// Unified patch text.
     pub fn patch(&self) -> &str {
         &self.diff.patch
     }
@@ -48,7 +42,6 @@ impl DiffViewState {
         self.diff.truncated
     }
 
-    /// Head id.
     pub fn head(&self) -> forge_core::hydra::HeadId {
         self.diff.head
     }

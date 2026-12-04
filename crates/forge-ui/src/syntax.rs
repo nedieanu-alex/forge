@@ -13,30 +13,22 @@ use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter}
 pub enum SyntaxToken {
     /// Language keyword or operator-like control token.
     Keyword,
-    /// String or character literal.
     String,
-    /// Function or method name.
     Function,
-    /// Comment.
     Comment,
-    /// Numeric literal.
     Number,
-    /// Unclassified source text.
     Text,
 }
 
-/// One contiguous highlighted span.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HighlightSpan {
     /// Byte range within the source line.
     pub start: usize,
     /// End byte offset within the source line.
     pub end: usize,
-    /// Semantic token for this span.
     pub token: SyntaxToken,
 }
 
-/// One highlighted source line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HighlightedLine {
     /// Spans in source order. Plain lines have one `Text` span.
@@ -46,7 +38,6 @@ pub struct HighlightedLine {
 /// Highlighted code, or plain monospaced code when highlighting is unavailable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HighlightedCode {
-    /// One entry per source line.
     pub lines: Vec<HighlightedLine>,
     /// True when no grammar was applied.
     pub plain: bool,

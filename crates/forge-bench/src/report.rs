@@ -1,5 +1,3 @@
-//! Markdown and JSON benchmark reports.
-
 use std::path::{Path, PathBuf};
 
 use forge_core::now_ms;
@@ -9,20 +7,13 @@ use crate::BenchError;
 use crate::engine::RunOutcome;
 use crate::stats::Stats;
 
-/// Report metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReportMeta {
-    /// Engine display name.
     pub engine: String,
-    /// Model when one was selected.
     pub model: Option<String>,
-    /// Effort when one was selected.
     pub effort: Option<String>,
-    /// CodeGraph version when known.
     pub codegraph_version: Option<String>,
-    /// Requested repetitions per task per arm.
     pub runs: usize,
-    /// Whether the run used the deterministic fake engine.
     pub synthetic: bool,
     /// Report date, UTC `yyyy-mm-dd`.
     pub date: String,
@@ -30,53 +21,37 @@ pub struct ReportMeta {
     pub counting_note: String,
 }
 
-/// An arm that did not run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedArm {
-    /// Arm name.
     pub arm: String,
-    /// Human-readable reason.
     pub reason: String,
 }
 
-/// Index preparation cost for one repository and arm.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexBuildRecord {
-    /// Repository name.
     pub repo: String,
-    /// Arm name.
     pub arm: String,
     /// Total build milliseconds across prepared copies in this harness revision.
     pub wall_ms: u64,
-    /// Files represented in the index.
     pub files: usize,
 }
 
-/// The complete raw report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BenchReport {
-    /// Metadata.
     pub meta: ReportMeta,
-    /// Pure statistics.
     pub stats: Stats,
-    /// Raw run outcomes.
     pub runs: Vec<RunOutcome>,
-    /// Arms not run.
     pub skipped_arms: Vec<SkippedArm>,
     /// Index build cost, reported separately from agent time.
     pub index_builds: Vec<IndexBuildRecord>,
 }
 
-/// Files written for one report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportFiles {
-    /// Markdown report.
     pub markdown: PathBuf,
-    /// Raw JSON report.
     pub json: PathBuf,
 }
 
-/// Write Markdown and JSON reports into `out_dir`.
 pub fn write_report(report: &BenchReport, out_dir: &Path) -> Result<ReportFiles, BenchError> {
     std::fs::create_dir_all(out_dir).map_err(crate::io_error(out_dir.to_path_buf()))?;
     let markdown = out_dir.join(format!("{}.md", report.meta.date));
@@ -88,7 +63,6 @@ pub fn write_report(report: &BenchReport, out_dir: &Path) -> Result<ReportFiles,
     Ok(ReportFiles { markdown, json })
 }
 
-/// Render the human report.
 pub fn render_markdown(report: &BenchReport) -> String {
     let mut out = String::new();
     out.push_str("# Code-index benchmark report\n\n");
@@ -193,7 +167,6 @@ pub fn render_markdown(report: &BenchReport) -> String {
     out
 }
 
-/// Current UTC date as `yyyy-mm-dd`.
 pub fn current_date() -> String {
     let days = now_ms().div_euclid(86_400_000);
     let (year, month, day) = civil_from_days(days);

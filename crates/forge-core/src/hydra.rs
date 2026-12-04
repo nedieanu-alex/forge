@@ -1,6 +1,3 @@
-//! Hydra domain types: pairs, roles, head rows, calls and events. This module is
-//! pure data and policy; worktrees, processes and IPC live behind their own crates.
-
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -13,19 +10,14 @@ use crate::browser::BrowserAccess;
 use crate::engine::EngineKind;
 use crate::{NewEvent, SessionId, Topic, UnixMs};
 
-/// Why a role or recipe id is invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidHydraId {
-    /// The value is empty.
     #[error("id is empty")]
     Empty,
-    /// The value is longer than 24 characters.
     #[error("id is longer than 24 characters")]
     TooLong,
-    /// The first character is not a lowercase ASCII letter.
     #[error("id must start with a lowercase ASCII letter")]
     BadStart,
-    /// A later character is not a lowercase ASCII letter, digit or hyphen.
     #[error("id may contain only lowercase ASCII letters, digits and hyphens")]
     BadCharacter,
 }
@@ -57,7 +49,6 @@ impl RoleId {
         RoleId(Cow::Borrowed(value))
     }
 
-    /// The role id text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -98,7 +89,6 @@ impl<'de> Deserialize<'de> for RoleId {
     }
 }
 
-/// Validated id of a built-in Hydra recipe.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct RecipeId(Cow<'static, str>);
@@ -108,7 +98,6 @@ impl RecipeId {
         RecipeId(Cow::Borrowed(value))
     }
 
-    /// The recipe id text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -149,27 +138,20 @@ impl<'de> Deserialize<'de> for RecipeId {
     }
 }
 
-/// Id of a head (a row id in the store).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct HeadId(pub i64);
 
-/// Why a head slug is invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidHeadSlug {
-    /// The slug is empty or shorter than three characters.
     #[error("head slug is too short")]
     TooShort,
-    /// The slug is longer than 64 characters.
     #[error("head slug is longer than 64 characters")]
     TooLong,
-    /// The first character is not a lowercase ASCII letter.
     #[error("head slug must start with a lowercase ASCII letter")]
     BadStart,
-    /// The slug contains a character outside lowercase ASCII letters, digits and hyphens.
     #[error("head slug contains a path-unsafe character")]
     BadCharacter,
-    /// The slug ends with a hyphen or contains two hyphens together.
     #[error("head slug has a badly placed hyphen")]
     BadHyphen,
 }
@@ -202,12 +184,10 @@ fn validate_slug(value: &str) -> Result<(), InvalidHeadSlug> {
 pub struct HeadSlug(String);
 
 impl HeadSlug {
-    /// The slug text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// Consume the slug and return its text.
     pub fn into_string(self) -> String {
         self.0
     }
@@ -248,39 +228,26 @@ impl<'de> Deserialize<'de> for HeadSlug {
     }
 }
 
-/// The engine configuration bound to a lead or head by a pair recipe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineSpec {
-    /// Which engine runs.
     pub engine: EngineKind,
-    /// Optional model id or alias.
     pub model: Option<ModelId>,
-    /// Optional effort level.
     pub effort: Option<EffortLevel>,
 }
 
-/// Whether a role may edit files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
-    /// The head edits in its own worktree in Build mode.
     Edit,
-    /// The head reads in the lead checkout in ReadOnly mode.
     ReadOnly,
 }
 
-/// One built-in role. Instructions are static data, not a prompt template engine.
 #[derive(Debug, Clone)]
 pub struct Role {
-    /// Stable role id.
     pub id: RoleId,
-    /// Human-facing role label.
     pub label: &'static str,
-    /// Edit or read-only access.
     pub access: Access,
-    /// Present-tense verb used in compact status text.
     pub verb: &'static str,
-    /// Standing instructions prepended to every brief.
     pub instructions: &'static str,
 }
 
@@ -323,30 +290,21 @@ pub const ROLES: [Role; 5] = [
     },
 ];
 
-/// One built-in role by id.
 pub fn role(id: &RoleId) -> Option<Role> {
     ROLES.into_iter().find(|role| &role.id == id)
 }
 
-/// How head engine specs are assigned inside a pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeadsConfig {
-    /// Every role uses the same engine spec.
     Uniform(EngineSpec),
-    /// Explicit spec per supported role.
     PerRole(BTreeMap<RoleId, EngineSpec>),
 }
 
-/// A lead configuration plus the head bindings and live-head cap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HydraPair {
-    /// Stable recipe id.
     pub id: RecipeId,
-    /// Human-facing label.
     pub label: String,
-    /// Lead engine configuration.
     pub lead: EngineSpec,
-    /// Head engine configuration.
     pub heads: HeadsConfig,
     /// Hard cap on live heads; there is no hidden queue.
     pub max_heads: u8,
@@ -409,54 +367,33 @@ pub fn builtin_recipes() -> &'static [HydraPair] {
     &RECIPES
 }
 
-/// A pair lookup or binding failure.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PairError {
-    /// No built-in recipe has this id.
     #[error("unknown pair recipe `{}`", .0.as_str())]
     NoSuchRecipe(RecipeId),
-    /// The pair does not bind the requested role.
     #[error("pair has roles: {available}")]
-    NoSuchRole {
-        /// The role that was requested.
-        role: RoleId,
-        /// Comma-separated roles the pair supports.
-        available: String,
-    },
+    NoSuchRole { role: RoleId, available: String },
 }
 
-/// Role information after pair binding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairRoleView {
-    /// Role id.
     pub id: RoleId,
-    /// Human-facing label.
     pub label: String,
-    /// Edit or read-only access.
     pub access: Access,
-    /// Present-tense status verb.
     pub verb: String,
-    /// Engine configuration bound by the pair.
     pub spec: EngineSpec,
 }
 
-/// A serializable view of a pair for tool schemas and UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairView {
-    /// Recipe id.
     pub id: RecipeId,
-    /// Human-facing label.
     pub label: String,
-    /// Lead engine configuration.
     pub lead: EngineSpec,
-    /// Hard live-head cap.
     pub max_heads: u8,
-    /// Roles this pair supports, in built-in role order.
     pub roles: Vec<PairRoleView>,
 }
 
 impl HydraPair {
-    /// Resolve the engine binding for one role.
     pub fn engine_for(&self, role_id: &RoleId) -> Result<EngineSpec, PairError> {
         match &self.heads {
             HeadsConfig::Uniform(spec) if role(role_id).is_some() => Ok(spec.clone()),
@@ -487,7 +424,6 @@ impl HydraPair {
         }
     }
 
-    /// The serializable pair view.
     pub fn view(&self) -> PairView {
         let roles = ROLES
             .iter()
@@ -511,7 +447,6 @@ impl HydraPair {
     }
 }
 
-/// One built-in recipe by id.
 pub fn builtin_recipe(id: &RecipeId) -> Option<&'static HydraPair> {
     builtin_recipes().iter().find(|pair| &pair.id == id)
 }
@@ -521,78 +456,53 @@ pub fn builtin_recipe(id: &RecipeId) -> Option<&'static HydraPair> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateHead {
-    /// The role to run.
     pub role: RoleId,
-    /// The task brief.
     pub brief: String,
-    /// Optional human-facing short name.
     pub name: Option<String>,
 }
 
-/// Everything a lead or user can ask the head service to do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum HeadCall {
-    /// Create a head and start its first turn.
     Create(CreateHead),
-    /// Wait for heads to settle.
     Wait(WaitHeads),
-    /// Send a message to a head.
     Send {
-        /// The head.
         head: HeadId,
-        /// The message.
         message: String,
     },
-    /// List the lead's heads.
     List,
-    /// Interrupt a running head.
     Interrupt {
-        /// The head.
         head: HeadId,
     },
-    /// Close a head, optionally discarding unmerged work.
     Close {
-        /// The head.
         head: HeadId,
-        /// Delete the unmerged branch too.
         discard: bool,
     },
-    /// Merge a settled head into the lead checkout.
     Merge {
-        /// The head.
         head: HeadId,
     },
     /// Read a head diff. User only.
     Diff {
-        /// The head.
         head: HeadId,
     },
     /// Open a head worktree in the file manager. User only.
     Open {
-        /// The head.
         head: HeadId,
     },
 }
 
-/// One wait request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitHeads {
     /// Heads to wait for; `None` means all of the lead's live heads.
     pub ids: Option<Vec<HeadId>>,
-    /// Return after the first settle or after all settle.
     pub mode: WaitMode,
-    /// Client budget in seconds.
     pub budget_s: Option<u32>,
 }
 
-/// Wait completion mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitMode {
-    /// Any one settled head is enough.
     Any,
-    /// Wait until every selected head is settled.
     All,
 }
 
@@ -600,253 +510,156 @@ pub enum WaitMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeadPhase {
-    /// A turn is live.
     Running,
-    /// The last turn completed.
     Done,
-    /// Interrupted or otherwise resumable with no live turn.
     Paused,
-    /// The last turn failed or timed out.
     Failed,
-    /// The head wrote outside its fence.
     Escaped,
-    /// The head was closed.
     Closed,
 }
 
-/// Public head card row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeadRow {
-    /// Head id.
     pub id: HeadId,
-    /// Lead session id.
     pub lead: SessionId,
-    /// Head session id.
     pub session: SessionId,
-    /// Unique slug.
     pub slug: HeadSlug,
-    /// Bound role.
     pub role: RoleId,
-    /// Bound engine spec.
     pub spec: EngineSpec,
-    /// Git branch, when the head has a worktree.
     pub branch: Option<String>,
-    /// Derived phase.
     pub phase: HeadPhase,
-    /// Current activity summary.
     pub now: Option<String>,
-    /// Added lines in the worktree diff.
     pub added: u32,
-    /// Removed lines in the worktree diff.
     pub removed: u32,
-    /// Commit count ahead of the merge base.
     pub commits: u32,
-    /// Whether the latest tip was merged.
     pub merged: bool,
 }
 
-/// Id of one lead notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct NoticeId(pub i64);
 
-/// Semantic kind of a lead notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeKind {
-    /// A head finished its turn.
     Done,
-    /// A head was interrupted and paused.
     Interrupted,
-    /// A head turn failed.
     Failed,
-    /// A head escaped its fence.
     Escaped,
-    /// A head was merged.
     Merged,
-    /// A head was closed.
     Closed,
 }
 
-/// One durable notice for a lead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notice {
-    /// Notice id.
     pub id: NoticeId,
-    /// Lead session id.
     pub lead: SessionId,
-    /// Head the notice is about.
     pub head: HeadId,
-    /// Semantic kind.
     pub kind: NoticeKind,
     /// One-line text safe to prefix into the next lead prompt.
     pub text: String,
-    /// Creation time.
     pub created_ms: UnixMs,
-    /// Delivery time, or `None` while undelivered.
     pub delivered_ms: Option<UnixMs>,
 }
 
-/// Input for storing one notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewNotice {
-    /// Lead session id.
     pub lead: SessionId,
-    /// Head the notice is about.
     pub head: HeadId,
-    /// Semantic kind.
     pub kind: NoticeKind,
-    /// One-line text.
     pub text: String,
-    /// Creation time.
     pub created_ms: UnixMs,
 }
 
-/// One settled head in a wait result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeadSummary {
-    /// Public row.
     pub row: HeadRow,
     /// Last assistant or notice text, capped at 4 KiB by the service.
     pub last_message: String,
-    /// Files touched by the head diff.
     pub files: Vec<String>,
 }
 
-/// Result of one wait call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitResult {
-    /// Settled heads.
     pub settled: Vec<HeadSummary>,
-    /// Selected heads still running.
     pub pending: Vec<HeadId>,
-    /// Whether the budget elapsed.
     pub timed_out: bool,
-    /// Notices delivered by this call.
     pub notices: Vec<Notice>,
 }
 
-/// Merge success states.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum MergeOutcome {
-    /// New changes were applied to the lead working tree.
     Merged {
-        /// Number of files touched.
         files: u32,
-        /// Added lines.
         added: u32,
-        /// Removed lines.
         removed: u32,
     },
-    /// This tip was already merged.
     AlreadyMerged,
-    /// The diff was empty.
     NothingToMerge,
 }
 
-/// Why a merge was refused before anything was written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum MergeRefused {
-    /// The patch does not apply cleanly.
-    Conflict {
-        /// Conflicting paths.
-        files: Vec<String>,
-    },
-    /// The head is not settled.
+    Conflict { files: Vec<String> },
     NotSettled,
-    /// The head escaped its fence.
     Escaped,
-    /// Another session is using the lead work tree.
     TreeBusy,
-    /// The project is not a git repository.
     NoGit,
-    /// Read-only heads have no worktree diff to merge.
     ReadOnlyHead,
 }
 
-/// One file in a head diff.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeadDiffFile {
-    /// Path inside the repository.
     pub path: String,
-    /// Added lines.
     pub added: u32,
-    /// Removed lines.
     pub removed: u32,
 }
 
-/// A capped unified diff for the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeadDiff {
-    /// Head id.
     pub head: HeadId,
-    /// Unified patch text, capped by the service.
     pub patch: String,
-    /// Per-file statistics.
     pub files: Vec<HeadDiffFile>,
-    /// Whether the patch was truncated.
     pub truncated: bool,
 }
 
-/// Public list response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeadsView {
-    /// Pair view, when the lead session has one.
     pub pair: Option<PairView>,
-    /// Head rows, oldest first.
     pub heads: Vec<HeadRow>,
 }
 
-/// Successful head-service answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "r", rename_all = "snake_case")]
 pub enum HeadReply {
-    /// A head was created.
     Created(HeadRow),
-    /// A wait completed or timed out.
     Waited(WaitResult),
-    /// A message was accepted.
     Sent(HeadRow),
-    /// Heads were listed.
     Listed(HeadsView),
-    /// The head was interrupted.
     Interrupted(HeadRow),
-    /// The head was closed.
     Closed,
-    /// Merge completed or was already done.
     Merged(MergeOutcome),
-    /// Diff response.
     Diff(HeadDiff),
-    /// The worktree was opened.
     Opened,
 }
 
-/// Who is calling the head service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Actor {
-    /// A lead session through its turn-scoped capability.
     Lead(SessionId),
-    /// The local user through the authenticated UI.
     User,
 }
 
-/// Domain authorization failure.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum HeadError {
-    /// The actor may not perform this operation.
     #[error("{actor} may not {action}")]
     NotAuthorized {
-        /// Actor kind.
         actor: &'static str,
-        /// Operation.
         action: &'static str,
     },
-    /// The head does not exist or does not belong to the calling lead.
     #[error("no such head")]
     NoSuchHead,
-    /// Pair validation failed.
     #[error(transparent)]
     Pair(#[from] PairError),
 }
@@ -888,50 +701,29 @@ pub fn authorize(actor: Actor, call: &HeadCall) -> Result<(), HeadError> {
 /// Stored head row. Phase is not stored; derive it with [`derive_phase`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeadRecord {
-    /// Head id.
     pub id: HeadId,
-    /// Lead session id.
     pub lead: SessionId,
-    /// Head session id.
     pub session: SessionId,
-    /// Unique slug.
     pub slug: HeadSlug,
-    /// Bound role.
     pub role: RoleId,
-    /// Bound engine spec.
     pub spec: EngineSpec,
-    /// Git branch, when the head has a worktree.
     pub branch: Option<String>,
-    /// Git object the worktree started from.
     pub base_oid: Option<String>,
-    /// Newest tip already applied to the lead checkout.
     pub merged_tip: Option<String>,
-    /// One queued message for a running head.
     pub pending_message: Option<String>,
-    /// Creation time.
     pub created_ms: UnixMs,
-    /// Close time.
     pub closed_ms: Option<UnixMs>,
 }
 
-/// Input for inserting a head row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewHead {
-    /// Lead session id.
     pub lead: SessionId,
-    /// Head session id.
     pub session: SessionId,
-    /// Unique slug.
     pub slug: HeadSlug,
-    /// Bound role.
     pub role: RoleId,
-    /// Bound engine spec.
     pub spec: EngineSpec,
-    /// Git branch, when the head has a worktree.
     pub branch: Option<String>,
-    /// Git object the worktree starts from.
     pub base_oid: Option<String>,
-    /// Creation time.
     pub created_ms: UnixMs,
 }
 
@@ -939,15 +731,10 @@ pub struct NewHead {
 /// nested option so it can be cleared.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeadPatch {
-    /// Set the branch.
     pub branch: Option<String>,
-    /// Set the base object.
     pub base_oid: Option<String>,
-    /// Set the newest merged tip.
     pub merged_tip: Option<String>,
-    /// Set or clear the pending message.
     pub pending_message: Option<Option<String>>,
-    /// Set the close time.
     pub closed_ms: Option<UnixMs>,
 }
 
@@ -995,7 +782,6 @@ pub struct McpScope {
 }
 
 impl McpScope {
-    /// Only the read-only code-index tool.
     pub const fn index_only() -> Self {
         Self {
             heads: false,
@@ -1003,7 +789,6 @@ impl McpScope {
         }
     }
 
-    /// Both Hydra head tools and the read-only code-index tool.
     pub const fn heads_and_index() -> Self {
         Self {
             heads: true,
@@ -1011,28 +796,23 @@ impl McpScope {
         }
     }
 
-    /// Return this scope with browser access added or replaced.
     pub const fn with_browser(mut self, browser: BrowserAccess) -> Self {
         self.browser = browser;
         self
     }
 
-    /// Whether the Hydra `subagent_*` group is allowed.
     pub fn allows_heads(self) -> bool {
         self.heads
     }
 
-    /// Whether the code-index group is allowed. Currently every scope has it.
     pub fn allows_index(self) -> bool {
         true
     }
 
-    /// Browser access carried by this scope.
     pub fn browser_access(self) -> BrowserAccess {
         self.browser
     }
 
-    /// Unprefixed tool names in this scope.
     pub fn tool_names(self) -> Vec<&'static str> {
         let mut names = Vec::new();
         if self.allows_heads() {
@@ -1053,7 +833,6 @@ impl McpScope {
         names
     }
 
-    /// Engine-facing MCP tool names in this scope.
     pub fn engine_tool_names(self) -> Vec<String> {
         self.tool_names()
             .into_iter()
@@ -1073,7 +852,6 @@ impl McpScope {
         }
     }
 
-    /// Parse the stable `--tool-groups` value.
     pub fn from_tool_groups(raw: &str) -> Option<Self> {
         match raw {
             "index" => Some(Self::index_only()),
@@ -1142,66 +920,43 @@ impl<'de> Deserialize<'de> for McpCap {
     }
 }
 
-/// Why a capability string is invalid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("head capability must be 32 hexadecimal characters")]
 pub struct InvalidMcpCap;
 
-/// A durable event on the `heads:<lead>` topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum HeadEvent {
-    /// A head was created.
     Created {
-        /// Public row.
         head: HeadRow,
     },
-    /// Derived phase changed.
     Phase {
-        /// Head id.
         head: HeadId,
-        /// New phase.
         phase: HeadPhase,
     },
-    /// Diff statistics changed.
     Stats {
-        /// Head id.
         head: HeadId,
-        /// Added lines.
         added: u32,
-        /// Removed lines.
         removed: u32,
-        /// Commits ahead of the merge base.
         commits: u32,
     },
-    /// A merge completed.
     Merged {
-        /// Head id.
         head: HeadId,
-        /// Merge outcome.
         outcome: MergeOutcome,
     },
-    /// A notice was queued.
     Notice {
-        /// The notice.
         notice: Notice,
     },
-    /// A head was closed.
     Closed {
-        /// Head id.
         head: HeadId,
     },
-    /// A head escaped its fence.
     Escape {
-        /// Head id.
         head: HeadId,
-        /// Short audit reason.
         reason: String,
     },
 }
 
 impl HeadEvent {
-    /// Store event kind for this event.
     pub fn store_kind(&self) -> &'static str {
         match self {
             HeadEvent::Created { .. } => "head.created",
@@ -1214,7 +969,6 @@ impl HeadEvent {
         }
     }
 
-    /// Map this event to a store event on the lead's heads topic.
     pub fn to_new_event(&self, lead: SessionId) -> NewEvent {
         NewEvent {
             topic: Topic::heads(lead),

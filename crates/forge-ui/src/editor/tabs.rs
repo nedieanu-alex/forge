@@ -1,5 +1,3 @@
-//! Editor tab strip and owned editor collection.
-
 use std::path::Path;
 
 use egui::{Align2, RichText, Sense, Stroke, Ui, pos2, vec2};
@@ -10,12 +8,9 @@ use crate::editor::state::Editor;
 use crate::editor::view::{EditorOutput, EditorView};
 use crate::theme::Theme;
 
-/// Output from a tabbed editor frame.
 #[derive(Debug, Default)]
 pub struct TabsOutput {
-    /// Active editor output.
     pub editor: EditorOutput,
-    /// Active tab changed to this index.
     pub activated: Option<usize>,
     /// Close was requested for this index. Dirty-buffer confirmation belongs to the shell.
     pub close_requested: Option<usize>,
@@ -28,7 +23,6 @@ pub struct Tabs {
 }
 
 impl Tabs {
-    /// Empty tab set.
     pub fn new() -> Self {
         Self {
             editors: Vec::new(),
@@ -60,32 +54,26 @@ impl Tabs {
         self.active
     }
 
-    /// Active editor.
     pub fn active_editor(&mut self) -> Option<&mut Editor> {
         self.editors.get_mut(self.active)
     }
 
-    /// Active editor without mutation.
     pub fn active_editor_ref(&self) -> Option<&Editor> {
         self.editors.get(self.active)
     }
 
-    /// Editor at one tab index.
     pub fn editor(&self, index: usize) -> Option<&Editor> {
         self.editors.get(index)
     }
 
-    /// Mutable editor at one tab index.
     pub fn editor_mut(&mut self, index: usize) -> Option<&mut Editor> {
         self.editors.get_mut(index)
     }
 
-    /// Number of open tabs.
     pub fn len(&self) -> usize {
         self.editors.len()
     }
 
-    /// Whether there are no open tabs.
     pub fn is_empty(&self) -> bool {
         self.editors.is_empty()
     }
@@ -100,14 +88,12 @@ impl Tabs {
         Some(index)
     }
 
-    /// Active tab path.
     pub fn active_path(&self) -> Option<&Path> {
         self.editors
             .get(self.active)
             .map(|editor| editor.document().path())
     }
 
-    /// All editors.
     pub fn editors(&self) -> &[Editor] {
         &self.editors
     }

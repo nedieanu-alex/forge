@@ -1,5 +1,3 @@
-//! Staging, unstaging, discarding and committing through git's own patch machinery.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

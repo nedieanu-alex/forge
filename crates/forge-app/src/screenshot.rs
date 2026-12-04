@@ -1,5 +1,3 @@
-//! `--screenshot`: ask egui for a screenshot after N frames, save it as PNG, then close.
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -88,7 +86,6 @@ pub fn spawn_watchdog(
     })
 }
 
-/// Drives the screenshot request from inside the app's frame loop.
 pub struct ScreenshotDriver {
     path: PathBuf,
     after_frames: u32,
@@ -100,7 +97,6 @@ pub struct ScreenshotDriver {
 }
 
 impl ScreenshotDriver {
-    /// Create the driver and start the wall-clock watchdog thread.
     pub fn new(path: PathBuf, after_frames: u32) -> Self {
         Self::with_watchdog(path, after_frames, WATCHDOG, HARD_EXIT_GRACE, || {
             std::process::exit(2)
@@ -445,7 +441,6 @@ mod tests {
     }
 }
 
-/// Write an egui screenshot as an RGBA PNG.
 pub fn save_png(image: &egui::ColorImage, path: &Path) -> anyhow::Result<()> {
     let [w, h] = image.resolution();
     let (w, h) = (

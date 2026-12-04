@@ -1,5 +1,3 @@
-//! Command line of the `forge` binary.
-
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};

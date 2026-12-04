@@ -1,4 +1,3 @@
-//! Behavioral tests for contained process trees.
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::ffi::OsString;

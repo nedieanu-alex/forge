@@ -50,20 +50,16 @@ pub fn install_ready(dialog: &InstallDialog) -> bool {
     true
 }
 
-/// What the dialog resolved to this frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallAction {
-    /// Nothing yet.
     Pending,
     /// The user wants the native folder picker.
     PickFolder,
     /// The user confirmed; the shell sends `IndexCall::Install` with these values.
     Install {
-        /// Chosen destination parent folder.
         dest: PathBuf,
         /// Version the user was shown; the daemon rejects a mismatch with its pin.
         version: String,
-        /// Whether the system-drive confirm box was ticked.
         c_confirmed: bool,
     },
     /// Cancel or Escape, allowed only while no install is in flight.

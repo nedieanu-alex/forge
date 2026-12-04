@@ -11,7 +11,6 @@ use crate::tools::{self, ToolBackend, ToolError};
 /// unchanged across these revisions.
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
     &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
-/// Newest handshake revision this server supports.
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
 /// Maximum one input frame. This matches the daemon IPC frame cap.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -22,10 +21,8 @@ const METHOD_NOT_FOUND: i32 = -32601;
 const INVALID_PARAMS: i32 = -32602;
 const INTERNAL_ERROR: i32 = -32603;
 
-/// Server configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerConfig {
-    /// Maximum `subagent_wait` budget forwarded to the daemon.
     pub max_wait_s: u32,
 }
 
@@ -40,7 +37,6 @@ impl Default for ServerConfig {
 /// Serving failed at the transport layer. Protocol failures are answered in band instead.
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
-    /// Reading or writing stdio failed.
     #[error("stdio: {0}")]
     Io(#[from] std::io::Error),
 }

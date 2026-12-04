@@ -1,8 +1,5 @@
-//! Saved sign-in seam. The Vault implementation comes later; models only ever see labels.
-
 use crate::cdp::{BoxFuture, CdpError, CdpLink, CdpSession};
 
-/// Saved sign-in provider.
 pub trait SignIns: Send + Sync {
     /// Labels available for one origin. Labels are safe to show to the model; values are not.
     fn labels(&self, origin: &str) -> Vec<String>;
@@ -16,7 +13,6 @@ pub trait SignIns: Send + Sync {
     ) -> BoxFuture<'a, Result<(), CdpError>>;
 }
 
-/// Provider used until the Vault milestone exists.
 pub struct NoSignIns;
 
 impl SignIns for NoSignIns {

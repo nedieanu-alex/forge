@@ -1,5 +1,3 @@
-//! Virtualized editor painter and input handling.
-
 use egui::{
     Align2, Color32, Event, FontId, Key, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, pos2,
     vec2,
@@ -11,7 +9,6 @@ use crate::editor::state::Editor;
 use crate::syntax::{HighlightSpan, SyntaxToken};
 use crate::theme::Theme;
 
-/// What one editor frame produced.
 #[derive(Debug, Clone, Default)]
 pub struct EditorOutput {
     /// Lines that were laid out this frame. This is the virtualisation proof.

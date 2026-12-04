@@ -1,17 +1,13 @@
 //! Reviewed CodeGraph release pins. Updating any value here is a deliberate reviewed change;
 //! the installer never follows `latest`.
 
-/// Pinned CodeGraph version.
 pub const CODEGRAPH_VERSION: &str = "1.6.7";
 
-/// One release asset pin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TargetPin {
     /// Rust target os/arch pair in CodeGraph asset naming.
     pub target: &'static str,
-    /// Asset file name.
     pub file: &'static str,
-    /// Exact asset size in bytes.
     pub size: u64,
     /// Lowercase hex SHA-256 from the release's `SHA256SUMS`.
     pub sha256: &'static str,

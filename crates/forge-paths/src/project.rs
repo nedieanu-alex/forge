@@ -16,7 +16,6 @@ const SUB_DIRS: [&str; 7] = [
     "worktrees",
 ];
 
-/// A project folder and the `.forge/` layout inside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectDirs {
     root: PathBuf,
@@ -57,57 +56,46 @@ impl ProjectDirs {
         ensure_git_exclude(&self.root)
     }
 
-    /// The project folder.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// `<root>/.forge`.
     pub fn forge_dir(&self) -> PathBuf {
         self.root.join(FORGE_DIR)
     }
 
-    /// `<root>/.forge/tools`.
     pub fn tools(&self) -> PathBuf {
         self.forge_dir().join("tools")
     }
 
-    /// `<root>/.forge/cache`.
     pub fn cache(&self) -> PathBuf {
         self.forge_dir().join("cache")
     }
 
-    /// `<root>/.forge/tmp`.
     pub fn tmp(&self) -> PathBuf {
         self.forge_dir().join("tmp")
     }
 
-    /// `<root>/.forge/browser`.
     pub fn browser(&self) -> PathBuf {
         self.forge_dir().join("browser")
     }
 
-    /// `<root>/.forge/android`.
     pub fn android(&self) -> PathBuf {
         self.forge_dir().join("android")
     }
 
-    /// `<root>/.forge/index`.
     pub fn index(&self) -> PathBuf {
         self.forge_dir().join("index")
     }
 
-    /// `<root>/.forge/worktrees`.
     pub fn worktrees(&self) -> PathBuf {
         self.forge_dir().join("worktrees")
     }
 
-    /// `<root>/.forge/worktrees/<slug>`.
     pub fn head_worktree(&self, slug: &str) -> PathBuf {
         self.worktrees().join(slug)
     }
 
-    /// `<root>/.forge/worktrees/<slug>.scratch`.
     pub fn head_scratch(&self, slug: &str) -> PathBuf {
         self.worktrees().join(format!("{slug}.scratch"))
     }

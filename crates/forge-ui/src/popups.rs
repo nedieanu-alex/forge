@@ -5,12 +5,9 @@ use forge_core::SessionId;
 
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
-/// What a dialog resolved to this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogChoice {
-    /// Neither button yet.
     Pending,
-    /// The user confirmed.
     Confirmed,
     /// The user cancelled or pressed Escape.
     Cancelled,
@@ -28,7 +25,6 @@ pub fn rewind_dialog(ui: &mut Ui, theme: &Theme, checkpoint: u32) -> DialogChoic
     )
 }
 
-/// The delete-session confirmation.
 pub fn delete_dialog(ui: &mut Ui, theme: &Theme, title: &str) -> DialogChoice {
     confirm_dialog(
         ui,

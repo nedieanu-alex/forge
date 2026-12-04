@@ -11,16 +11,11 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 use crate::theme::{Theme, font_semibold};
 use crate::transcript::highlight::{HighlightedCode, SyntaxToken, highlight};
 
-/// One inline span with flattened formatting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MdInline {
-    /// Visible text.
     pub text: String,
-    /// Strong emphasis.
     pub strong: bool,
-    /// Emphasis.
     pub emphasis: bool,
-    /// Inline code.
     pub code: bool,
     /// Link destination. Only http/https links are clickable when rendered.
     pub link: Option<String>,
@@ -38,50 +33,38 @@ impl MdInline {
     }
 }
 
-/// A markdown list item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MdListItem {
-    /// Blocks inside the item.
     pub blocks: Vec<MdBlock>,
 }
 
-/// A markdown table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MdTable {
-    /// Header cells.
     pub head: Vec<Vec<MdInline>>,
-    /// Body rows.
     pub rows: Vec<Vec<Vec<MdInline>>>,
 }
 
-/// A block-level markdown node.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MdBlock {
-    /// A paragraph.
     Paragraph(Vec<MdInline>),
     /// A heading, level 1-6.
-    Heading { level: u8, inline: Vec<MdInline> },
+    Heading {
+        level: u8,
+        inline: Vec<MdInline>,
+    },
     /// A fenced or indented code block. Highlighting is computed at parse time.
     Code {
-        /// Info-string language, when present.
         language: Option<String>,
-        /// Source text.
         code: String,
-        /// Cached highlight result.
         highlighted: HighlightedCode,
     },
-    /// An ordered or unordered list.
     List {
         /// First number for an ordered list.
         start: Option<u64>,
-        /// List items.
         items: Vec<MdListItem>,
     },
-    /// A block quote.
     Quote(Vec<MdBlock>),
-    /// A GFM table.
     Table(MdTable),
-    /// A thematic break.
     Rule,
 }
 
@@ -91,7 +74,6 @@ pub enum MdBlock {
 /// reparsed lazily by `sync`, at most once per frame from the render path.
 #[derive(Debug, Clone)]
 pub struct MdDoc {
-    /// Original markdown.
     pub source: String,
     /// Parsed blocks. Stale while `dirty` is set; call `sync` before reading.
     pub blocks: Vec<MdBlock>,
@@ -437,7 +419,6 @@ fn heading_level(level: HeadingLevel) -> u8 {
     }
 }
 
-/// Is `url` allowed to be a clickable transcript link?
 pub fn is_clickable_link(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
@@ -580,7 +561,6 @@ fn render_blocks(ui: &mut Ui, blocks: &[MdBlock], theme: &Theme) {
     }
 }
 
-/// Render a parsed markdown document.
 pub fn render_markdown(ui: &mut Ui, doc: &MdDoc, theme: &Theme) {
     render_blocks(ui, &doc.blocks, theme);
 }

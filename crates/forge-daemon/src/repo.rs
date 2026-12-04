@@ -24,7 +24,6 @@ pub struct RepoService {
 }
 
 impl RepoService {
-    /// Build the service over the shared turn state.
     pub fn new(git: Repo, turns: TurnService) -> Self {
         RepoService {
             git,

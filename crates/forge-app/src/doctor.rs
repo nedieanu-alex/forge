@@ -13,66 +13,47 @@ use forge_paths::resolve::{self, DataDirSource};
 use forge_store::SqliteStore;
 use serde::Serialize;
 
-/// How long doctor waits for the daemon to answer.
 const IPC_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Everything doctor found.
 #[derive(Debug, Clone, Serialize)]
 pub struct DoctorReport {
-    /// Data folder and pointer file.
     pub paths: PathsSection,
-    /// The daemon connection.
     pub ipc: IpcSection,
-    /// The database.
     pub store: StoreSection,
 }
 
-/// Where Forge keeps things.
 #[derive(Debug, Clone, Serialize)]
 pub struct PathsSection {
-    /// The data folder.
     pub data_dir: String,
     /// `flag`, `pointer` or `default`.
     pub source: String,
-    /// The folder holding `forge.exe`.
     pub exe_dir: String,
     /// The pointer file (may not exist).
     pub pointer_file: String,
-    /// The data folder is on the system drive (C:).
     pub on_system_drive: bool,
-    /// The database file.
     pub db: String,
 }
 
-/// The daemon connection.
 #[derive(Debug, Clone, Serialize)]
 pub struct IpcSection {
-    /// The pipe name or socket path.
     pub endpoint: String,
     /// `running`, `not running` or `error`.
     pub state: String,
-    /// The daemon's process id when running.
     pub pid: Option<u32>,
     /// Connected clients (including doctor) when running.
     pub clients: Option<u32>,
-    /// Why it is in error.
     pub detail: Option<String>,
 }
 
-/// The database.
 #[derive(Debug, Clone, Serialize)]
 pub struct StoreSection {
-    /// The file exists.
     pub exists: bool,
-    /// Schema version in the file.
     pub schema_version: u32,
-    /// Highest version this build supports.
     pub supported: u32,
     /// For example `wal`.
     pub journal_mode: String,
     /// `PRAGMA quick_check` said ok.
     pub quick_check_ok: bool,
-    /// Why it could not be read.
     pub error: Option<String>,
 }
 
@@ -86,7 +67,6 @@ impl DoctorReport {
             && self.store.schema_version == self.store.supported
     }
 
-    /// The report as readable lines.
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         let yes_no = |b: bool| if b { "yes" } else { "no" };

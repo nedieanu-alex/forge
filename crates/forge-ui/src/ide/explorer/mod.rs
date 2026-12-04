@@ -20,7 +20,6 @@ use crate::theme::{Theme, font_medium, font_regular};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(1000);
 
-/// Actions the Explorer asks the IDE shell to perform.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExplorerAction {
     OpenFile(PathBuf),
@@ -223,7 +222,6 @@ impl Explorer {
         }
     }
 
-    /// The currently selected file.
     pub fn selected_file(&self) -> Option<&Path> {
         self.selected.as_deref()
     }
