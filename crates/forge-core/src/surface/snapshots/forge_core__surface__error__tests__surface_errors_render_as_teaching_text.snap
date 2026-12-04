@@ -1,0 +1,65 @@
+---
+source: crates/forge-core/src/surface/error.rs
+expression: "rendered.join(\"\\n---\\n\")"
+---
+unknown_action: no action `sessions.create`
+valid: session.create, session.close, browser.open
+next: call forge_find to list ids
+---
+unknown_resource: no resource `session`
+valid: sessions, projects
+next: call forge_find to list ids
+---
+unknown_topic: no topic `turn.ended`
+valid: session.turn.ended
+next: call forge_find to list ids
+---
+bad_input: `session.create`: unknown field `titel`
+valid: title, mode
+example: {"title":"Fix focus"}
+next: did you mean `title`?
+---
+not_allowed: one line
+valid: a, b
+example: {"x":1}
+next: try again
+---
+needs_grant: one line
+valid: a, b
+example: {"x":1}
+next: try again
+---
+needs_approval: one line
+valid: a, b
+example: {"x":1}
+next: try again
+---
+not_found: one line
+valid: a, b
+example: {"x":1}
+next: try again
+---
+stale: one line
+valid: a, b
+example: {"x":1}
+next: try again
+---
+busy: one line
+valid: a, b
+example: {"x":1}
+next: try again
+---
+no_window: one line
+valid: a, b
+example: {"x":1}
+next: try again
+---
+unavailable: one line
+valid: a, b
+example: {"x":1}
+next: try again
+---
+internal: one line
+valid: a, b
+example: {"x":1}
+next: try again

@@ -14,6 +14,7 @@ pub mod ipc_browser;
 pub mod ipc_index;
 pub mod ipc_repo;
 pub mod ipc_term;
+pub mod surface;
 
 /// Milliseconds since the Unix epoch.
 pub type UnixMs = i64;

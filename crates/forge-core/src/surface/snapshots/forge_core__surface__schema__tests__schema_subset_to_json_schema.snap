@@ -1,0 +1,51 @@
+---
+source: crates/forge-core/src/surface/schema.rs
+expression: FULL_SCHEMA.to_json_schema()
+---
+{
+  "additionalProperties": false,
+  "properties": {
+    "force": {
+      "type": "boolean"
+    },
+    "ids": {
+      "items": {
+        "maximum": 9,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "maxItems": 2,
+      "type": "array"
+    },
+    "mode": {
+      "enum": [
+        "build",
+        "plan",
+        "ask"
+      ],
+      "type": "string"
+    },
+    "ratio": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "type": "number"
+    },
+    "tags": {
+      "items": {
+        "maxLength": 4,
+        "type": "string"
+      },
+      "maxItems": 2,
+      "type": "array"
+    },
+    "title": {
+      "description": "session title",
+      "maxLength": 8,
+      "type": "string"
+    }
+  },
+  "required": [
+    "title"
+  ],
+  "type": "object"
+}
