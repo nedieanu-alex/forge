@@ -1079,6 +1079,48 @@ async fn next_turn_started_on_turn_ended_is_not_refused_as_busy() {
 }
 
 #[tokio::test]
+async fn repo_write_sent_on_turn_ended_is_not_refused_as_busy() {
+    let driver = Arc::new(FakeDriver::new(Behavior::Complete));
+    let data = data_dir("turns-tail-repo-store");
+    let inner = SqliteStore::open(&data.db_path()).expect("sqlite store");
+    let controlled = ControlledStore::delaying_turn_tail(inner, Duration::from_millis(300));
+    let store: Arc<dyn Store> = Arc::new(controlled);
+    let mut h = harness_with_store("tail-repo", driver, store).await;
+    git(&h.root, &["init", "-b", "main"]);
+    git(&h.root, &["config", "core.autocrlf", "false"]);
+    std::fs::write(h.root.join("tracked.txt"), "one\n").unwrap();
+    git(&h.root, &["add", "tracked.txt"]);
+    git(&h.root, &["commit", "-m", "initial"]);
+    std::fs::write(h.root.join("tracked.txt"), "two\n").unwrap();
+    h.client
+        .subscribe(None, Some(Topic::session(h.session.session.id)))
+        .await
+        .unwrap();
+    h.client
+        .start_turn(start_turn(
+            h.session.session.id,
+            AgentMode::Build,
+            EngineKind::Claude,
+        ))
+        .await
+        .unwrap();
+    wait_turn_end(&mut h.client).await;
+
+    let staged = h
+        .client
+        .repo(RepoRequest::Stage {
+            project: h.session.session.project,
+            mutation: StageOp::StageFile {
+                path: "tracked.txt".into(),
+            },
+        })
+        .await
+        .unwrap();
+    assert!(staged.result.is_ok(), "{:?}", staged.result);
+    h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn engine_switch_starts_fresh_and_notes_it() {
     let driver = Arc::new(FakeDriver::with_kinds(
         Behavior::Complete,
