@@ -13,15 +13,18 @@ use crate::engine::{Capabilities, EngineKind};
 use crate::hydra::{HeadCall, HeadReply, McpCap};
 use crate::index::IndexCall;
 use crate::ipc_browser::{BrowserRequest, BrowserResponse};
+use crate::ipc_editor::{EditorCall, EditorReply};
 use crate::ipc_index::IndexResponse;
 use crate::ipc_repo::{RepoReply, RepoRequest};
+use crate::ipc_session::{SessionCall, SessionReply};
+use crate::ipc_settings::{SettingsCall, SettingsReply};
 use crate::ipc_term::{TermBytes, TermId, TermReply, TermRequest};
 use crate::surface::{ActOutcome, ReadOutcome, SurfaceError, WaitOutcome};
 use crate::ui_drive::{UiCall, UiError, UiReply, UiRequest};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 17;
+pub const PROTOCOL_VERSION: u32 = 18;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -238,6 +241,15 @@ pub enum Request {
         call: u64,
         result: Result<UiReply, UiError>,
     },
+    Session {
+        call: SessionCall,
+    },
+    Settings {
+        call: SettingsCall,
+    },
+    Editor {
+        call: EditorCall,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,6 +373,15 @@ pub enum Reply {
         sub: SubId,
     },
     UiAnswered,
+    Session {
+        reply: SessionReply,
+    },
+    Settings {
+        reply: SettingsReply,
+    },
+    Editor {
+        reply: EditorReply,
+    },
 }
 
 fn switch_on() -> bool {
@@ -414,6 +435,7 @@ mod tests {
     use super::*;
     use crate::acp::{AgentOrigin, AgentState, ConfigOption, ConfigValue};
     use crate::agent::{AgentMode, EffortLevel, ModelId, SessionSettings, SessionStatus};
+    use crate::ipc_settings::SettingsError;
     use crate::{Project, ProjectId, Session, Topic};
 
     fn event() -> NewEvent {
@@ -727,6 +749,34 @@ mod tests {
                     }),
                 },
             },
+            ClientMsg::Request {
+                id: 29,
+                req: Request::Session {
+                    call: SessionCall::Compact {
+                        session: SessionId(7),
+                        keep_turns: 2,
+                        then: Some("carry on".into()),
+                    },
+                },
+            },
+            ClientMsg::Request {
+                id: 30,
+                req: Request::Settings {
+                    call: SettingsCall::Read {
+                        project: ProjectId(1),
+                    },
+                },
+            },
+            ClientMsg::Request {
+                id: 31,
+                req: Request::Editor {
+                    call: EditorCall::Open {
+                        project: ProjectId(1),
+                        path: "src/main.rs".into(),
+                        line: Some(12),
+                    },
+                },
+            },
         ];
         insta::assert_json_snapshot!(msgs);
     }
@@ -979,8 +1029,280 @@ mod tests {
                     },
                 },
             },
+            ServerMsg::Response {
+                id: 26,
+                result: Ok(Reply::Session {
+                    reply: SessionReply::CompactQueued {
+                        session: SessionId(7),
+                        followup: true,
+                    },
+                }),
+            },
+            ServerMsg::Response {
+                id: 27,
+                result: Ok(Reply::Settings {
+                    reply: SettingsReply::Refused(SettingsError::PeopleOnly {
+                        key: "workspace.grant".into(),
+                        why: "security setting".into(),
+                    }),
+                }),
+            },
+            ServerMsg::Response {
+                id: 28,
+                result: Ok(Reply::Editor {
+                    reply: EditorReply::Asked {
+                        event: EventSeq(40),
+                    },
+                }),
+            },
         ];
         insta::assert_json_snapshot!(msgs);
+    }
+
+    fn wire_round_trip(req: Request, reply: Reply) {
+        let msg = ClientMsg::Request { id: 1, req };
+        let line = serde_json::to_string(&msg).unwrap_or_else(|err| panic!("{err}"));
+        assert!(!line.contains('\n'));
+        assert_eq!(
+            serde_json::from_str::<ClientMsg>(&line).ok().as_ref(),
+            Some(&msg),
+            "{line}"
+        );
+        let msg = ServerMsg::Response {
+            id: 1,
+            result: Ok(reply),
+        };
+        let line = serde_json::to_string(&msg).unwrap_or_else(|err| panic!("{err}"));
+        assert_eq!(
+            serde_json::from_str::<ServerMsg>(&line).ok().as_ref(),
+            Some(&msg),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn session_call_settings_call_editor_call_cross_the_wire() {
+        use crate::ipc_session::{
+            ContextTurn, ContextView, HandoffSpec, LinkKind, SessionError, SessionLink, ToolTally,
+            TranscriptPage, TranscriptTurn,
+        };
+        use crate::ipc_settings::{SettingSet, SettingSource, SettingValue, SettingsLayer};
+        use crate::ledger::{Ledger, LedgerPatch, LedgerView};
+
+        let view = LedgerView {
+            session: SessionId(7),
+            rev: 3,
+            updated_ms: 900,
+            ledger: Ledger {
+                goal: "ship N0".into(),
+                phase: "build".into(),
+                phase_reason: Some("plan approved".into()),
+                next: "wire tests".into(),
+                decisions: vec!["protocol 18".into()],
+                questions: Vec::new(),
+                files: vec!["crates/forge-core/src/ipc.rs".into()],
+                tried: Vec::new(),
+            },
+        };
+        let session = |call| Request::Session { call };
+        let reply = |reply| Reply::Session { reply };
+        let cases = [
+            (
+                session(SessionCall::Transcript {
+                    session: SessionId(7),
+                    before: Some(9),
+                    turns: 5,
+                    full_turn: None,
+                }),
+                reply(SessionReply::Transcript(TranscriptPage {
+                    session: SessionId(7),
+                    title: "fix the failing test".into(),
+                    total_turns: 9,
+                    links: vec![SessionLink {
+                        from: SessionId(7),
+                        to: SessionId(8),
+                        kind: LinkKind::Handoff,
+                        at_ms: 1000,
+                    }],
+                    turns: vec![TranscriptTurn {
+                        n: 8,
+                        mode: AgentMode::Build,
+                        engine: "claude".into(),
+                        prompt: "fix it".into(),
+                        answer: "fixed".into(),
+                        tools: vec![ToolTally {
+                            name: "Edit".into(),
+                            calls: 2,
+                            failed: 1,
+                        }],
+                        outcome: Some(crate::engine::TurnEnd::Completed { exit_code: Some(0) }),
+                        input_tokens: Some(100),
+                        output_tokens: None,
+                        started_ms: 800,
+                    }],
+                })),
+            ),
+            (
+                session(SessionCall::Context {
+                    session: SessionId(7),
+                }),
+                reply(SessionReply::Context(ContextView {
+                    session: SessionId(7),
+                    engine: "codex".into(),
+                    window: None,
+                    used: None,
+                    epoch: 4,
+                    turns: vec![ContextTurn {
+                        n: 5,
+                        context: None,
+                        input: Some(10),
+                        output: Some(2),
+                    }],
+                    ledger_rev: Some(3),
+                    compact_at_pct: 70,
+                    compact_pending: false,
+                })),
+            ),
+            (
+                session(SessionCall::Ledger {
+                    session: SessionId(7),
+                }),
+                reply(SessionReply::Ledger(None)),
+            ),
+            (
+                session(SessionCall::Ledger {
+                    session: SessionId(7),
+                }),
+                reply(SessionReply::Ledger(Some(view.clone()))),
+            ),
+            (
+                session(SessionCall::PatchLedger {
+                    session: SessionId(7),
+                    rev: Some(2),
+                    patch: LedgerPatch {
+                        phase: Some("review".into()),
+                        reason: Some("tests pass".into()),
+                        resolve_questions: vec![1],
+                        ..LedgerPatch::default()
+                    },
+                }),
+                reply(SessionReply::LedgerPatched { view, dropped: 1 }),
+            ),
+            (
+                session(SessionCall::Handoff(HandoffSpec {
+                    from: SessionId(7),
+                    to: None,
+                    brief: Some("finish: create DONE.txt".into()),
+                    engine: Some(EngineKind::Acp),
+                    agent: Some(agent("opencode")),
+                    model: Some(ModelId::try_from("sonnet").unwrap_or_else(|_| unreachable!())),
+                    mode: Some(AgentMode::Plan),
+                    title: None,
+                })),
+                reply(SessionReply::HandedOff {
+                    to: SessionId(8),
+                    created: true,
+                    turn: Some(TurnId(30)),
+                }),
+            ),
+            (
+                session(SessionCall::Compact {
+                    session: SessionId(7),
+                    keep_turns: 0,
+                    then: None,
+                }),
+                reply(SessionReply::Refused(SessionError::Busy(
+                    "a turn is running".into(),
+                ))),
+            ),
+            (
+                session(SessionCall::Fork {
+                    session: SessionId(7),
+                    title: Some("try b".into()),
+                    brief: None,
+                }),
+                reply(SessionReply::Forked {
+                    to: SessionId(9),
+                    turn: None,
+                }),
+            ),
+            (
+                session(SessionCall::Fork {
+                    session: SessionId(7),
+                    title: None,
+                    brief: None,
+                }),
+                reply(SessionReply::Refused(SessionError::Stale { current: 4 })),
+            ),
+            (
+                Request::Settings {
+                    call: SettingsCall::Read {
+                        project: ProjectId(1),
+                    },
+                },
+                Reply::Settings {
+                    reply: SettingsReply::View(crate::ipc_settings::SettingsView {
+                        project: ProjectId(1),
+                        rev: 13,
+                        rows: vec![SettingValue {
+                            key: "dev.command".into(),
+                            value: serde_json::json!("cargo run"),
+                            source: SettingSource::Project,
+                            security: false,
+                            live: false,
+                            rev: 13,
+                        }],
+                    }),
+                },
+            ),
+            (
+                Request::Settings {
+                    call: SettingsCall::Set(SettingSet {
+                        project: ProjectId(1),
+                        layer: SettingsLayer::Project,
+                        key: "dev.command".into(),
+                        value: None,
+                        rev: Some(13),
+                    }),
+                },
+                Reply::Settings {
+                    reply: SettingsReply::Set {
+                        key: "dev.command".into(),
+                        old: Some(serde_json::json!("cargo run")),
+                        new: None,
+                        rev: 14,
+                    },
+                },
+            ),
+            (
+                Request::Settings {
+                    call: SettingsCall::Read {
+                        project: ProjectId(1),
+                    },
+                },
+                Reply::Settings {
+                    reply: SettingsReply::Refused(SettingsError::UnknownKey {
+                        key: "dev.comand".into(),
+                        known: vec!["dev.command".into()],
+                    }),
+                },
+            ),
+            (
+                Request::Editor {
+                    call: EditorCall::Open {
+                        project: ProjectId(1),
+                        path: "src/lib.rs".into(),
+                        line: None,
+                    },
+                },
+                Reply::Editor {
+                    reply: EditorReply::Asked { event: EventSeq(3) },
+                },
+            ),
+        ];
+        for (req, reply) in cases {
+            wire_round_trip(req, reply);
+        }
     }
 
     #[test]

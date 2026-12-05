@@ -1407,6 +1407,7 @@ mod tests {
             kind: TermKind::Shell,
             size: TermSize { cols: 80, rows: 24 },
             command: None,
+            opened_by: None,
         });
         let opened = wait_for_outcome(&mut port, PortOperation::TermOpen);
         let PortOutcome::TerminalOpened { terminal } = opened else {

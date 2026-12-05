@@ -935,6 +935,62 @@ pub(crate) async fn handle_request(
             shared.ui.answer(call, result);
             Ok((Reply::UiAnswered, None))
         }
+        Request::Session { call } => {
+            use forge_core::ipc_session::SessionCall;
+            let reply = match call {
+                SessionCall::Transcript {
+                    session,
+                    before,
+                    turns,
+                    full_turn,
+                } => {
+                    crate::transcript_wire::transcript(shared, session, before, turns, full_turn)
+                        .await
+                }
+                SessionCall::Context { session } => {
+                    crate::ledger_wire::context(shared, session).await
+                }
+                SessionCall::Ledger { session } => {
+                    crate::ledger_wire::ledger(shared, session).await
+                }
+                SessionCall::PatchLedger {
+                    session,
+                    rev,
+                    patch,
+                } => crate::ledger_wire::patch_ledger(shared, session, rev, patch).await,
+                SessionCall::Handoff(spec) => crate::handoff_wire::handoff(shared, spec).await,
+                SessionCall::Compact {
+                    session,
+                    keep_turns,
+                    then,
+                } => crate::compact_wire::compact(shared, session, keep_turns, then).await,
+                SessionCall::Fork {
+                    session,
+                    title,
+                    brief,
+                } => crate::handoff_wire::fork(shared, session, title, brief).await,
+            }?;
+            Ok((reply, None))
+        }
+        Request::Settings { call } => {
+            use forge_core::ipc_settings::SettingsCall;
+            let reply = match call {
+                SettingsCall::Read { project } => crate::settings_wire::read(shared, project).await,
+                SettingsCall::Set(set) => crate::settings_wire::set(shared, set).await,
+            }?;
+            Ok((reply, None))
+        }
+        Request::Editor {
+            call:
+                forge_core::ipc_editor::EditorCall::Open {
+                    project,
+                    path,
+                    line,
+                },
+        } => Ok((
+            crate::editor_wire::open(shared, project, path, line).await?,
+            None,
+        )),
     }
 }
 

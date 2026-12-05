@@ -6,7 +6,7 @@ expression: msgs
   {
     "t": "hello",
     "token": "sample-token",
-    "protocol": 17,
+    "protocol": 18,
     "client": "test"
   },
   {
@@ -301,6 +301,43 @@ expression: msgs
             "what": "title.window.close"
           }
         }
+      }
+    }
+  },
+  {
+    "t": "request",
+    "id": 29,
+    "req": {
+      "op": "session",
+      "call": {
+        "session_op": "compact",
+        "session": 7,
+        "keep_turns": 2,
+        "then": "carry on"
+      }
+    }
+  },
+  {
+    "t": "request",
+    "id": 30,
+    "req": {
+      "op": "settings",
+      "call": {
+        "settings_op": "read",
+        "project": 1
+      }
+    }
+  },
+  {
+    "t": "request",
+    "id": 31,
+    "req": {
+      "op": "editor",
+      "call": {
+        "editor_op": "open",
+        "project": 1,
+        "path": "src/main.rs",
+        "line": 12
       }
     }
   }

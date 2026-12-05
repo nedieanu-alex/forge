@@ -6,7 +6,10 @@ use serde_json::Value;
 use super::error::{SurfaceError, SurfaceErrorCode};
 use super::schema::{Prop, Schema, SchemaViolation, Ty};
 use super::spec::{ActionSpec, Class, EventSpec, ResourceSpec};
-use super::{projects, sessions};
+use super::{
+    browser, compact, editor, engines, handoff, heads, index, ledger, projects, repo, sessions,
+    settings, terminal,
+};
 use crate::{ProjectId, UnixMs};
 
 pub const FORMAT: Prop = Prop {
@@ -57,13 +60,70 @@ pub struct FindLine {
     pub help: &'static str,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeatureCount {
+    pub feature: &'static str,
+    pub count: usize,
+    pub first: Vec<&'static str>,
+}
+
+pub const FEATURE_FIRST_IDS: usize = 4;
+
 static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue {
-    actions: sessions::ACTIONS.iter().collect(),
-    resources: projects::RESOURCES
-        .iter()
-        .chain(sessions::RESOURCES.iter())
-        .collect(),
-    events: sessions::EVENTS.iter().collect(),
+    actions: [
+        &projects::ACTIONS[..],
+        &sessions::ACTIONS,
+        &engines::ACTIONS,
+        &heads::ACTIONS,
+        &repo::ACTIONS,
+        &terminal::ACTIONS,
+        &index::ACTIONS,
+        &browser::ACTIONS,
+        &editor::ACTIONS,
+        &ledger::ACTIONS,
+        &handoff::ACTIONS,
+        &compact::ACTIONS,
+        &settings::ACTIONS,
+    ]
+    .into_iter()
+    .flatten()
+    .collect(),
+    resources: [
+        &projects::RESOURCES[..],
+        &sessions::RESOURCES,
+        &engines::RESOURCES,
+        &heads::RESOURCES,
+        &repo::RESOURCES,
+        &terminal::RESOURCES,
+        &index::RESOURCES,
+        &browser::RESOURCES,
+        &editor::RESOURCES,
+        &ledger::RESOURCES,
+        &handoff::RESOURCES,
+        &compact::RESOURCES,
+        &settings::RESOURCES,
+    ]
+    .into_iter()
+    .flatten()
+    .collect(),
+    events: [
+        &projects::EVENTS[..],
+        &sessions::EVENTS,
+        &engines::EVENTS,
+        &heads::EVENTS,
+        &repo::EVENTS,
+        &terminal::EVENTS,
+        &index::EVENTS,
+        &browser::EVENTS,
+        &editor::EVENTS,
+        &ledger::EVENTS,
+        &handoff::EVENTS,
+        &compact::EVENTS,
+        &settings::EVENTS,
+    ]
+    .into_iter()
+    .flatten()
+    .collect(),
 });
 
 pub fn catalogue() -> &'static Catalogue {
@@ -145,6 +205,30 @@ impl Catalogue {
                 })
             })
             .collect()
+    }
+
+    pub fn features(&self) -> Vec<FeatureCount> {
+        let mut features: Vec<FeatureCount> = Vec::new();
+        for line in self.find(None, None) {
+            let index = match features.iter().position(|f| f.feature == line.feature) {
+                Some(index) => index,
+                None => {
+                    features.push(FeatureCount {
+                        feature: line.feature,
+                        count: 0,
+                        first: Vec::new(),
+                    });
+                    features.len() - 1
+                }
+            };
+            let entry = &mut features[index];
+            entry.count += 1;
+            if entry.first.len() < FEATURE_FIRST_IDS {
+                entry.first.push(line.id);
+            }
+        }
+        features.sort_by_key(|f| f.feature);
+        features
     }
 }
 
@@ -346,15 +430,48 @@ mod tests {
     #[test]
     fn find_matches_id_feature_and_help() {
         let cat = catalogue();
-        let kinds: Vec<FindKind> = cat
-            .find(Some("session"), None)
-            .iter()
-            .map(|l| l.kind)
-            .collect();
+        let session = cat.find(Some("session"), None);
+        let ids: Vec<&str> = session.iter().map(|l| l.id).collect();
+        for id in [SESSIONS, SESSION_CREATE, SESSION_TURN_ENDED] {
+            assert!(ids.contains(&id), "{id} in {ids:?}");
+        }
+        let mut kinds: Vec<FindKind> = session.iter().map(|l| l.kind).collect();
+        kinds.dedup();
         assert_eq!(kinds, [FindKind::Read, FindKind::Do, FindKind::Wait]);
-        assert_eq!(cat.find(None, None).len(), 4);
+        let all = cat.find(None, None);
+        assert_eq!(
+            all.len(),
+            cat.actions.len() + cat.resources.len() + cat.events.len()
+        );
         assert!(cat.find(Some("nothing-like-this"), None).is_empty());
-        assert_eq!(cat.find(None, Some("projects")).len(), 1);
+        let projects = cat.find(None, Some("projects"));
+        assert!(projects.iter().any(|l| l.id == "projects"));
+        assert!(projects.iter().all(|l| l.feature == "projects"));
+        let by_help = cat.find(Some("NEWEST FIRST"), None);
+        assert!(by_help.iter().any(|l| l.id == SESSIONS), "{by_help:?}");
+    }
+
+    #[test]
+    fn features_list_every_feature_with_counts() {
+        let cat = catalogue();
+        let features = cat.features();
+        let all = cat.find(None, None);
+        assert_eq!(features.iter().map(|f| f.count).sum::<usize>(), all.len());
+        let mut names: Vec<&str> = all.iter().map(|l| l.feature).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(
+            features.iter().map(|f| f.feature).collect::<Vec<_>>(),
+            names,
+            "one row per feature, sorted"
+        );
+        for feature in &features {
+            let lines = cat.find(None, Some(feature.feature));
+            assert_eq!(feature.count, lines.len(), "{}", feature.feature);
+            let first: Vec<&str> = lines.iter().take(FEATURE_FIRST_IDS).map(|l| l.id).collect();
+            assert_eq!(feature.first, first, "{}", feature.feature);
+        }
+        assert!(features.iter().any(|f| f.feature == "sessions"));
     }
 
     #[test]

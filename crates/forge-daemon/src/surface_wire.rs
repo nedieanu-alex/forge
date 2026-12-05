@@ -226,12 +226,7 @@ async fn act_outcome(
             )
         },
     )?;
-    let typed = (spec.bind)(
-        input,
-        &BindCtx {
-            project: grant.project,
-        },
-    )?;
+    let typed = (spec.bind)(input, &BindCtx::project(grant.project))?;
     let reply = run_typed(
         shared,
         connection,
@@ -244,6 +239,7 @@ async fn act_outcome(
         now_ms: now_ms(),
         rev: rev(shared).await,
         only_project: grant.only_project,
+        caller: None,
     };
     (spec.render)(reply, &ctx)
 }
@@ -285,12 +281,7 @@ async fn read_outcome(
             )
         },
     )?;
-    let typed = (spec.bind)(
-        params,
-        &BindCtx {
-            project: grant.project,
-        },
-    )?;
+    let typed = (spec.bind)(params, &BindCtx::project(grant.project))?;
     let reply = run_typed(
         shared,
         connection,
@@ -303,6 +294,7 @@ async fn read_outcome(
         now_ms: now_ms(),
         rev: rev(shared).await,
         only_project: grant.only_project,
+        caller: None,
     };
     (spec.render)(reply, params, &ctx)
 }

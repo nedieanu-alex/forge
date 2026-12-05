@@ -72,6 +72,7 @@ fn spec(root: &Path, command: Option<String>) -> TermSpec {
         kind: TermKind::Shell,
         size: TermSize { cols: 80, rows: 24 },
         command,
+        opened_by: None,
     }
 }
 

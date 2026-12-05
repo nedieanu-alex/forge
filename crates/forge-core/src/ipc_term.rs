@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use base64::Engine as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::ProjectId;
+use crate::{ProjectId, SessionId};
 
 /// Daemon-chosen terminal id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -45,6 +45,8 @@ pub struct TermSpec {
     pub size: TermSize,
     /// A command line to run through the shell. `None` opens an interactive shell.
     pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<SessionId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +66,8 @@ pub struct TermInfo {
     /// Whether a foreground or child command is running.
     pub running: bool,
     pub exit: Option<TermExit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<SessionId>,
 }
 
 /// A byte chunk encoded once at the IPC boundary.
@@ -195,6 +199,31 @@ mod tests {
             bytes
         );
         assert!(serde_json::from_str::<TermBytes>("\"not base64 !!!\"").is_err());
+    }
+
+    #[test]
+    fn term_spec_without_opened_by_still_parses() {
+        let old =
+            r#"{"project":3,"cwd":"p","kind":"shell","size":{"cols":80,"rows":24},"command":null}"#;
+        let spec: TermSpec = serde_json::from_str(old).expect("parse");
+        assert_eq!(spec.opened_by, None);
+        let json = serde_json::to_string(&spec).expect("serialize");
+        assert!(!json.contains("opened_by"), "{json}");
+
+        let info = r#"{"id":1,"project":3,"kind":"task","cwd":"p","shell":"sh","size":{"cols":80,"rows":24},"running":false,"exit":null}"#;
+        let info: TermInfo = serde_json::from_str(info).expect("parse");
+        assert_eq!(info.opened_by, None);
+
+        let owned = TermSpec {
+            opened_by: Some(SessionId(42)),
+            ..spec
+        };
+        let json = serde_json::to_string(&owned).expect("serialize");
+        assert!(json.contains("\"opened_by\":42"), "{json}");
+        assert_eq!(
+            serde_json::from_str::<TermSpec>(&json).expect("parse"),
+            owned
+        );
     }
 
     #[test]
