@@ -260,7 +260,6 @@ impl IdeLayout {
         }
     }
 
-    /// The active file and its cursor line (1-based); test-only observability.
     #[doc(hidden)]
     pub fn active_cursor_for_test(&self) -> Option<(PathBuf, usize)> {
         let editor = self.tabs.active_editor_ref()?;

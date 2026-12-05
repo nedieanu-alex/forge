@@ -1,6 +1,3 @@
-//! `editor.open` hub events: the window reveals the file in the IDE, once, only when the
-//! event is live and for the project it shows.
-
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
