@@ -1117,6 +1117,15 @@ impl Store for SqliteStore {
         Ok(out)
     }
 
+    fn settings_rev(&self) -> Result<u64, StoreError> {
+        let conn = self.lock()?;
+        let rev: i64 =
+            conn.query_row("SELECT rev FROM settings_counter WHERE id = 1", [], |r| {
+                r.get(0)
+            })?;
+        to_u64(rev, "settings.rev")
+    }
+
     fn put_setting(
         &self,
         layer_project: i64,
@@ -1143,13 +1152,16 @@ impl Store for SqliteStore {
         {
             return Ok(Err(current));
         }
-        let max: i64 = conn.query_row("SELECT COALESCE(MAX(rev), 0) FROM settings", [], |r| {
-            r.get(0)
-        })?;
-        let next = to_u64(max, "settings.rev")? + 1;
+        let tx = conn.unchecked_transaction()?;
+        let next: i64 = tx.query_row(
+            "UPDATE settings_counter SET rev = rev + 1 WHERE id = 1 RETURNING rev",
+            [],
+            |r| r.get(0),
+        )?;
+        let next = to_u64(next, "settings.rev")?;
         match value_json {
             Some(value) => {
-                conn.execute(
+                tx.execute(
                     "INSERT INTO settings (project_id, key, value_json, rev, updated_ms, updated_by) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
                      ON CONFLICT(project_id, key) DO UPDATE SET value_json = excluded.value_json, \
@@ -1166,12 +1178,13 @@ impl Store for SqliteStore {
                 )?;
             }
             None => {
-                conn.execute(
+                tx.execute(
                     "DELETE FROM settings WHERE project_id = ?1 AND key = ?2",
                     params![layer_project, key],
                 )?;
             }
         }
+        tx.commit()?;
         Ok(Ok((existing.map(|(value, _)| value), next)))
     }
 

@@ -893,6 +893,33 @@ fn put_setting_clear_and_stale() {
 }
 
 #[test]
+fn settings_rev_never_goes_down_or_repeats_after_a_clear() {
+    let (store, _, _) = seeded();
+    let put = |layer: i64, key: &str, value: Option<&str>| {
+        store
+            .put_setting(layer, key, value, None, "user", 1)
+            .expect("put")
+            .expect("ok")
+            .1
+    };
+    let a = put(1, "a", Some("1"));
+    let b = put(1, "b", Some("1"));
+    assert_eq!(store.settings_rev().expect("rev"), b);
+    let cleared = put(1, "b", None);
+    assert!(cleared > b);
+    assert!(store.settings_rev().expect("rev") > b);
+    let c = put(1, "c", Some("1"));
+    assert!(c > cleared && c > a && c > b);
+    assert_eq!(
+        store
+            .put_setting(1, "b", Some("2"), Some(0), "user", 2)
+            .expect("missing counts as 0")
+            .map(|(_, rev)| rev > c),
+        Ok(true)
+    );
+}
+
+#[test]
 fn head_by_session_finds_the_head() {
     let (store, lead, head_session) = seeded();
     assert!(store.head_by_session(head_session).expect("none").is_none());

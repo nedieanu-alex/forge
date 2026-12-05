@@ -35,3 +35,9 @@ CREATE TABLE settings (
     updated_by TEXT NOT NULL,
     PRIMARY KEY (project_id, key)
 );
+
+CREATE TABLE settings_counter (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    rev INTEGER NOT NULL
+);
+INSERT INTO settings_counter (id, rev) VALUES (1, 0);

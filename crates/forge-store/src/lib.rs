@@ -162,6 +162,9 @@ pub trait Store: Send + Sync + 'static {
         let _ = project;
         Ok(Vec::new())
     }
+    fn settings_rev(&self) -> Result<u64, StoreError> {
+        Ok(0)
+    }
     fn put_setting(
         &self,
         layer_project: i64,
