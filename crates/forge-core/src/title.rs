@@ -139,17 +139,20 @@ fn strip_filler(words: &[String]) -> Vec<String> {
 }
 
 fn fit(words: &[String]) -> String {
-    let mut title = String::new();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut chars = 0;
     for word in words.iter().take(MAX_WORDS) {
-        let extra = if title.is_empty() { 0 } else { 1 };
-        if title.chars().count() + extra + word.chars().count() > MAX_CHARS {
+        let extra = usize::from(!kept.is_empty());
+        if chars + extra + word.chars().count() > MAX_CHARS {
             break;
         }
-        if extra == 1 {
-            title.push(' ');
-        }
-        title.push_str(word);
+        chars += extra + word.chars().count();
+        kept.push(word);
     }
+    while kept.len() > 1 && kept.last().is_some_and(|word| is_joining(word)) {
+        kept.pop();
+    }
+    let mut title = kept.join(" ");
     if title.is_empty()
         && let Some(first) = words.first()
     {
@@ -158,6 +161,17 @@ fn fit(words: &[String]) -> String {
     title
         .trim_end_matches(|c: char| !c.is_alphanumeric())
         .to_owned()
+}
+
+const JOINING: &[&str] = &[
+    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "of", "on", "or",
+    "the", "then", "to", "with", "al", "ale", "ca", "cu", "că", "de", "din", "în", "la", "pe",
+    "pentru", "sau", "și", "şi",
+];
+
+fn is_joining(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    JOINING.contains(&lower.as_str())
 }
 
 fn capitalise(title: &str) -> String {
@@ -241,9 +255,26 @@ mod tests {
     fn romanian_text_keeps_diacritics() {
         assert_eq!(
             t("te rog repară eroarea de autentificare și închide sesiunea").as_deref(),
-            Some("Repară eroarea de autentificare și")
+            Some("Repară eroarea de autentificare")
         );
         assert_eq!(t("știe ce face").as_deref(), Some("Știe ce face"));
+    }
+
+    #[test]
+    fn title_never_ends_on_a_joining_word() {
+        assert_eq!(
+            t("fix the parser and the lexer today").as_deref(),
+            Some("Fix the parser")
+        );
+        assert_eq!(
+            t("move the button to the left side").as_deref(),
+            Some("Move the button")
+        );
+        assert_eq!(
+            t("salam alekum brother").as_deref(),
+            Some("Salam alekum brother")
+        );
+        assert_eq!(t("and").as_deref(), Some("And"));
     }
 
     #[test]

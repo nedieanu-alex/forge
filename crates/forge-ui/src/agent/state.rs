@@ -569,7 +569,13 @@ impl AgentState {
                 }
             }
             (PortOperation::CreateSession, Ok(PortOutcome::SessionCreated { session })) => {
-                self.sessions.push(session.clone());
+                if !self
+                    .sessions
+                    .iter()
+                    .any(|row| row.session.id == session.session.id)
+                {
+                    self.sessions.push(session.clone());
+                }
                 self.selected = Some(session.session.id);
                 // A session created in this UI process has no hidden earlier history: live
                 // events are already the whole transcript and need no baseline load.
