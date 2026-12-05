@@ -381,13 +381,14 @@ async fn index_status_and_refresh_through_tools() {
     assert!(status.contains("Settings > Code index"), "{status}");
 
     let refreshed = rig.act(&cap, "index.refresh", json!({"full": true})).await;
-    let refreshed = refreshed.expect("refresh is accepted");
+    let err = refreshed.expect_err("refresh without a backend is refused");
+    assert_eq!(err.code, SurfaceErrorCode::Unavailable, "{err:?}");
     assert!(
-        refreshed["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("index refresh queued"),
-        "{refreshed}"
+        err.next
+            .as_deref()
+            .unwrap_or("")
+            .contains("Settings > Code index"),
+        "{err:?}"
     );
     let after = rig.read(&cap, "index.status", json!({})).await.unwrap();
     assert!(

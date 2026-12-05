@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use forge_core::index::{IndexCall, IndexError, IndexReply};
+use forge_core::index::{IndexCall, IndexError, IndexKind, IndexReply};
 use forge_core::ipc_index::IndexResponse;
 use forge_core::{NewEvent, ProjectId, Topic};
 use forge_index::install::{InstallOptions, install_codegraph, install_plan, locate_binary};
@@ -164,10 +164,16 @@ pub async fn handle_index_scoped(
                 Err(err) => Err(err),
             }
         }
-        IndexCall::Refresh { project, full } => service
-            .refresh(project, full)
-            .await
-            .map(|()| IndexReply::Ok),
+        IndexCall::Refresh { project, full } => {
+            if service.view().backend == IndexKind::None {
+                Err(IndexError::NotInstalled)
+            } else {
+                service
+                    .refresh(project, full)
+                    .await
+                    .map(|()| IndexReply::Ok)
+            }
+        }
         IndexCall::SetAuto { auto } => {
             service.set_auto(auto).await;
             let value = if auto { "true" } else { "false" };
