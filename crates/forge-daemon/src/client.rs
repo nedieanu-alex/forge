@@ -438,6 +438,36 @@ impl Client {
         }
     }
 
+    pub async fn session(
+        &self,
+        call: forge_core::ipc_session::SessionCall,
+    ) -> Result<forge_core::ipc_session::SessionReply, ClientError> {
+        match self.request(Request::Session { call }).await? {
+            Reply::Session { reply } => Ok(reply),
+            other => unexpected(other),
+        }
+    }
+
+    pub async fn settings(
+        &self,
+        call: forge_core::ipc_settings::SettingsCall,
+    ) -> Result<forge_core::ipc_settings::SettingsReply, ClientError> {
+        match self.request(Request::Settings { call }).await? {
+            Reply::Settings { reply } => Ok(reply),
+            other => unexpected(other),
+        }
+    }
+
+    pub async fn editor(
+        &self,
+        call: forge_core::ipc_editor::EditorCall,
+    ) -> Result<forge_core::ipc_editor::EditorReply, ClientError> {
+        match self.request(Request::Editor { call }).await? {
+            Reply::Editor { reply } => Ok(reply),
+            other => unexpected(other),
+        }
+    }
+
     /// Run one user-actor code-index operation.
     pub async fn index(&self, call: IndexCall) -> Result<IndexResponse, ClientError> {
         self.index_with_cap(None, call).await

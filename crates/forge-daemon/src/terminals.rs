@@ -132,6 +132,7 @@ struct TerminalEntry {
     subscribers: Vec<mpsc::Sender<TermChunk>>,
     running: bool,
     exit: Option<TermExit>,
+    opened_by: Option<forge_core::SessionId>,
 }
 
 struct Inner {
@@ -246,6 +247,7 @@ impl Terminals {
             subscribers: Vec::new(),
             running: false,
             exit: None,
+            opened_by: spec.opened_by,
         };
         inner.terminals.insert(id, entry);
         drop(inner);
@@ -381,6 +383,7 @@ fn info_of(id: TermId, entry: &TerminalEntry) -> TermInfo {
         size: entry.size,
         running: entry.running,
         exit: entry.exit.clone(),
+        opened_by: entry.opened_by,
     }
 }
 

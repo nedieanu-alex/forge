@@ -761,6 +761,7 @@ impl TerminalView {
             kind,
             size,
             command: command.clone(),
+            opened_by: None,
         };
         let command_id = port.term_open(spec);
         self.next_local += 1;
@@ -1413,6 +1414,7 @@ mod tests {
             size: IpcTermSize { cols: 80, rows: 24 },
             running: false,
             exit: None,
+            opened_by: None,
         }
     }
 

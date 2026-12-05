@@ -2,14 +2,24 @@ use serde_json::{Value, json};
 
 use super::catalogue::{ReadFormat, cut, unexpected_reply};
 use super::error::SurfaceError;
+use super::exposure::Exposure;
 use super::schema::Schema;
-use super::spec::{BindCtx, ReadOutcome, RenderCtx, ResourceSpec, Scope};
+use super::spec::{ActionSpec, BindCtx, EventSpec, ReadOutcome, RenderCtx, ResourceSpec, Scope};
 use crate::Project;
 use crate::ipc::{Reply, Request};
 
 pub const FEATURE: &str = "projects";
 pub const PROJECTS: &str = "projects";
+pub const PROJECT_OPEN: &str = "project.open";
 pub const GRANT_NOTE: &str = "others need the workspace grant; ask the user";
+
+pub const EXPOSE_LIST: Exposure = Exposure::Resource(PROJECTS);
+pub const EXPOSE_OPEN: Exposure = Exposure::LaterAction(PROJECT_OPEN);
+
+pub const LATER: &[&str] = &[PROJECT_OPEN];
+
+pub static ACTIONS: [ActionSpec; 0] = [];
+pub static EVENTS: [EventSpec; 0] = [];
 
 pub static RESOURCES: [ResourceSpec; 1] = [ResourceSpec {
     id: PROJECTS,
@@ -109,6 +119,7 @@ mod tests {
             now_ms: 0,
             rev: 9812,
             only_project,
+            caller: None,
         };
         (RESOURCES[0].render)(reply, &Value::Null, &ctx)
             .map(|o| o.text)
@@ -122,9 +133,7 @@ mod tests {
 
     #[test]
     fn projects_bind_to_list_projects() {
-        let ctx = BindCtx {
-            project: ProjectId(3),
-        };
+        let ctx = BindCtx::project(ProjectId(3));
         assert_eq!(
             (RESOURCES[0].bind)(&Value::Null, &ctx),
             Ok(Request::ListProjects)

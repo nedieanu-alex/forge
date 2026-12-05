@@ -5,7 +5,7 @@ expression: msgs
 [
   {
     "t": "welcome",
-    "protocol": 17,
+    "protocol": 18,
     "daemon_pid": 42
   },
   {
@@ -519,6 +519,54 @@ expression: msgs
           "gone": "n3"
         },
         "timeout_s": 10
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 26,
+    "result": {
+      "Ok": {
+        "r": "session",
+        "reply": {
+          "session_r": "compact_queued",
+          "value": {
+            "session": 7,
+            "followup": true
+          }
+        }
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 27,
+    "result": {
+      "Ok": {
+        "r": "settings",
+        "reply": {
+          "settings_r": "refused",
+          "value": {
+            "settings_error": "people_only",
+            "detail": {
+              "key": "workspace.grant",
+              "why": "security setting"
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "t": "response",
+    "id": 28,
+    "result": {
+      "Ok": {
+        "r": "editor",
+        "reply": {
+          "editor_r": "asked",
+          "event": 40
+        }
       }
     }
   }

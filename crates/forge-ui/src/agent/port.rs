@@ -819,6 +819,7 @@ impl AgentPort for FakePort {
             size: spec.size,
             running: false,
             exit: None,
+            opened_by: None,
         };
         self.term_opens.push(spec);
         self.issue(

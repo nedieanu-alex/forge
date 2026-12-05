@@ -4,6 +4,7 @@ use super::catalogue::{
     ReadFormat, age, cut, input_project, int_param, snake, tokens, unexpected_reply,
 };
 use super::error::{SurfaceError, SurfaceErrorCode};
+use super::exposure::Exposure;
 use super::schema::{Prop, Schema, Ty};
 use super::spec::{
     ActOutcome, ActionSpec, BindCtx, Class, EventSpec, ReadOutcome, RenderCtx, ResourceSpec, Scope,
@@ -18,6 +19,30 @@ pub const FEATURE: &str = "sessions";
 pub const SESSIONS: &str = "sessions";
 pub const SESSION_CREATE: &str = "session.create";
 pub const SESSION_TURN_ENDED: &str = "session.turn.ended";
+pub const SESSION_TRANSCRIPT: &str = "session.transcript";
+pub const SESSION_UPDATE: &str = "session.update";
+pub const SESSION_DELETE: &str = "session.delete";
+pub const SESSION_SEND: &str = "session.send";
+pub const SESSION_INTERRUPT: &str = "session.interrupt";
+pub const SESSION_REWIND: &str = "session.rewind";
+
+pub const EXPOSE_LIST: Exposure = Exposure::Resource(SESSIONS);
+pub const EXPOSE_CREATE: Exposure = Exposure::Action(SESSION_CREATE);
+pub const EXPOSE_TRANSCRIPT: Exposure = Exposure::LaterResource(SESSION_TRANSCRIPT);
+pub const EXPOSE_UPDATE: Exposure = Exposure::LaterAction(SESSION_UPDATE);
+pub const EXPOSE_DELETE: Exposure = Exposure::LaterAction(SESSION_DELETE);
+pub const EXPOSE_SEND: Exposure = Exposure::LaterAction(SESSION_SEND);
+pub const EXPOSE_INTERRUPT: Exposure = Exposure::LaterAction(SESSION_INTERRUPT);
+pub const EXPOSE_REWIND: Exposure = Exposure::LaterAction(SESSION_REWIND);
+
+pub const LATER: &[&str] = &[
+    SESSION_TRANSCRIPT,
+    SESSION_UPDATE,
+    SESSION_DELETE,
+    SESSION_SEND,
+    SESSION_INTERRUPT,
+    SESSION_REWIND,
+];
 
 pub const DEFAULT_LIMIT: usize = 20;
 pub const TEXT_CAP_BYTES: usize = 3_200;
@@ -82,6 +107,8 @@ pub static ACTIONS: [ActionSpec; 1] = [ActionSpec {
     undo: Undo::None,
     bind: bind_session_create,
     render: render_session_create,
+    self_service: false,
+    person: None,
 }];
 
 pub static EVENTS: [EventSpec; 1] = [EventSpec {
@@ -284,14 +311,13 @@ mod tests {
             now_ms: NOW,
             rev: 9812,
             only_project: Some(ProjectId(3)),
+            caller: None,
         }
     }
 
     #[test]
     fn session_create_binds_to_create_session_with_caller_project() {
-        let ctx = BindCtx {
-            project: ProjectId(3),
-        };
+        let ctx = BindCtx::project(ProjectId(3));
         let bind = ACTIONS[0].bind;
         assert_eq!(
             bind(&json!({}), &ctx),
