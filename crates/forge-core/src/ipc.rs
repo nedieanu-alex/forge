@@ -24,7 +24,7 @@ use crate::ui_drive::{UiCall, UiError, UiReply, UiRequest};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -99,6 +99,8 @@ pub enum ClientMsg {
         protocol: u32,
         /// Who is connecting, for logs.
         client: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        build: Option<String>,
     },
     /// A request; answered by one `ServerMsg::Response`.
     Request { id: RequestId, req: Request },
@@ -109,12 +111,16 @@ impl std::fmt::Debug for ClientMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ClientMsg::Hello {
-                protocol, client, ..
+                protocol,
+                client,
+                build,
+                ..
             } => f
                 .debug_struct("Hello")
                 .field("token", &"<redacted>")
                 .field("protocol", protocol)
                 .field("client", client)
+                .field("build", build)
                 .finish(),
             ClientMsg::Request { id, req } => f
                 .debug_struct("Request")
@@ -258,6 +264,10 @@ pub enum ServerMsg {
     Welcome {
         protocol: u32,
         daemon_pid: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        build: Option<String>,
+        #[serde(default)]
+        busy: bool,
     },
     Response {
         id: RequestId,
@@ -545,6 +555,7 @@ mod tests {
             token: "s3cret-token-value".into(),
             protocol: PROTOCOL_VERSION,
             client: "test".into(),
+            build: None,
         };
         let text = format!("{hello:?} {hello:#?}");
         assert!(!text.contains("s3cret-token-value"), "{text}");
@@ -558,6 +569,7 @@ mod tests {
                 token: "sample-token".into(),
                 protocol: PROTOCOL_VERSION,
                 client: "test".into(),
+                build: Some("1a2b-3c4d".into()),
             },
             ClientMsg::Request {
                 id: 1,
@@ -782,11 +794,32 @@ mod tests {
     }
 
     #[test]
+    fn welcome_without_build_still_parses() {
+        let msg: ServerMsg =
+            serde_json::from_str(r#"{"t":"welcome","protocol":19,"daemon_pid":7}"#).unwrap();
+        assert_eq!(
+            msg,
+            ServerMsg::Welcome {
+                protocol: 19,
+                daemon_pid: 7,
+                build: None,
+                busy: false,
+            }
+        );
+        let hello: ClientMsg =
+            serde_json::from_str(r#"{"t":"hello","token":"x","protocol":19,"client":"c"}"#)
+                .unwrap();
+        assert!(matches!(hello, ClientMsg::Hello { build: None, .. }));
+    }
+
+    #[test]
     fn server_messages_snapshot() {
         let msgs = vec![
             ServerMsg::Welcome {
                 protocol: PROTOCOL_VERSION,
                 daemon_pid: 42,
+                build: Some("1a2b-3c4d".into()),
+                busy: false,
             },
             ServerMsg::Response {
                 id: 1,

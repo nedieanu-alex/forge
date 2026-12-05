@@ -66,6 +66,8 @@ pub(crate) struct Shared {
     /// Connections that have not finished the handshake yet.
     pre_hello: AtomicU32,
     busy: BusyCounter,
+    build: Option<String>,
+    same_build_clients: AtomicU32,
     hello_timeout: Duration,
     max_frame: usize,
     shutdown: watch::Sender<bool>,
@@ -233,6 +235,8 @@ pub async fn serve_locked(
         conns: AtomicU32::new(0),
         pre_hello: AtomicU32::new(0),
         busy: config.busy.clone(),
+        build: config.build.clone(),
+        same_build_clients: AtomicU32::new(0),
         hello_timeout: config.hello_timeout,
         max_frame: config.max_frame_bytes,
         shutdown: shutdown_tx,
@@ -385,6 +389,7 @@ async fn handle_connection(io: BoxIo, shared: Arc<Shared>) {
     )
     .await;
     drop(pre_hello);
+    let mut same_build = false;
     let reject = match first {
         Err(_) => Some(ipc_error(IpcErrorCode::HelloRequired, "no hello in time")),
         Ok(Err(_) | Ok(FrameRead::Eof)) => return,
@@ -393,8 +398,12 @@ async fn handle_connection(io: BoxIo, shared: Arc<Shared>) {
         }
         Ok(Ok(FrameRead::Frame)) => match serde_json::from_slice::<ClientMsg>(&buf) {
             Ok(ClientMsg::Hello {
-                token, protocol, ..
+                token,
+                protocol,
+                build,
+                ..
             }) => {
+                same_build = build.is_some() && build == shared.build;
                 if !shared.token.matches(&token) {
                     Some(ipc_error(IpcErrorCode::BadToken, "bad token"))
                 } else if protocol != PROTOCOL_VERSION {
@@ -420,11 +429,14 @@ async fn handle_connection(io: BoxIo, shared: Arc<Shared>) {
     let welcome = ServerMsg::Welcome {
         protocol: PROTOCOL_VERSION,
         daemon_pid: std::process::id(),
+        build: shared.build.clone(),
+        busy: shared.busy.count() > 0 || shared.same_build_clients.load(Ordering::SeqCst) > 0,
     };
     if write_frame(&mut writer, &welcome).await.is_err() {
         return;
     }
     let _client = CountGuard::new(&shared.clients);
+    let _same_build = same_build.then(|| CountGuard::new(&shared.same_build_clients));
 
     // One task owns the write half; everything else sends through the outbox.
     let (out, mut outbox) = mpsc::channel::<ServerMsg>(OUTBOX);

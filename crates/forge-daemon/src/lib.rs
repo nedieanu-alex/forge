@@ -114,6 +114,23 @@ pub struct DaemonConfig {
     pub model_lists_online: bool,
     pub ui_access_env: Option<String>,
     pub ui_forge_root: Option<std::path::PathBuf>,
+    pub build: Option<String>,
+}
+
+pub fn build_identity(exe: &std::path::Path) -> Option<String> {
+    let meta = std::fs::metadata(exe).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(format!("{:x}-{:x}", meta.len(), modified.as_nanos()))
+}
+
+pub fn own_build_identity() -> Option<String> {
+    static OWN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    OWN.get_or_init(|| build_identity(&std::env::current_exe().ok()?))
+        .clone()
 }
 
 impl DaemonConfig {
@@ -130,6 +147,7 @@ impl DaemonConfig {
             model_lists_online: false,
             ui_access_env: ui_wire::env_value(),
             ui_forge_root: ui_wire::forge_source_root(),
+            build: own_build_identity(),
         }
     }
 }
@@ -174,6 +192,24 @@ mod tests {
         assert_eq!(busy.count(), 1);
         drop(b);
         assert_eq!(busy.count(), 0);
+    }
+
+    #[test]
+    fn build_identity_follows_the_exe_file() {
+        let dir = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("build-id-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("forge-fake.exe");
+        std::fs::write(&exe, b"one").unwrap();
+        let first = build_identity(&exe).unwrap();
+        assert_eq!(build_identity(&exe), Some(first.clone()));
+        std::fs::write(&exe, b"rebuilt").unwrap();
+        assert_ne!(build_identity(&exe), Some(first));
+        assert_eq!(build_identity(&dir.join("missing.exe")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
