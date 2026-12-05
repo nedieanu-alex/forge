@@ -256,12 +256,15 @@ impl BrowserServices {
         project: ProjectId,
         url: Option<HttpUrl>,
     ) -> Result<TabId, BrowserError> {
+        let started = std::time::Instant::now();
         let service = self.service(project).await?;
         let before = service.view();
         let result = service.open_user_tab(project, url).await;
+        let opened_ms = started.elapsed().as_millis();
         let after = service.view();
         self.remember_tabs(project, &after);
         self.publish_diff(project, &before, &after).await;
+        tracing::debug!(target: "forge::browser::timing", opened_ms, published_ms = started.elapsed().as_millis(), ok = result.is_ok(), "new tab: daemon request done");
         result
     }
 

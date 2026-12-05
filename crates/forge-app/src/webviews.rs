@@ -356,6 +356,8 @@ mod native {
             window: &eframe::Frame,
             request: ViewRequest<'_>,
         ) -> Result<PageView, String> {
+            let started = std::time::Instant::now();
+            let first_in_profile = !self.started.contains(request.profile);
             let profile = request.profile.to_path_buf();
             if !super::is_forge_profile(&profile) {
                 return Err(format!(
@@ -387,6 +389,13 @@ mod native {
             let webview = builder
                 .build_as_child(window)
                 .map_err(|err| format!("build web view: {err}"))?;
+            tracing::debug!(
+                target: "forge::browser::timing",
+                tab = request.tab.0,
+                ui_thread_ms = started.elapsed().as_millis(),
+                first_in_profile,
+                "new tab: web view built on the UI thread"
+            );
             tracing::info!(
                 target: "forge::webview",
                 tab = request.tab.0,

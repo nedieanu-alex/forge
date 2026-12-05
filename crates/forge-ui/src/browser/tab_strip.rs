@@ -150,6 +150,9 @@ pub fn show_tab_strip(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &
         }
         ui.allocate_rect(rect, Sense::hover());
     }
+    if pane.new_tab_pending() {
+        show_opening_row(ui, theme);
+    }
 
     let plus_rect = egui::Rect::from_min_size(
         ui.cursor().min,
@@ -170,7 +173,40 @@ pub fn show_tab_strip(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &
     if plus.clicked() {
         pane.segment = BrowserTabSegment::User;
         pane.selected = None;
+        pane.opening_tab = true;
         out.actions.push(BrowserAction::OpenUserTab);
     }
     ui.allocate_rect(plus_rect, Sense::hover());
+}
+
+fn show_opening_row(ui: &mut Ui, theme: &Theme) {
+    let c = theme.colors;
+    let label = tab_label("", "");
+    let font = font_regular(theme.text.dense);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, c.text);
+    let width =
+        (galley.size().x + theme.space.s14 * 2.0 + theme.sizes.chip_dot_large + theme.space.s8)
+            .min(theme.sizes.sidebar);
+    let rect = egui::Rect::from_min_size(ui.cursor().min, vec2(width, theme.sizes.tab_bar));
+    ui.painter().rect(
+        rect,
+        CornerRadius {
+            nw: theme.radii.r9,
+            ne: theme.radii.r9,
+            sw: 0,
+            se: 0,
+        },
+        c.hover,
+        Stroke::new(1.0, c.border_strong),
+        StrokeKind::Inside,
+    );
+    ui.painter().circle_filled(
+        egui::pos2(rect.left() + theme.space.s14, rect.center().y),
+        theme.sizes.chip_dot_large / 2.0,
+        c.text_muted,
+    );
+    let x = rect.left() + theme.space.s14 + theme.sizes.chip_dot_large + theme.space.s8;
+    let y = rect.center().y - galley.size().y / 2.0;
+    ui.painter().galley(egui::pos2(x, y), galley, c.text);
+    ui.allocate_rect(rect, Sense::hover());
 }

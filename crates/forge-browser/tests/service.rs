@@ -1348,3 +1348,51 @@ async fn next_turn_opens_a_fresh_tab() {
         "the fresh tab reuses the session's profile"
     );
 }
+
+#[tokio::test]
+async fn a_new_tabs_setup_commands_go_out_together() {
+    let (_temp, fake, service) = fake_service(false);
+    fake.set_latency(Duration::from_millis(15));
+    let tab = service
+        .open_user_tab(ProjectId(3), None)
+        .await
+        .expect("user tab");
+    let setup = fake
+        .calls()
+        .into_iter()
+        .filter(|call| call.session == Some(FakeViews::session(tab)))
+        .map(|call| call.method)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        setup,
+        [
+            "Page.enable",
+            "Runtime.enable",
+            "Network.enable",
+            "DOM.enable",
+            "Accessibility.enable",
+            "Page.setInterceptFileChooserDialog",
+            "Emulation.clearDeviceMetricsOverride",
+            "Emulation.setTouchEmulationEnabled",
+        ],
+        "same commands, sent in the same order"
+    );
+    assert!(
+        fake.peak_in_flight() >= 6,
+        "the setup commands wait for their replies one by one: at most {} in flight",
+        fake.peak_in_flight()
+    );
+}
+
+#[test]
+fn the_new_views_target_is_looked_for_again_within_milliseconds() {
+    use forge_browser::service::view_poll_delay;
+    assert_eq!(view_poll_delay(0), Duration::from_millis(5));
+    let first_three = (0..3).map(view_poll_delay).sum::<Duration>();
+    assert!(
+        first_three <= Duration::from_millis(35),
+        "three looks take {first_three:?}"
+    );
+    assert_eq!(view_poll_delay(4), Duration::from_millis(50));
+    assert_eq!(view_poll_delay(40), Duration::from_millis(50));
+}

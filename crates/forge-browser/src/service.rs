@@ -30,6 +30,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const VIEW_STEPS: usize = 200;
 const SUB_EVENTS_CAP: usize = 256;
 const VIEW_WAIT: Duration = Duration::from_secs(20);
+const VIEW_POLL_FIRST: Duration = Duration::from_millis(5);
 const VIEW_POLL: Duration = Duration::from_millis(50);
 const USER_CLOSED_TAB: &str =
     "The user closed your browser tab. Open a new one with browser_navigate.";
@@ -38,6 +39,12 @@ const AGENT_CLOSED_TAB: &str =
 const SESSION_ENDED: &str = "This session was deleted, and its browser tab with it.";
 const TURN_ENDED: &str =
     "The turn ended, so its browser tab was closed. Open a new one with browser_navigate.";
+
+pub fn view_poll_delay(attempt: u32) -> Duration {
+    VIEW_POLL_FIRST
+        .saturating_mul(1_u32.checked_shl(attempt).unwrap_or(u32::MAX))
+        .min(VIEW_POLL)
+}
 
 /// Who invokes a browser action. The daemon mints this from the turn capability; agent calls
 /// never carry a tab id.
@@ -862,9 +869,12 @@ impl ServiceInner {
         if !host.attached() {
             return Err(BrowserError::NoWindow);
         }
+        let started = Instant::now();
         let _creating = self.view_create_lock.lock().await;
         let profile = views::view_profile(&self.config.project_root, owner);
+        let locked_ms = started.elapsed().as_millis();
         let known = self.known_view_targets(&profile).await;
+        tracing::debug!(target: "forge::browser::timing", locked_ms, known_ms = started.elapsed().as_millis(), known = known.len(), "new tab: create lock taken, existing targets listed");
         let tab_id = {
             let mut state = lock(&self.state);
             let id = TabId(state.next_tab);
@@ -890,6 +900,7 @@ impl ServiceInner {
         if result.is_err() {
             host.close_view(tab_id);
         }
+        tracing::debug!(target: "forge::browser::timing", tab = tab_id.0, total_ms = started.elapsed().as_millis(), ok = result.is_ok(), "new tab: done");
         result
     }
 
@@ -904,8 +915,11 @@ impl ServiceInner {
         known: &HashSet<String>,
         initial_url: Option<HttpUrl>,
     ) -> Result<Arc<TabHandle>, BrowserError> {
-        let deadline = Instant::now() + VIEW_WAIT;
+        let started = Instant::now();
+        let deadline = started + VIEW_WAIT;
         let mut last_error = None;
+        let mut attempt = 0_u32;
+        let mut link_ms = None;
         let (cdp, target_id) = loop {
             if let Some(message) = lock(&self.state).view_failures.remove(&tab_id) {
                 return Err(BrowserError::Backend(message));
@@ -915,6 +929,11 @@ impl ServiceInner {
             }
             match self.view_link(profile).await {
                 Ok(Some(cdp)) => {
+                    if link_ms.is_none() {
+                        let ms = started.elapsed().as_millis();
+                        link_ms = Some(ms);
+                        tracing::debug!(target: "forge::browser::timing", tab = tab_id.0, link_ms = ms, polls = attempt, "new tab: CDP link ready (DevToolsActivePort read and connected, or reused)");
+                    }
                     let targets =
                         crate::actions::send_browser(cdp.as_ref(), "Target.getTargets", json!({}))
                             .await?;
@@ -932,8 +951,10 @@ impl ServiceInner {
                     )
                 }));
             }
-            tokio::time::sleep(VIEW_POLL).await;
+            tokio::time::sleep(view_poll_delay(attempt)).await;
+            attempt = attempt.saturating_add(1);
         };
+        tracing::debug!(target: "forge::browser::timing", tab = tab_id.0, found_ms = started.elapsed().as_millis(), polls = attempt, "new tab: marker page target found");
         let attached = crate::actions::send_browser(
             cdp.as_ref(),
             "Target.attachToTarget",
@@ -955,7 +976,9 @@ impl ServiceInner {
             cdp.clone(),
             self.view_key(profile),
         ));
+        tracing::debug!(target: "forge::browser::timing", tab = tab_id.0, attached_ms = started.elapsed().as_millis(), "new tab: attached to the page target");
         self.initialize_tab(cdp.as_ref(), &tab).await?;
+        tracing::debug!(target: "forge::browser::timing", tab = tab_id.0, initialized_ms = started.elapsed().as_millis(), "new tab: CDP domains enabled");
         lock(&self.state).tabs.insert(tab_id, tab.clone());
         tracing::info!(target: "forge::browser", tab = tab_id.0, target = %tab.target_id, "web view attached as a browser tab");
         if let Some(url) = initial_url {
@@ -1015,24 +1038,25 @@ impl ServiceInner {
         cdp: &dyn CdpLink,
         tab: &Arc<TabHandle>,
     ) -> Result<(), BrowserError> {
-        for method in [
-            "Page.enable",
-            "Runtime.enable",
-            "Network.enable",
-            "DOM.enable",
-            "Accessibility.enable",
-        ] {
-            crate::actions::send(cdp, &tab.cdp_session, method, json!({})).await?;
-        }
-        crate::actions::send(
-            cdp,
-            &tab.cdp_session,
-            "Page.setInterceptFileChooserDialog",
-            json!({"enabled": true}),
-        )
-        .await?;
+        let session = &tab.cdp_session;
+        let enables = [
+            ("Page.enable", json!({})),
+            ("Runtime.enable", json!({})),
+            ("Network.enable", json!({})),
+            ("DOM.enable", json!({})),
+            ("Accessibility.enable", json!({})),
+            (
+                "Page.setInterceptFileChooserDialog",
+                json!({"enabled": true}),
+            ),
+        ]
+        .map(|(method, params)| crate::actions::send(cdp, session, method, params));
         let device = lock(&tab.state).device;
-        crate::actions::set_device(cdp, &tab.cdp_session, device).await
+        futures_util::try_join!(
+            futures_util::future::try_join_all(enables),
+            crate::actions::set_device(cdp, session, device),
+        )?;
+        Ok(())
     }
 
     async fn wait_for_agent_control(&self, tab: &Arc<TabHandle>) -> Result<(), BrowserError> {

@@ -447,6 +447,8 @@ pub struct BrowserPane {
     pub native_covered: bool,
     pub native_problem: Option<String>,
     pub still_timer: StillTimer,
+    pub opening_tab: bool,
+    awaited_tab: Option<TabId>,
     view_requested: bool,
     view_received: bool,
     /// Why the last view request failed, shown with Retry instead of a spinner.
@@ -486,6 +488,8 @@ impl BrowserPane {
             native_covered: false,
             native_problem: None,
             still_timer: StillTimer::default(),
+            opening_tab: false,
+            awaited_tab: None,
             view_requested: false,
             view_received: false,
             view_error: None,
@@ -537,7 +541,17 @@ impl BrowserPane {
     }
 
     /// The selected tab, repairing selection when the segment or tab set changed.
+    pub fn new_tab_pending(&self) -> bool {
+        self.opening_tab
+            || self.awaited_tab.is_some_and(|tab| {
+                self.selected == Some(tab) && !self.view.tabs.iter().any(|row| row.id == tab)
+            })
+    }
+
     pub fn selected_tab(&mut self) -> Option<BrowserTabView> {
+        if self.new_tab_pending() {
+            return None;
+        }
         let valid = self
             .selected
             .and_then(|id| self.view.tabs.iter().find(|tab| tab.id == id))
@@ -559,6 +573,12 @@ impl BrowserPane {
         for event in events {
             match event {
                 BrowserPortEvent::View(view) => {
+                    if self
+                        .awaited_tab
+                        .is_some_and(|tab| view.tabs.iter().any(|row| row.id == tab))
+                    {
+                        self.awaited_tab = None;
+                    }
                     self.view = view;
                     self.view_received = true;
                     self.view_error = None;
@@ -615,9 +635,16 @@ impl BrowserPane {
                     (BrowserPortOperation::OpenUserTab, Ok(BrowserServiceReply::Tab { tab })) => {
                         self.segment = BrowserTabSegment::User;
                         self.selected = Some(tab);
+                        self.opening_tab = false;
+                        if !self.view.tabs.iter().any(|row| row.id == tab) {
+                            self.awaited_tab = Some(tab);
+                        }
                         self.blocked_notice = None;
                     }
                     (operation, Err(error)) => {
+                        if operation == BrowserPortOperation::OpenUserTab {
+                            self.opening_tab = false;
+                        }
                         self.blocked_notice = Some(command_failure_text(operation, &error));
                     }
                     _ => {}

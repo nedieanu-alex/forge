@@ -823,6 +823,7 @@ impl Shell {
                             tracing::warn!(why, "browser + did nothing");
                             if let Some(pane) = &mut self.browser {
                                 pane.blocked_notice = Some(why.to_owned());
+                                pane.opening_tab = false;
                             }
                         }
                     }

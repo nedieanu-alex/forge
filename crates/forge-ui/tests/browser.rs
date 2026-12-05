@@ -472,6 +472,107 @@ fn plus_selects_the_new_tab_or_explains_the_failure() {
 }
 
 #[test]
+fn plus_shows_its_tab_row_at_once_and_lands_on_the_new_tab() {
+    use egui::{Context, Event, PointerButton, RawInput};
+    use forge_core::browser::{BrowserPhase, BrowserTabView, BrowserView, TabOwner};
+    use forge_core::ipc_browser::BrowserServiceReply;
+    use forge_ui::browser::{BrowserTabSegment, show_browser};
+    use forge_ui::theme::Theme;
+
+    let ctx = Context::default();
+    let theme = Theme::forge_dark();
+    let mut pane = BrowserPane::new();
+    let frame = |pane: &mut BrowserPane, events: Vec<Event>| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let mut full = ctx.run_ui(input, |ui| {
+            actions = show_browser(ui, &theme, pane).actions;
+        });
+        full.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &full.shapes {
+            collect_text_positions(&clipped.shape, &mut texts);
+        }
+        (actions, texts)
+    };
+    let user_tab = |id: u64, url: &str, title: &str| BrowserTabView {
+        id: TabId(id),
+        owner: TabOwner::User,
+        url: url.into(),
+        title: title.into(),
+        control: Control::User,
+        device: DevicePreset::Desktop,
+    };
+    let docs = user_tab(5, "https://docs.example/", "Docs");
+    pane.apply_events(vec![BrowserPortEvent::View(BrowserView {
+        phase: BrowserPhase::Running { tabs: 1 },
+        tabs: vec![docs.clone()],
+        steps: Vec::new(),
+    })]);
+    pane.segment = BrowserTabSegment::User;
+    let (_, texts) = frame(&mut pane, Vec::new());
+    let (_, plus_pos, plus_size) = texts
+        .iter()
+        .find(|(text, pos, _)| text == "+" && pos.y < 60.0)
+        .expect("tab strip plus");
+    let at = *plus_pos + *plus_size / 2.0;
+    let press = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let (actions, _) = frame(
+        &mut pane,
+        vec![Event::PointerMoved(at), press(true), press(false)],
+    );
+    assert!(actions.contains(&BrowserAction::OpenUserTab), "{actions:?}");
+
+    let (_, texts) = frame(&mut pane, Vec::new());
+    assert!(
+        texts
+            .iter()
+            .any(|(text, pos, _)| text == "New tab" && pos.y < 60.0),
+        "the strip shows the new tab before the daemon answers"
+    );
+    assert_eq!(
+        pane.native_page.map(|page| page.tab),
+        None,
+        "the old tab's page does not come back while the new one opens"
+    );
+
+    pane.apply_events(vec![BrowserPortEvent::Command {
+        id: forge_ui::browser::BrowserCommandId(1),
+        operation: BrowserPortOperation::OpenUserTab,
+        result: Ok(BrowserServiceReply::Tab { tab: TabId(7) }),
+    }]);
+    let (_, texts) = frame(&mut pane, Vec::new());
+    assert_eq!(
+        pane.selected,
+        Some(TabId(7)),
+        "a frame before the view lists the tab keeps it selected"
+    );
+    assert!(
+        texts
+            .iter()
+            .any(|(text, pos, _)| text == "New tab" && pos.y < 60.0)
+    );
+
+    pane.apply_events(vec![BrowserPortEvent::View(BrowserView {
+        phase: BrowserPhase::Running { tabs: 2 },
+        tabs: vec![docs, user_tab(7, "about:blank#forge-tab-7", "")],
+        steps: Vec::new(),
+    })]);
+    frame(&mut pane, Vec::new());
+    assert!(!pane.new_tab_pending());
+    assert_eq!(pane.native_page.map(|page| page.tab), Some(TabId(7)));
+}
+
+#[test]
 fn native_view_places_the_selected_tab_and_hides_it_for_problems() {
     use egui::{Context, RawInput};
     use forge_core::browser::{BrowserPhase, BrowserTabView, BrowserView, TabOwner};

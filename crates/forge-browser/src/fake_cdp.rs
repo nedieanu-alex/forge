@@ -2,8 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use forge_core::browser::{BrowserError, TabId, TabOwner};
 
@@ -29,12 +30,15 @@ struct FakeState {
     responses: VecDeque<Result<Value, CdpError>>,
     method_responses: HashMap<&'static str, VecDeque<Result<Value, CdpError>>>,
     events: Vec<CdpEvent>,
+    latency: Duration,
 }
 
 pub struct FakeCdp {
     state: Mutex<FakeState>,
     events_tx: broadcast::Sender<CdpEvent>,
     live: bool,
+    in_flight: AtomicUsize,
+    peak_in_flight: AtomicUsize,
 }
 
 impl Default for FakeCdp {
@@ -44,6 +48,8 @@ impl Default for FakeCdp {
             state: Mutex::new(FakeState::default()),
             events_tx,
             live: false,
+            in_flight: AtomicUsize::new(0),
+            peak_in_flight: AtomicUsize::new(0),
         }
     }
 }
@@ -103,6 +109,16 @@ impl FakeCdp {
         let _ = self.events_tx.send(event);
     }
 
+    pub fn set_latency(&self, latency: Duration) {
+        if let Ok(mut state) = self.state.lock() {
+            state.latency = latency;
+        }
+    }
+
+    pub fn peak_in_flight(&self) -> usize {
+        self.peak_in_flight.load(Ordering::SeqCst)
+    }
+
     pub fn calls(&self) -> Vec<CdpCall> {
         self.state
             .lock()
@@ -119,21 +135,32 @@ impl CdpLink for FakeCdp {
         params: Value,
     ) -> BoxFuture<'a, Result<Value, CdpError>> {
         Box::pin(async move {
-            let mut state = self
-                .state
-                .lock()
-                .map_err(|_| CdpError::Transport("fake CDP lock poisoned".into()))?;
-            state.calls.push(CdpCall {
-                session,
-                method,
-                params,
-            });
-            if let Some(queue) = state.method_responses.get_mut(method)
-                && let Some(response) = queue.pop_front()
-            {
-                return response;
+            let (response, latency) = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .map_err(|_| CdpError::Transport("fake CDP lock poisoned".into()))?;
+                state.calls.push(CdpCall {
+                    session,
+                    method,
+                    params,
+                });
+                let scripted = state
+                    .method_responses
+                    .get_mut(method)
+                    .and_then(VecDeque::pop_front);
+                let response = scripted
+                    .or_else(|| state.responses.pop_front())
+                    .unwrap_or_else(|| Ok(json!({})));
+                (response, state.latency)
+            };
+            if !latency.is_zero() {
+                let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak_in_flight.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(latency).await;
+                self.in_flight.fetch_sub(1, Ordering::SeqCst);
             }
-            state.responses.pop_front().unwrap_or_else(|| Ok(json!({})))
+            response
         })
     }
 

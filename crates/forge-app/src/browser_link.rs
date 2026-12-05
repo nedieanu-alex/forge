@@ -621,6 +621,9 @@ async fn views_worker(data: DataDir, outbox: Arc<EventQueue>, mut shutdown: watc
                                 continue;
                             }
                             if let Some(command) = view_command(push) {
+                                if let ViewCommand::Open { tab, .. } = &command {
+                                    tracing::debug!(target: "forge::browser::timing", tab = tab.0, "new tab: window asked for a web view");
+                                }
                                 outbox.push_view(command);
                             }
                         }
@@ -735,6 +738,14 @@ async fn command_worker(
                                 tracing::warn!(%err, "browser view failure not delivered");
                             }
                         }
+                        command @ LinkCommand::OpenUserTab { .. } => {
+                            tokio::spawn(execute_command(
+                                Arc::clone(&client),
+                                command,
+                                Arc::clone(&state),
+                                Arc::clone(&outbox),
+                            ));
+                        }
                         command => {
                             if let LinkCommand::View { project, .. } = command {
                                 state.set_project(project);
@@ -768,7 +779,11 @@ async fn execute_command(
     let Some(request) = command.request() else {
         return;
     };
+    let started = Instant::now();
     let result = browser_request(&client, request).await;
+    if operation == BrowserPortOperation::OpenUserTab {
+        tracing::debug!(target: "forge::browser::timing", ms = started.elapsed().as_millis(), ok = result.is_ok(), "new tab: daemon answered +");
+    }
     if let Err(error) = &result {
         tracing::warn!(?operation, %error, "browser request failed");
     }
@@ -1307,5 +1322,105 @@ mod tests {
             desired.contains_key(&TabId(5)),
             "transient subscribe failures still retry after reconnect"
         );
+    }
+
+    #[test]
+    fn a_view_the_window_cannot_build_fails_the_open_at_once() {
+        let exe = std::env::current_exe().expect("test exe");
+        let root = exe
+            .parent()
+            .expect("deps dir")
+            .join("forge-app-scratch")
+            .join("browser_view_failed");
+        let _ = std::fs::remove_dir_all(&root);
+        let data = DataDir::from_flag(&root).expect("data dir");
+        let project_root = root.join("project");
+        std::fs::create_dir_all(&project_root).expect("project dir");
+        let (stop, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let daemon_data = data.clone();
+        let daemon = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            let store = forge_store::SqliteStore::open(&daemon_data.db_path()).expect("store");
+            let mut config = forge_daemon::DaemonConfig::new(daemon_data);
+            config.idle_exit = None;
+            let _ = rt.block_on(forge_daemon::serve(config, Arc::new(store), async move {
+                let _ = stop_rx.await;
+            }));
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let project = rt.block_on(async {
+            for _ in 0..400 {
+                if let Ok(client) = Client::connect(&data, "view-failed-test").await {
+                    return client
+                        .open_project(project_root.clone())
+                        .await
+                        .expect("open")
+                        .0
+                        .id;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("daemon never came up");
+        });
+
+        let mut link = BrowserLink::connect(&data);
+        let views = link.view_channel();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut opened = None;
+        while opened.is_none() && Instant::now() < deadline {
+            link.open_user_tab(project, None);
+            let asked = Instant::now();
+            while opened.is_none() && asked.elapsed() < Duration::from_secs(5) {
+                opened = views.take().into_iter().find_map(|command| match command {
+                    ViewCommand::Open { tab, .. } => Some(tab),
+                    _ => None,
+                });
+                link.drain_events(Duration::from_millis(2));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let tab = opened.expect("the daemon never asked this window for a web view");
+        let reported = Instant::now();
+        views.report_failure(tab, "test: no WebView2 runtime".into());
+        let failure = loop {
+            assert!(
+                reported.elapsed() < Duration::from_secs(60),
+                "the open never finished"
+            );
+            let result = link
+                .drain_events(Duration::from_millis(2))
+                .into_iter()
+                .find_map(|event| match event {
+                    BrowserPortEvent::Command {
+                        operation: BrowserPortOperation::OpenUserTab,
+                        result,
+                        ..
+                    } => Some(result),
+                    _ => None,
+                });
+            if let Some(result) = result {
+                break result.expect_err("the open must fail");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(
+            failure.contains("test: no WebView2 runtime"),
+            "the open failed for another reason after {:?}: {failure}",
+            reported.elapsed()
+        );
+        assert!(
+            reported.elapsed() < Duration::from_secs(10),
+            "the failure took {:?}",
+            reported.elapsed()
+        );
+        drop(link);
+        let _ = stop.send(());
+        let _ = daemon.join();
     }
 }
