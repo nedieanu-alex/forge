@@ -1255,6 +1255,14 @@ impl TurnService {
         state.project_turns.contains_key(&project) || state.rewinding_projects.contains(&project)
     }
 
+    pub async fn project_busy_except(&self, project: ProjectId, own: Option<SessionId>) -> bool {
+        let state = self.inner.state.lock().await;
+        state.rewinding_projects.contains(&project)
+            || state.running.iter().any(|(session, running)| {
+                Some(*session) != own && running.counts_project() && running.project() == project
+            })
+    }
+
     async fn read_rewind_note(&self, session: SessionId) -> Result<Option<u32>, TurnError> {
         let key = rewind_key(session);
         let read_key = key.clone();

@@ -22,6 +22,7 @@ struct CapEntry {
     lead: SessionId,
     turn: Option<TurnId>,
     scope: McpScope,
+    cross_session: u32,
 }
 
 impl std::fmt::Debug for McpCaps {
@@ -55,6 +56,7 @@ impl McpCaps {
                 lead,
                 turn: None,
                 scope,
+                cross_session: 0,
             },
         );
         cap
@@ -94,6 +96,15 @@ impl McpCaps {
         lock_caps(&self.inner)
             .get(cap.as_str())
             .map(|entry| entry.scope)
+    }
+
+    pub fn bump_cross_session(&self, cap: &McpCap) -> u32 {
+        lock_caps(&self.inner)
+            .get_mut(cap.as_str())
+            .map_or(u32::MAX, |entry| {
+                entry.cross_session = entry.cross_session.saturating_add(1);
+                entry.cross_session
+            })
     }
 
     /// Revoke every capability attached to one turn.
