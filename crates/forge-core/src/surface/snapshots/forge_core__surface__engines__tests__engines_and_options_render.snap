@@ -1,0 +1,19 @@
+---
+source: crates/forge-core/src/surface/engines.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+engines · rev 9900
+claude 2.1.280 · installed · models opus, sonnet, haiku · effort low…max
+codex 0.165.0 · installed · models gpt-5.5, gpt-5.4
+acp opencode "OpenCode" · installed · not signed in (opencode-login)
+acp devin "Devin" · not installed
+---
+engine.options · acp opencode "OpenCode" · read 3m ago · rev 9900
+model "Model" = sonnet · 2 choices: sonnet, opus
+mode "Mode" = build · 2 choices: build, plan
+---
+engine.options · acp devin "Devin" · not read · rev 9900
+no options reported (not installed)
+---
+not_found: no ACP agent `nobody` on this PC
+next: forge_read("engines") lists the ACP agents

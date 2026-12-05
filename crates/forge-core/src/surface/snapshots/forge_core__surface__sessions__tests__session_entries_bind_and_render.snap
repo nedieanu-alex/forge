@@ -1,0 +1,30 @@
+---
+source: crates/forge-core/src/surface/sessions.rs
+expression: "lines.join(\"\\n---\\n\")"
+---
+session.update bind: Ok(UpdateSession { session: SessionId(43), patch: SessionPatch { title: Some("Tabs"), settings: None } })
+---
+renamed session #43 to "Tabs"
+---
+session.send bind: Ok(StartTurn(StartTurn { session: SessionId(43), prompt: "[from session #42] run the tests", mode: Plan, engine: Claude, model: None, effort: None, attachments: [], approves_plan: None, acp: None }))
+---
+sent · turn #812 started
+watch: forge_wait(["session.turn.ended"], 55); its line names turn #812
+---
+session.interrupt bind: Ok(InterruptTurn { turn: TurnId(811) })
+---
+asked the turn to stop; it ends as interrupted (session.turn.ended names it)
+---
+session.rewind bind: Ok(Rewind { session: SessionId(43), checkpoint: 3 })
+---
+rewound the project files to the checkpoint
+---
+session.delete bind: Ok(DeleteSession { session: SessionId(43) })
+---
+deleted the session, its turns and its browser profile
+---
+session.transcript bind: Ok(Session { call: Transcript { session: SessionId(43), before: Some(6), turns: 2, full_turn: None } })
+---
+session.transcript own: Ok(Session { call: Transcript { session: SessionId(42), before: None, turns: 5, full_turn: None } })
+---
+internal: `session.send` got an unexpected reply from the daemon

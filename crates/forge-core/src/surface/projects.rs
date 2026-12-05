@@ -1,10 +1,15 @@
+use std::path::PathBuf;
+
 use serde_json::{Value, json};
 
 use super::catalogue::{ReadFormat, cut, unexpected_reply};
-use super::error::SurfaceError;
+use super::error::{SurfaceError, SurfaceErrorCode};
 use super::exposure::Exposure;
-use super::schema::Schema;
-use super::spec::{ActionSpec, BindCtx, EventSpec, ReadOutcome, RenderCtx, ResourceSpec, Scope};
+use super::schema::{Prop, Schema, Ty};
+use super::spec::{
+    ActOutcome, ActionSpec, BindCtx, Class, EventSpec, ReadOutcome, RenderCtx, ResourceSpec, Scope,
+    Undo,
+};
 use crate::Project;
 use crate::ipc::{Reply, Request};
 
@@ -14,11 +19,37 @@ pub const PROJECT_OPEN: &str = "project.open";
 pub const GRANT_NOTE: &str = "others need the workspace grant; ask the user";
 
 pub const EXPOSE_LIST: Exposure = Exposure::Resource(PROJECTS);
-pub const EXPOSE_OPEN: Exposure = Exposure::LaterAction(PROJECT_OPEN);
+pub const EXPOSE_OPEN: Exposure = Exposure::Action(PROJECT_OPEN);
 
-pub const LATER: &[&str] = &[PROJECT_OPEN];
+pub const LATER: &[&str] = &[];
 
-pub static ACTIONS: [ActionSpec; 0] = [];
+pub static ACTIONS: [ActionSpec; 1] = [ActionSpec {
+    id: PROJECT_OPEN,
+    feature: FEATURE,
+    help: "open or add a project folder (others need the workspace grant)",
+    class: Class::Write,
+    scope: Scope::App,
+    input: Schema {
+        props: &[Prop {
+            name: "root",
+            ty: Ty::Str { max_len: 1024 },
+            required: true,
+            help: "the project's absolute folder",
+        }],
+    },
+    output: "project id",
+    example: r#"{"root": "/work/site"}"#,
+    errors: &[
+        SurfaceErrorCode::BadInput,
+        SurfaceErrorCode::NeedsGrant,
+        SurfaceErrorCode::NotAllowed,
+    ],
+    undo: Undo::None,
+    bind: bind_open,
+    render: render_open,
+    self_service: false,
+    person: None,
+}];
 pub static EVENTS: [EventSpec; 0] = [];
 
 pub static RESOURCES: [ResourceSpec; 1] = [ResourceSpec {
@@ -34,6 +65,52 @@ pub static RESOURCES: [ResourceSpec; 1] = [ResourceSpec {
 
 fn bind_projects(_params: &Value, _ctx: &BindCtx) -> Result<Request, SurfaceError> {
     Ok(Request::ListProjects)
+}
+
+fn bind_open(input: &Value, _ctx: &BindCtx) -> Result<Request, SurfaceError> {
+    let root = PathBuf::from(
+        input
+            .get("root")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    if !root.is_absolute() {
+        return Err(SurfaceError {
+            code: SurfaceErrorCode::BadInput,
+            message: format!("root must be an absolute folder, not `{}`", root.display()),
+            valid: Vec::new(),
+            example: Some(format!(
+                "forge_do(\"{PROJECT_OPEN}\", {{\"root\": \"<absolute folder>\"}})"
+            )),
+            next: None,
+        });
+    }
+    Ok(Request::OpenProject { root })
+}
+
+fn render_open(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+    let Reply::Project { project, branch } = reply else {
+        return Err(unexpected_reply(PROJECT_OPEN));
+    };
+    let mut text = format!(
+        "opened project #{} \"{}\" at {}",
+        project.id.0,
+        cut(&project.name, 60),
+        project.root.display()
+    );
+    if let Some(branch) = &branch {
+        text.push_str(&format!(" (branch {})", cut(branch, 60)));
+    }
+    Ok(ActOutcome {
+        text,
+        data: json!({
+            "project": project.id.0,
+            "name": project.name,
+            "root": project.root,
+            "branch": branch,
+        }),
+        undo: None,
+    })
 }
 
 fn project_line(project: &Project) -> String {
@@ -137,6 +214,36 @@ mod tests {
         assert_eq!(
             (RESOURCES[0].bind)(&Value::Null, &ctx),
             Ok(Request::ListProjects)
+        );
+    }
+
+    #[test]
+    fn project_open_binds_absolute_roots_and_renders_the_project() {
+        let ctx = BindCtx::project(ProjectId(3));
+        let root = std::env::temp_dir().join("site");
+        let bound = (ACTIONS[0].bind)(&json!({"root": root.to_string_lossy()}), &ctx);
+        assert_eq!(bound, Ok(Request::OpenProject { root: root.clone() }));
+        let relative = (ACTIONS[0].bind)(&json!({"root": "site"}), &ctx);
+        assert_eq!(
+            relative.map_err(|e| e.code),
+            Err(SurfaceErrorCode::BadInput)
+        );
+        let ctx = RenderCtx {
+            now_ms: 0,
+            rev: 1,
+            only_project: None,
+            caller: None,
+        };
+        let out = (ACTIONS[0].render)(
+            Reply::Project {
+                project: project(4, "Site"),
+                branch: Some("main".into()),
+            },
+            &ctx,
+        );
+        assert_eq!(
+            out.map(|o| o.text),
+            Ok("opened project #4 \"Site\" at site (branch main)".to_owned())
         );
     }
 }

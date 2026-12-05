@@ -1,0 +1,41 @@
+---
+source: crates/forge-daemon/tests/surface_sessions.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+not_allowed: this is your own session; end your turn instead of sending to yourself
+---
+not_found: no session #99
+next: forge_read("sessions") lists this project's sessions
+---
+busy: session #2 is running turn #3; send when it ends
+next: forge_wait(["session.turn.ended"], 55, session=2)
+---
+not_allowed: Plan and Ask turns only read; ask the user to switch to Build
+---
+not_found: session #4 has no running turn
+---
+not_allowed: this is your own turn; end your turn instead of interrupting it
+---
+needs_approval: approvals are not built yet; ask the user to do it
+next: the user can do this in the sessions list: the session's ⋯ menu → Delete session…
+---
+needs_approval: approvals are not built yet; ask the user to do it
+next: the user can do this in the session's transcript: the checkpoint's Rewind link
+---
+bad_input: the title is empty
+next: forge_do("session.update", {"title": "Fix the tab strip"})
+---
+bad_input: session #4 has no turn 9; it has 0 turns
+---
+bad_input: `session.transcript`: missing field `project`
+example: forge_read("session.transcript", {"project": 1})
+next: input: session?: 1..9223372036854775807, before?: 1..4294967295, turns?: 1..20, full_turn?: 1..4294967295
+---
+bad_input: root must be an absolute folder, not `site`
+example: forge_do("project.open", {"root": "<absolute folder>"})
+---
+unavailable: engine driver: engine is not installed or configured
+---
+bad_input: `session.send`: missing field `text`
+example: forge_do("session.send", {"session": 2, "text": "run the tests"})
+next: input: session: 1..9223372036854775807, text: str, mode?: build|plan|ask
