@@ -10,6 +10,7 @@ use forge_core::ipc::{IpcError, IpcErrorCode, Reply, Request};
 use forge_core::ipc_browser::{BrowserAdmin, BrowserRequest, BrowserResponse, BrowserServiceReply};
 use forge_core::ipc_session::SessionCall;
 use forge_core::ipc_term::{TermInfo, TermReply, TermRequest};
+use forge_core::settings::WORKSPACE_GRANT;
 use forge_core::surface::catalogue::{input_project, validate_act, validate_read};
 use forge_core::surface::{
     ActOutcome, BindCtx, Class, EventSpec, Exposure, ReadOutcome, RenderCtx, Schema,
@@ -28,7 +29,6 @@ const MAX_WAIT_LINES: usize = 20;
 const MAX_CROSS_SESSION: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) enum WorkspaceGrant {
     None,
     Read,
@@ -36,6 +36,14 @@ pub(crate) enum WorkspaceGrant {
 }
 
 impl WorkspaceGrant {
+    fn of(value: Option<&serde_json::Value>) -> Self {
+        match value.and_then(serde_json::Value::as_str) {
+            Some("read") => WorkspaceGrant::Read,
+            Some("write") => WorkspaceGrant::Write,
+            Some(_) | None => WorkspaceGrant::None,
+        }
+    }
+
     fn allows(self, class: Class) -> bool {
         match self {
             WorkspaceGrant::None => false,
@@ -118,7 +126,7 @@ fn needs_grant(project: ProjectId) -> SurfaceError {
     refuse(
         SurfaceErrorCode::NeedsGrant,
         format!(
-            "project {} is not this turn's project; the workspace grant is not set up yet; ask the user",
+            "project {} is not this turn's project; reaching it needs workspace.grant (read or write) on your project, which only the user can set",
             project.0
         ),
     )
@@ -402,11 +410,15 @@ pub(crate) async fn caller(shared: &Shared, cap: Option<&McpCap>) -> Result<Call
     let row = blocking(&shared.store, move |s| s.session_row(session))
         .await
         .map_err(|err| internal(&err))?;
+    let project = row.session.project;
+    let grant = crate::settings_wire::value(shared, project, WORKSPACE_GRANT)
+        .await
+        .map_err(|err| internal(&err))?;
     Ok(Caller::Agent {
         session,
-        project: row.session.project,
+        project,
         scope,
-        grant: WorkspaceGrant::None,
+        grant: WorkspaceGrant::of(grant.as_ref()),
     })
 }
 

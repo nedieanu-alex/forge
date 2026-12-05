@@ -1,0 +1,22 @@
+---
+source: crates/forge-core/src/surface/settings.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+settings · project 3 · rev 12
+dev.command = "cargo run -p forge-app"   project · not used yet (M8)
+verify.commands = []   default · not used yet (M8)
+pair.default = "none"   default · not used yet (M8)
+session.compact_at = 80   app
+workspace.grant = "none"   default · security, people only
+---
+dev.command = "npm run dev" in project 3 (rev 13)
+undo: forge_do("settings.set", {"key": "dev.command", "text": "cargo run -p forge-app"})
+---
+dev.command = "npm run dev" in project 3 (rev 13)
+undo: forge_do("settings.set", {"key": "dev.command", "clear": true})
+---
+dev.command cleared in project 3 (rev 13)
+undo: forge_do("settings.set", {"key": "dev.command", "text": "npm run dev"})
+---
+dev.command cleared (rev 13)
+undo: forge_do("settings.set", {"key": "dev.command", "text": "npm run dev", "layer": "<the same layer>", "project": "<the same project>"})

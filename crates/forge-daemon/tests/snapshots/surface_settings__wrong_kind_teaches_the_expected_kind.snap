@@ -1,0 +1,21 @@
+---
+source: crates/forge-daemon/tests/surface_settings.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+bad_input: `session.compact_at` takes a whole number from 30 to 95 (`number`)
+example: forge_do("settings.set", {"key": "session.compact_at", "number": 95})
+---
+bad_input: `session.compact_at` takes a whole number from 30 to 95 (`number`)
+example: forge_do("settings.set", {"key": "session.compact_at", "number": 95})
+---
+bad_input: `pair.default` takes one of none, opus-codex, opus-sonnet, opus-opencode (`text`)
+example: forge_do("settings.set", {"key": "pair.default", "text": "opus-opencode"})
+---
+bad_input: `dev.command` takes one line of text up to 512 characters (`text`)
+example: forge_do("settings.set", {"key": "dev.command", "text": "npm run dev"})
+---
+bad_input: `verify.commands` takes a list of up to 10 lines of up to 512 characters each (`list`)
+example: forge_do("settings.set", {"key": "verify.commands", "list": ["cargo test"]})
+---
+bad_input: give exactly one of text, number, flag, list, or clear: true
+example: forge_do("settings.set", {"key": "session.compact_at", "number": 80})
