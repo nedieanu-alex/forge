@@ -255,7 +255,6 @@ fn outcome(
 
 const SHOWN_ERROR_CHARS: usize = 160;
 
-/// The UI shows one short line; the full text is already in the log.
 fn one_line(error: &str) -> String {
     let first = error.lines().next().unwrap_or_default().trim_end();
     if first.chars().count() <= SHOWN_ERROR_CHARS && first.len() == error.trim_end().len() {

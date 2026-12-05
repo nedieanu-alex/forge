@@ -365,8 +365,6 @@ fn is_inline(event: &Event<'_>) -> bool {
     )
 }
 
-/// Collect inline spans up to `end`, or with `None` up to the first block-level event
-/// (tight list items carry their text without a paragraph).
 fn parse_inlines(events: &[Event<'static>], pos: &mut usize, end: Option<TagEnd>) -> Vec<MdInline> {
     let mut out = Vec::new();
     let mut style = InlineStyle::default();

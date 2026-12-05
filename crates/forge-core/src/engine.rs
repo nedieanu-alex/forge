@@ -123,7 +123,6 @@ pub enum EngineEvent {
     PlanUsage {
         usage: PlanUsage,
     },
-    /// Context size of one model call, in tokens, with the window when known.
     ContextUsed {
         tokens: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]

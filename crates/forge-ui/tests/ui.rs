@@ -1033,8 +1033,6 @@ fn created_session_announced_before_its_reply_takes_the_later_title() {
             payload: serde_json::to_value(AgentEvent::SessionUpdated(row.clone())).expect("json"),
         })
     };
-    // The daemon publishes the new row on the event connection before it answers the
-    // create on the command connection, so the event can win the race.
     state.apply(&updated(1, &row));
     state.apply(&PortEvent::Command {
         id: PortCommandId(1),
