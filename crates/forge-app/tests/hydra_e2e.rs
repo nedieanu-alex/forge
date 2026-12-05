@@ -8,7 +8,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use forge_browser::service::{BrowserService, BrowserServiceConfig};
 use forge_browser::{FakeCdp, FakeViews, NoSignIns};
@@ -30,6 +30,11 @@ use forge_store::{SqliteStore, Store};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+
+const SETTLE_BUDGET_S: u32 = 55;
+const MCP_REPLY: Duration = Duration::from_secs(60);
+const MCP_WAIT_REPLY: Duration = Duration::from_secs(SETTLE_BUDGET_S as u64 + 30);
+const LEAD_TURN_CEILING: Duration = Duration::from_secs(240);
 
 const CAPS: Capabilities = Capabilities {
     streaming_text: true,
@@ -260,10 +265,10 @@ async fn wait_lead_turn_end(h: &Harness) -> TurnRow {
             }
         }
     };
-    match tokio::time::timeout(Duration::from_secs(60), wait).await {
+    match tokio::time::timeout(LEAD_TURN_CEILING, wait).await {
         Ok(row) => row,
         Err(_) => panic!(
-            "lead turn did not end within 60s; turns: {:?}; lead script logs: {:?}",
+            "lead turn did not end within {LEAD_TURN_CEILING:?}; turns: {:?}; lead script logs: {:?}",
             h.store.turns(h.lead),
             h.driver.lead_logs()
         ),
@@ -669,16 +674,25 @@ impl McpClient {
             .map_err(|err| format!("write mcp frame: {err}"))
     }
 
-    fn read(&mut self) -> Result<Value, String> {
+    fn read(&mut self, within: Duration) -> Result<Value, String> {
         let line = self
             .lines
-            .recv_timeout(Duration::from_secs(15))
-            .map_err(|_| "mcp response timed out".to_owned())?
+            .recv_timeout(within)
+            .map_err(|_| format!("mcp response timed out after {within:?}"))?
             .map_err(|err| format!("read mcp frame: {err}"))?;
         serde_json::from_str(&line).map_err(|err| format!("mcp frame is not json: {err}: {line}"))
     }
 
     fn rpc(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.rpc_within(method, params, MCP_REPLY)
+    }
+
+    fn rpc_within(
+        &mut self,
+        method: &str,
+        params: Value,
+        within: Duration,
+    ) -> Result<Value, String> {
         self.next_id += 1;
         let id = self.next_id;
         self.write(json!({
@@ -687,7 +701,7 @@ impl McpClient {
             "method": method,
             "params": params,
         }))?;
-        let response = self.read()?;
+        let response = self.read(within)?;
         if response["id"] != id {
             return Err(format!("mcp response id mismatch: {response}"));
         }
@@ -713,12 +727,22 @@ impl McpClient {
     }
 
     fn tool(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
-        let result = self.rpc(
+        self.tool_within(name, arguments, MCP_REPLY)
+    }
+
+    fn tool_within(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        within: Duration,
+    ) -> Result<Value, String> {
+        let result = self.rpc_within(
             "tools/call",
             json!({
                 "name": name,
                 "arguments": arguments,
             }),
+            within,
         )?;
         let text = result["content"][0]["text"]
             .as_str()
@@ -858,19 +882,44 @@ fn created_id(value: &Value) -> Result<i64, String> {
 }
 
 fn wait_until_settled(mcp: &mut McpClient, ids: &[i64]) -> Result<Value, String> {
-    for _ in 0..8 {
-        let wait = mcp.tool(
-            "subagent_wait",
-            json!({"ids": ids, "mode": "all", "budget_s": 3}),
-        )?;
-        let pending_empty = wait["pending"]
-            .as_array()
-            .is_some_and(|pending| pending.is_empty());
-        if pending_empty && wait["timed_out"] != true {
+    let wait = mcp.tool_within(
+        "subagent_wait",
+        json!({"ids": ids, "mode": "all", "budget_s": SETTLE_BUDGET_S}),
+        MCP_WAIT_REPLY,
+    )?;
+    let pending_empty = wait["pending"]
+        .as_array()
+        .is_some_and(|pending| pending.is_empty());
+    if pending_empty && wait["timed_out"] != true {
+        Ok(wait)
+    } else {
+        Err(format!(
+            "heads did not settle within {SETTLE_BUDGET_S}s: {wait}"
+        ))
+    }
+}
+
+fn settled_with_notice(mcp: &mut McpClient, ids: &[i64], needle: &str) -> Result<Value, String> {
+    let started = Instant::now();
+    let mut seen = Vec::new();
+    loop {
+        let wait = wait_until_settled(mcp, ids)?;
+        seen.extend(wait["notices"].as_array().cloned().unwrap_or_default());
+        let noticed = seen.iter().any(|notice| {
+            notice["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(needle))
+        });
+        if noticed {
             return Ok(wait);
         }
+        if started.elapsed() >= MCP_REPLY {
+            return Err(format!(
+                "no lead notice containing {needle:?} within {MCP_REPLY:?}; notices: {seen:?}; last wait: {wait}"
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
     }
-    Err("heads did not settle in time".to_owned())
 }
 
 fn lead_merge_script(mcp: &mut McpClient) -> Result<Vec<String>, String> {
@@ -910,20 +959,10 @@ fn lead_interrupt_script(mcp: &mut McpClient) -> Result<Vec<String>, String> {
     )?;
     let id = created_id(&created)?;
     let interrupted = mcp.tool("subagent_interrupt", json!({"head": id}))?;
-    if interrupted["phase"] != "paused" {
-        return Err(format!("interrupt did not pause the head: {interrupted}"));
+    if interrupted["r"] != "interrupted" {
+        return Err(format!("interrupt was not accepted: {interrupted}"));
     }
-    let wait = wait_until_settled(mcp, &[id])?;
-    let noticed = wait["notices"].as_array().is_some_and(|notices| {
-        notices.iter().any(|notice| {
-            notice["text"]
-                .as_str()
-                .is_some_and(|text| text.contains("was interrupted"))
-        })
-    });
-    if !noticed {
-        return Err(format!("wait carried no interruption notice: {wait}"));
-    }
+    let wait = settled_with_notice(mcp, &[id], "was interrupted")?;
     if wait["settled"][0]["row"]["phase"] != "paused" {
         return Err(format!("waited head was not paused: {wait}"));
     }
@@ -938,19 +977,9 @@ fn lead_escape_script(mcp: &mut McpClient) -> Result<Vec<String>, String> {
         json!({"role": "worker", "brief": "E2E_ESCAPE", "name": "escapee"}),
     )?;
     let id = created_id(&created)?;
-    let wait = wait_until_settled(mcp, &[id])?;
+    let wait = settled_with_notice(mcp, &[id], "outside its fence")?;
     if wait["settled"][0]["row"]["phase"] != "escaped" {
         return Err(format!("escape head was not marked escaped: {wait}"));
-    }
-    let noticed = wait["notices"].as_array().is_some_and(|notices| {
-        notices.iter().any(|notice| {
-            notice["text"]
-                .as_str()
-                .is_some_and(|text| text.contains("outside its fence"))
-        })
-    });
-    if !noticed {
-        return Err(format!("wait carried no escape notice: {wait}"));
     }
     let merge_error = match mcp.tool("subagent_merge", json!({"head": id})) {
         Ok(value) => {

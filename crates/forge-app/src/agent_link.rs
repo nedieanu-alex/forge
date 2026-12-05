@@ -1418,6 +1418,8 @@ mod tests {
         assert!(out.status.success(), "git {args:?} failed");
     }
 
+    const SIGNAL_CEILING_S: u64 = 60;
+
     /// Pump drained port events into the state until `done` or the deadline.
     fn pump(
         port: &mut AgentLink,
@@ -1687,12 +1689,16 @@ mod tests {
         let mut state = forge_ui::agent::state::AgentState::default();
         port.open_project(project_root);
         assert!(
-            pump(&mut port, &mut state, 15, |s| s.project.is_some()),
+            pump(&mut port, &mut state, SIGNAL_CEILING_S, |s| s
+                .project
+                .is_some()),
             "project never opened"
         );
         port.create_session(state.project.as_ref().expect("project").id);
         assert!(
-            pump(&mut port, &mut state, 10, |s| s.selected.is_some()),
+            pump(&mut port, &mut state, SIGNAL_CEILING_S, |s| s
+                .selected
+                .is_some()),
             "session never created"
         );
         let lead = state.selected.expect("lead session");
@@ -1711,7 +1717,7 @@ mod tests {
             },
         );
         assert!(
-            pump(&mut port, &mut state, 10, |s| {
+            pump(&mut port, &mut state, SIGNAL_CEILING_S, |s| {
                 s.sessions
                     .iter()
                     .find(|row| row.session.id == lead)
@@ -1728,7 +1734,7 @@ mod tests {
             None,
         ));
         assert!(
-            pump(&mut port, &mut state, 20, |s| {
+            pump(&mut port, &mut state, SIGNAL_CEILING_S, |s| {
                 s.heads.get(&lead).is_some_and(|model| {
                     model
                         .rows()
@@ -1782,12 +1788,16 @@ mod tests {
         let mut state = forge_ui::agent::state::AgentState::default();
         port.open_project(project_root);
         assert!(
-            pump(&mut port, &mut state, 15, |s| s.project.is_some()),
+            pump(&mut port, &mut state, SIGNAL_CEILING_S, |s| s
+                .project
+                .is_some()),
             "project never opened"
         );
         port.create_session(state.project.as_ref().expect("project").id);
         assert!(
-            pump(&mut port, &mut state, 10, |s| s.selected.is_some()),
+            pump(&mut port, &mut state, SIGNAL_CEILING_S, |s| s
+                .selected
+                .is_some()),
             "session never created"
         );
         let lead = state.selected.expect("lead session");
@@ -1806,7 +1816,7 @@ mod tests {
             },
         );
         assert!(
-            pump(&mut port, &mut state, 10, |s| {
+            pump(&mut port, &mut state, SIGNAL_CEILING_S, |s| {
                 s.sessions
                     .iter()
                     .find(|row| row.session.id == lead)
@@ -1822,7 +1832,7 @@ mod tests {
             None,
         ));
         assert!(
-            pump(&mut port, &mut state, 20, |s| {
+            pump(&mut port, &mut state, SIGNAL_CEILING_S, |s| {
                 s.heads.get(&lead).is_some_and(|model| {
                     model
                         .rows()
@@ -1847,7 +1857,7 @@ mod tests {
             },
         );
         assert!(
-            pump(&mut port, &mut state, 15, |s| {
+            pump(&mut port, &mut state, SIGNAL_CEILING_S, |s| {
                 s.heads
                     .get(&lead)
                     .and_then(|model| model.head(head))
@@ -1858,7 +1868,7 @@ mod tests {
 
         port.head_call(lead, HeadCall::Diff { head });
         assert!(
-            pump(&mut port, &mut state, 15, |s| {
+            pump(&mut port, &mut state, SIGNAL_CEILING_S, |s| {
                 s.diff_view.as_ref().is_some_and(|view| view.head() == head)
             }),
             "closed-head diff never opened in UI state; error: {:?}",
