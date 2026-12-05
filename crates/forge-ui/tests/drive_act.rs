@@ -121,9 +121,9 @@ fn click_on_the_sample_shell_by_ref() {
         .lines()
         .find(|line| {
             let line = line.trim_start();
-            (line.starts_with("button ") || line.starts_with("link ")) && line.contains("[n")
+            line.starts_with("view ") && line.contains("[n")
         })
-        .unwrap_or_else(|| panic!("no unnamed button in\n{text}"));
+        .unwrap_or_else(|| panic!("no unnamed control in\n{text}"));
     let reference = line
         .rsplit_once('[')
         .and_then(|(_, tail)| tail.strip_suffix(']'))

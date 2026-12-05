@@ -358,6 +358,15 @@ impl DevtoolsTab {
             DevtoolsTab::Recording => "Recording",
         }
     }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            DevtoolsTab::Console => "console",
+            DevtoolsTab::Network => "network",
+            DevtoolsTab::Elements => "elements",
+            DevtoolsTab::Recording => "recording",
+        }
+    }
 }
 
 /// Agent-tabs or My-tabs segment of the browser view.

@@ -1,6 +1,7 @@
 use egui::{RichText, Ui};
 use forge_core::ipc_repo::BranchList;
 
+use crate::drive::AgentControl;
 use crate::theme::Theme;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,21 +39,25 @@ pub fn show_branch_popup(
                         .color(theme.colors.text)
                         .size(theme.text.small),
                 );
-                if ui.small_button("×").clicked() {
+                let close = ui.small_button("×");
+                AgentControl::button("scm.branch.close", "Close branches").attach(ui, &close);
+                if close.clicked() {
                     actions.push(BranchAction::Close);
                 }
             });
-            ui.add(
+            let filter_edit = ui.add(
                 egui::TextEdit::singleline(&mut state.filter)
                     .hint_text("Filter branches")
                     .desired_width(f32::INFINITY),
             );
+            AgentControl::text_input("scm.branch.filter", "Filter branches")
+                .attach(ui, &filter_edit);
             if let Some(branches) = branches {
                 let filter = state.filter.to_lowercase();
-                for name in branches
-                    .branches
-                    .iter()
-                    .filter(|name| filter.is_empty() || name.to_lowercase().contains(&filter))
+                for (index, name) in
+                    branches.branches.iter().enumerate().filter(|(_, name)| {
+                        filter.is_empty() || name.to_lowercase().contains(&filter)
+                    })
                 {
                     let current = branches.current.as_deref() == Some(name.as_str());
                     let label = if current {
@@ -60,7 +65,12 @@ pub fn show_branch_popup(
                     } else {
                         format!("  {name}")
                     };
-                    if ui.selectable_label(current, label).clicked() && !current {
+                    let item = ui.selectable_label(current, label);
+                    AgentControl::menu_item(format!("scm.branch:{index}"), name.as_str())
+                        .action("repo.branch.switch")
+                        .selected(current)
+                        .attach(ui, &item);
+                    if item.clicked() && !current {
                         actions.push(BranchAction::Switch(name.clone()));
                     }
                 }
@@ -78,15 +88,20 @@ pub fn show_branch_popup(
                     .size(theme.text.meta),
             );
             ui.horizontal(|ui| {
-                ui.add(
+                let name_edit = ui.add(
                     egui::TextEdit::singleline(&mut state.create)
                         .hint_text("branch-name")
                         .desired_width(120.0),
                 );
-                if ui
-                    .add_enabled(!state.create.trim().is_empty(), egui::Button::new("Create"))
-                    .clicked()
-                {
+                AgentControl::text_input("scm.branch.name", "New branch name")
+                    .attach(ui, &name_edit);
+                let named = !state.create.trim().is_empty();
+                let create = ui.add_enabled(named, egui::Button::new("Create"));
+                AgentControl::button("scm.branch.new", "Create")
+                    .action("repo.branch.create")
+                    .enabled(named, "type a branch name first")
+                    .attach(ui, &create);
+                if create.clicked() {
                     actions.push(BranchAction::Create(state.create.trim().to_owned()));
                 }
             });

@@ -3,6 +3,7 @@ use egui::{
     vec2,
 };
 
+use crate::drive::AgentControl;
 use crate::editor::find::replace_all;
 use crate::editor::gutter::GutterMark;
 use crate::editor::state::Editor;
@@ -72,6 +73,7 @@ impl EditorView {
                 let width = ui.available_width().max(1.0);
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(width, total_height), Sense::click_and_drag());
+                AgentControl::text_input("editor.text", "Editor").attach(ui, &response);
                 if response.clicked() || response.drag_started() {
                     response.request_focus();
                 }
@@ -290,14 +292,30 @@ fn show_find_bar(ui: &mut Ui, editor: &mut Editor, theme: &Theme) {
                         .color(c.text_muted)
                         .size(theme.text.small),
                 );
-                ui.add(
+                let query = ui.add(
                     egui::TextEdit::singleline(&mut editor.find.query)
                         .desired_width(160.0)
                         .font(FontId::monospace(theme.text.small)),
                 );
-                toggle(ui, "Aa", &mut editor.find.options.case_sensitive, theme);
-                toggle(ui, ".*", &mut editor.find.options.regex, theme);
-                toggle(ui, "W", &mut editor.find.options.whole_word, theme);
+                AgentControl::text_input("editor.find", "Find").attach(ui, &query);
+                toggle(
+                    ui,
+                    ("editor.find.case", "Aa", "Match case"),
+                    &mut editor.find.options.case_sensitive,
+                    theme,
+                );
+                toggle(
+                    ui,
+                    ("editor.find.regex", ".*", "Regular expression"),
+                    &mut editor.find.options.regex,
+                    theme,
+                );
+                toggle(
+                    ui,
+                    ("editor.find.word", "W", "Whole word"),
+                    &mut editor.find.options.whole_word,
+                    theme,
+                );
                 let match_count = editor.find_match_count();
                 if !editor.find.query.is_empty() {
                     ui.label(
@@ -306,13 +324,20 @@ fn show_find_bar(ui: &mut Ui, editor: &mut Editor, theme: &Theme) {
                             .size(theme.text.micro),
                     );
                 }
-                if ui.button("↓").clicked() && match_count > 0 {
+                let next = ui.button("↓");
+                AgentControl::button("editor.find.next", "Next match").attach(ui, &next);
+                if next.clicked() && match_count > 0 {
                     editor.find.current = (editor.find.current + 1) % match_count;
                 }
-                if ui.button("↑").clicked() && match_count > 0 {
+                let previous = ui.button("↑");
+                AgentControl::button("editor.find.previous", "Previous match")
+                    .attach(ui, &previous);
+                if previous.clicked() && match_count > 0 {
                     editor.find.current = editor.find.current.saturating_sub(1);
                 }
-                if ui.button("×").clicked() {
+                let close = ui.button("×");
+                AgentControl::button("editor.find.close", "Close find").attach(ui, &close);
+                if close.clicked() {
                     editor.find.open = false;
                 }
             });
@@ -323,12 +348,15 @@ fn show_find_bar(ui: &mut Ui, editor: &mut Editor, theme: &Theme) {
                             .color(c.text_muted)
                             .size(theme.text.small),
                     );
-                    ui.add(
+                    let replacement = ui.add(
                         egui::TextEdit::singleline(&mut editor.find.replacement)
                             .desired_width(160.0)
                             .font(FontId::monospace(theme.text.small)),
                     );
-                    if ui.button("All").clicked() {
+                    AgentControl::text_input("editor.replace", "Replace").attach(ui, &replacement);
+                    let all = ui.button("All");
+                    AgentControl::button("editor.replace.all", "Replace all").attach(ui, &all);
+                    if all.clicked() {
                         let query = editor.find.query.clone();
                         let replacement = editor.find.replacement.clone();
                         let options = editor.find.options;
@@ -339,16 +367,17 @@ fn show_find_bar(ui: &mut Ui, editor: &mut Editor, theme: &Theme) {
         });
 }
 
-fn toggle(ui: &mut Ui, label: &str, value: &mut bool, theme: &Theme) {
+fn toggle(ui: &mut Ui, (id, label, name): (&str, &str, &str), value: &mut bool, theme: &Theme) {
     let color = if *value {
         theme.colors.text_strong
     } else {
         theme.colors.text_muted
     };
-    if ui
-        .button(RichText::new(label).color(color).size(theme.text.micro))
-        .clicked()
-    {
+    let response = ui.button(RichText::new(label).color(color).size(theme.text.micro));
+    AgentControl::switch(id, name)
+        .selected(*value)
+        .attach(ui, &response);
+    if response.clicked() {
         *value = !*value;
     }
 }

@@ -2,6 +2,7 @@
 
 use egui::{Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, vec2};
 
+use crate::drive::AgentControl;
 use crate::theme::Theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,12 +65,27 @@ impl ActivityItem {
         )
     }
 
-    /// Hover text: the label, plus the roadmap milestone for destinations not built yet.
-    pub fn tooltip(self) -> String {
-        let later = match self {
-            ActivityItem::Sessions | ActivityItem::Explorer | ActivityItem::SourceControl => {
-                return self.label().to_owned();
-            }
+    pub fn slug(self) -> &'static str {
+        match self {
+            ActivityItem::Sessions => "sessions",
+            ActivityItem::Explorer => "explorer",
+            ActivityItem::Search => "search",
+            ActivityItem::SourceControl => "source_control",
+            ActivityItem::Specs => "specs",
+            ActivityItem::Planner => "planner",
+            ActivityItem::Artifacts => "artifacts",
+            ActivityItem::Tests => "tests",
+            ActivityItem::Docs => "docs",
+            ActivityItem::Evidence => "evidence",
+            ActivityItem::Automations => "automations",
+            ActivityItem::Seo => "seo",
+            ActivityItem::Settings => "settings",
+        }
+    }
+
+    pub fn later(self) -> &'static str {
+        match self {
+            ActivityItem::Sessions | ActivityItem::Explorer | ActivityItem::SourceControl => "",
             ActivityItem::Planner | ActivityItem::Settings => "coming in M8",
             ActivityItem::Artifacts => "coming in M9",
             ActivityItem::Evidence => "coming in M10",
@@ -79,8 +95,15 @@ impl ActivityItem {
             | ActivityItem::Specs
             | ActivityItem::Tests
             | ActivityItem::Docs => "not built yet",
-        };
-        format!("{} \u{b7} {later}", self.label())
+        }
+    }
+
+    /// Hover text: the label, plus the roadmap milestone for destinations not built yet.
+    pub fn tooltip(self) -> String {
+        if self.enabled() {
+            return self.label().to_owned();
+        }
+        format!("{} \u{b7} {}", self.label(), self.later())
     }
 }
 
@@ -180,6 +203,10 @@ pub fn show_activity_bar(
             Sense::click(),
         );
         let enabled = item.enabled();
+        AgentControl::tab(format!("ide.activity.{}", item.slug()), item.label())
+            .enabled(enabled, item.later())
+            .selected(*item == active)
+            .attach(ui, &response);
         if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -266,6 +293,9 @@ pub fn show_activity_bar(
     } else {
         c.text_muted
     };
+    AgentControl::button("ide.activity.settings", settings.label())
+        .disabled(settings.later())
+        .attach(ui, &response);
     response.clone().on_hover_text(settings.tooltip());
     paint_item_icon(
         ui,

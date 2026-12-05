@@ -2,10 +2,12 @@ use std::path::Path;
 
 use egui::{Align2, RichText, Sense, Stroke, Ui, pos2, vec2};
 
+use crate::drive::AgentControl;
 use crate::editor::breadcrumbs::show_breadcrumbs;
 use crate::editor::document::OpenError;
 use crate::editor::state::Editor;
 use crate::editor::view::{EditorOutput, EditorView};
+use crate::ide::agent_id::path_hex;
 use crate::theme::Theme;
 
 #[derive(Debug, Default)]
@@ -126,7 +128,7 @@ impl Tabs {
             });
             return output;
         }
-        self.tab_strip(ui, theme, &mut output);
+        self.tab_strip(ui, theme, project_root, &mut output);
         if let Some(editor) = self.editors.get_mut(self.active) {
             ui.add_space(theme.space.s2);
             let _ = show_breadcrumbs(ui, editor.document().path(), project_root, theme);
@@ -136,7 +138,13 @@ impl Tabs {
         output
     }
 
-    fn tab_strip(&mut self, ui: &mut Ui, theme: &Theme, output: &mut TabsOutput) {
+    fn tab_strip(
+        &mut self,
+        ui: &mut Ui,
+        theme: &Theme,
+        project_root: Option<&Path>,
+        output: &mut TabsOutput,
+    ) {
         let c = theme.colors;
         let height = theme.sizes.tab_bar;
         let strip = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
@@ -163,6 +171,10 @@ impl Tabs {
                     vec2((name.len() as f32 * 7.0 + 44.0).max(86.0), height),
                     Sense::click(),
                 );
+                let hex = path_hex(editor.document().path(), project_root);
+                AgentControl::tab(format!("editor.tab:{hex}"), &name)
+                    .selected(active)
+                    .attach(ui, &response);
                 let painter = ui.painter_at(rect);
                 painter.rect_filled(rect, 0.0, fill);
                 painter.line_segment(
@@ -202,14 +214,14 @@ impl Tabs {
                     pos2(close_x, rect.center().y),
                     vec2(theme.space.s16, theme.space.s16),
                 );
-                if ui
-                    .interact(
-                        close_rect,
-                        ui.scope_id().with(("close-tab", index)),
-                        Sense::click(),
-                    )
-                    .clicked()
-                {
+                let close = ui.interact(
+                    close_rect,
+                    ui.scope_id().with(("close-tab", index)),
+                    Sense::click(),
+                );
+                AgentControl::button(format!("editor.tab.close:{hex}"), format!("Close {name}"))
+                    .attach(ui, &close);
+                if close.clicked() {
                     output.close_requested = Some(index);
                 }
             }

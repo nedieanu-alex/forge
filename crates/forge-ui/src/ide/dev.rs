@@ -2,6 +2,7 @@ use std::path::Path;
 
 use egui::{CornerRadius, Key, Order, Pos2, Rect, Stroke, vec2};
 
+use crate::drive::AgentControl;
 use crate::theme::{Theme, font_medium, font_regular};
 
 /// What the title-bar dev button represents this frame.
@@ -94,6 +95,7 @@ pub fn show_command_prompt(
                         .hint_text("npm run dev");
                     let response =
                         ui.add_sized(vec2(ui.available_width(), theme.sizes.button), edit);
+                    AgentControl::text_input("dev.command", "Dev command").attach(ui, &response);
                     if response.gained_focus() || (!response.has_focus() && input.is_empty()) {
                         response.request_focus();
                     }
@@ -105,7 +107,11 @@ pub fn show_command_prompt(
                                 .color(theme.colors.text_muted),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Run").clicked()
+                            let run = ui.button("Run");
+                            AgentControl::button("dev.start", "Run")
+                                .action("terminal.run")
+                                .attach(ui, &run);
+                            if run.clicked()
                                 || (response.has_focus()
                                     && ui.input(|input| input.key_pressed(Key::Enter)))
                             {
@@ -114,8 +120,9 @@ pub fn show_command_prompt(
                                     action = DevPromptAction::Run(command);
                                 }
                             }
-                            if ui.button("Cancel").clicked()
-                                || ui.input(|input| input.key_pressed(Key::Escape))
+                            let cancel = ui.button("Cancel");
+                            AgentControl::button("dev.cancel", "Cancel").attach(ui, &cancel);
+                            if cancel.clicked() || ui.input(|input| input.key_pressed(Key::Escape))
                             {
                                 action = DevPromptAction::Cancel;
                             }

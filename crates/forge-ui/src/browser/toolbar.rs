@@ -3,6 +3,7 @@ use forge_core::browser::{Control, DevicePreset, HttpUrl, TabId};
 use forge_core::ipc_browser::HistoryStep;
 
 use super::{BrowserAction, BrowserOutput, BrowserPane, BrowserTabSegment};
+use crate::drive::AgentControl;
 use crate::icons::{self, Icon};
 use crate::theme::{Theme, font_regular};
 
@@ -30,16 +31,27 @@ pub fn typed_address(text: &str) -> Option<HttpUrl> {
     HttpUrl::new(format!("{scheme}://{text}")).ok()
 }
 
+fn history_name(step: HistoryStep) -> (&'static str, &'static str) {
+    match step {
+        HistoryStep::Back => ("browser.back", "Back"),
+        HistoryStep::Forward => ("browser.forward", "Forward"),
+        HistoryStep::Reload => ("browser.reload", "Reload"),
+    }
+}
+
+const AGENT_HAS_TAB: &str = "the agent has this tab; take over first";
+
 fn history_button(
     ui: &mut Ui,
     theme: &Theme,
     tab: TabId,
     icon: Icon,
     step: HistoryStep,
-    enabled: bool,
+    availability: Result<(), &'static str>,
     out: &mut BrowserOutput,
 ) {
     let c = theme.colors;
+    let enabled = availability.is_ok();
     let size = theme.sizes.icon_button;
     let rect = egui::Rect::from_min_size(
         egui::pos2(ui.cursor().left(), ui.max_rect().center().y - size / 2.0),
@@ -55,6 +67,10 @@ fn history_button(
         ui.scope_id().with(("browser_history", tab, step)),
         sense,
     );
+    let (id, label) = history_name(step);
+    AgentControl::button(id, label)
+        .enabled(enabled, availability.err().unwrap_or_default())
+        .attach(ui, &response);
     let hovered = enabled && response.hovered();
     if hovered {
         ui.painter()
@@ -85,6 +101,15 @@ fn device_label(preset: DevicePreset) -> &'static str {
         DevicePreset::Laptop => "Laptop",
         DevicePreset::Tablet => "Tablet",
         DevicePreset::Phone => "Phone",
+    }
+}
+
+fn device_slug(preset: DevicePreset) -> &'static str {
+    match preset {
+        DevicePreset::Desktop => "desktop",
+        DevicePreset::Laptop => "laptop",
+        DevicePreset::Tablet => "tablet",
+        DevicePreset::Phone => "phone",
     }
 }
 
@@ -134,6 +159,12 @@ fn device_segmented(
             ui.scope_id().with(("browser_device", tab, index)),
             Sense::click(),
         );
+        AgentControl::tab(
+            format!("browser.device.{}", device_slug(preset)),
+            device_label(preset),
+        )
+        .selected(selected)
+        .attach(ui, &response);
         if response.clicked() && !selected {
             out.actions.push(BrowserAction::SetDevice { tab, preset });
         }
@@ -179,13 +210,19 @@ pub fn show_toolbar(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mu
 
     let editable = pane.segment == BrowserTabSegment::User || tab.control == Control::User;
     let can_back = pane.can_back.get(&tab.id).copied().unwrap_or(true);
+    let step_availability = if editable { Ok(()) } else { Err(AGENT_HAS_TAB) };
+    let back_availability = if can_back {
+        step_availability
+    } else {
+        step_availability.and(Err("there is no earlier page"))
+    };
     history_button(
         ui,
         theme,
         tab.id,
         icons::BACK,
         HistoryStep::Back,
-        editable && can_back,
+        back_availability,
         out,
     );
     history_button(
@@ -194,7 +231,7 @@ pub fn show_toolbar(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mu
         tab.id,
         icons::FORWARD,
         HistoryStep::Forward,
-        editable,
+        step_availability,
         out,
     );
     history_button(
@@ -203,7 +240,7 @@ pub fn show_toolbar(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mu
         tab.id,
         icons::RELOAD,
         HistoryStep::Reload,
-        editable,
+        step_availability,
         out,
     );
     ui.add_space(theme.space.s8);
@@ -247,6 +284,7 @@ pub fn show_toolbar(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mu
             .font(egui::TextStyle::Monospace)
             .text_color(c.text_2);
         let response = child.add(edit);
+        AgentControl::text_input("browser.address", "Address").attach(&child, &response);
         if response.lost_focus() && child.input(|input| input.key_pressed(egui::Key::Enter)) {
             match typed_address(&pane.address_draft) {
                 Some(url) => {
@@ -263,6 +301,14 @@ pub fn show_toolbar(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mu
             }
         }
     } else {
+        let address = ui.interact(
+            address_rect,
+            ui.make_persistent_id(("browser_address_readonly", tab.id)),
+            Sense::hover(),
+        );
+        AgentControl::text_input("browser.address", "Address")
+            .disabled(AGENT_HAS_TAB)
+            .attach(ui, &address);
         let font = egui::FontId::monospace(theme.text.dense);
         let galley = ui.painter().layout_no_wrap(shown_url, font, c.text_2);
         let y = address_rect.center().y - galley.size().y / 2.0;

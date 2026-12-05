@@ -1,6 +1,7 @@
 use egui::{Align2, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
 
 use crate::agent::AgentPort;
+use crate::drive::AgentControl;
 use crate::ide::terminal_view::TerminalView;
 use crate::theme::{Theme, font_medium, font_regular};
 
@@ -30,9 +31,18 @@ impl BottomTab {
             BottomTab::Output => "Output",
         }
     }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            BottomTab::Terminal => "terminal",
+            BottomTab::Problems => "problems",
+            BottomTab::Tests => "tests",
+            BottomTab::Output => "output",
+        }
+    }
 }
 
-fn tab(ui: &mut Ui, theme: &Theme, active: bool, label: &str) -> bool {
+fn tab(ui: &mut Ui, theme: &Theme, active: bool, id: &str, label: &str) -> bool {
     let c = theme.colors;
     let font = if active {
         font_medium(theme.text.meta)
@@ -61,6 +71,9 @@ fn tab(ui: &mut Ui, theme: &Theme, active: bool, label: &str) -> bool {
         font,
         if active { c.text } else { c.text_muted },
     );
+    AgentControl::tab(id, label)
+        .selected(active)
+        .attach(ui, &response);
     response.clicked()
 }
 
@@ -157,7 +170,13 @@ pub fn show_bottom_panel(
         } else {
             item.label()
         };
-        if tab(&mut tabs_ui, theme, *active_tab == item, label) {
+        if tab(
+            &mut tabs_ui,
+            theme,
+            *active_tab == item,
+            &format!("bottom.tab.{}", item.slug()),
+            label,
+        ) {
             *active_tab = item;
         }
         tabs_ui.add_space(theme.space.s14);
