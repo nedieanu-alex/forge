@@ -31,6 +31,36 @@ pub const fn dev_build() -> bool {
     cfg!(feature = "dev-ui-drive")
 }
 
+#[cfg(feature = "dev-ui-drive")]
+pub fn forge_source_root() -> Option<std::path::PathBuf> {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .map(std::path::Path::to_path_buf)
+}
+
+#[cfg(not(feature = "dev-ui-drive"))]
+pub fn forge_source_root() -> Option<std::path::PathBuf> {
+    None
+}
+
+pub fn is_forge_project(
+    forge_root: Option<&std::path::Path>,
+    project_root: &std::path::Path,
+) -> bool {
+    let Some(forge_root) = forge_root else {
+        return false;
+    };
+    let (Ok(forge), Ok(project)) = (forge_root.canonicalize(), project_root.canonicalize()) else {
+        return false;
+    };
+    if cfg!(windows) {
+        forge.to_string_lossy().to_lowercase() == project.to_string_lossy().to_lowercase()
+    } else {
+        forge == project
+    }
+}
+
 pub fn env_value() -> Option<String> {
     if dev_build() {
         std::env::var(UI_ACCESS_ENV).ok()
@@ -310,6 +340,24 @@ mod tests {
         assert_eq!(ui_access_for(true, Some("DRIVE"), false), UiAccess::None);
         assert_eq!(ui_access_for(true, Some("yes"), false), UiAccess::None);
         assert_eq!(ui_access_for(true, None, false), UiAccess::None);
+    }
+
+    #[test]
+    fn only_the_forge_root_counts_as_the_forge_project() {
+        let base = std::env::temp_dir().join(format!("forge-ui-scope-{}", std::process::id()));
+        let forge = base.join("forge");
+        let other = base.join("other");
+        std::fs::create_dir_all(&forge).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(is_forge_project(Some(&forge), &forge));
+        assert!(!is_forge_project(Some(&forge), &other));
+        assert!(!is_forge_project(Some(&forge), &forge.join("missing")));
+        assert!(!is_forge_project(None, &forge));
+        if cfg!(windows) {
+            let shouted = std::path::PathBuf::from(forge.to_string_lossy().to_uppercase());
+            assert!(is_forge_project(Some(&forge), &shouted));
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

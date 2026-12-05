@@ -355,6 +355,7 @@ async fn start_case(ui_access: Option<&str>) -> Case {
     config.idle_exit = None;
     config.turn_driver = Some(driver.clone());
     config.ui_access_env = ui_access.map(str::to_owned);
+    config.ui_forge_root = Some(root.clone());
     let (stop, stop_rx) = oneshot::channel();
     let serve_store: Arc<dyn Store> = store.clone();
     let task = tokio::spawn(serve(config, serve_store, async move {

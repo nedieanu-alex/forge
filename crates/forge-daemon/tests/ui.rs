@@ -114,15 +114,14 @@ struct Harness {
 }
 
 async fn harness(name: &str, ui_env: Option<&str>) -> Harness {
+    harness_scoped(name, ui_env, true).await
+}
+
+async fn harness_scoped(name: &str, ui_env: Option<&str>, is_forge: bool) -> Harness {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let data = data_dir(&format!("ui-{name}"));
     let store = Arc::new(SqliteStore::open(&data.db_path()).expect("sqlite store"));
     let driver = Arc::new(Recorder::default());
-    let mut cfg = config(&data);
-    cfg.turn_driver = Some(driver.clone());
-    cfg.ui_access_env = ui_env.map(str::to_owned);
-    let daemon = start(cfg, store).await;
-    let client = Client::connect(&daemon.data, "ui-test").await.unwrap();
     let root: PathBuf = scratch_base().join(format!(
         "daemon-ui-{name}-{}-{}",
         std::process::id(),
@@ -130,6 +129,16 @@ async fn harness(name: &str, ui_env: Option<&str>) -> Harness {
     ));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
+    let mut cfg = config(&data);
+    cfg.turn_driver = Some(driver.clone());
+    cfg.ui_access_env = ui_env.map(str::to_owned);
+    cfg.ui_forge_root = Some(if is_forge {
+        root.clone()
+    } else {
+        scratch_base()
+    });
+    let daemon = start(cfg, store).await;
+    let client = Client::connect(&daemon.data, "ui-test").await.unwrap();
     let (project, _) = client.open_project(root).await.unwrap();
     let session = client.create_session(project.id).await.unwrap();
     Harness {
@@ -263,6 +272,19 @@ mod dev_build {
         let (cap, turn) = h.agent(AgentMode::Build).await;
         let answer = h.client.ui(Some(cap), snapshot()).await.unwrap();
         assert_eq!(answer, Err(UiError::NoWindow));
+        h.finish(&[turn]).await;
+    }
+
+    #[tokio::test]
+    async fn other_projects_get_no_ui_access() {
+        let h = harness_scoped("other-project", Some("drive"), false).await;
+        let (cap, turn) = h.agent(AgentMode::Build).await;
+        let _host = h.host().await;
+        let refused = h.client.ui(Some(cap), snapshot()).await.unwrap();
+        assert!(
+            matches!(refused, Err(UiError::NotAllowed(_))),
+            "{refused:?}"
+        );
         h.finish(&[turn]).await;
     }
 

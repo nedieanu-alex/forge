@@ -107,6 +107,8 @@ pub struct DaemonConfig {
     /// daemon sets this; tests never reach the network.
     pub model_lists_online: bool,
     pub ui_access_env: Option<String>,
+    /// The one project that may get window access (D160). `None` means no project does.
+    pub ui_forge_root: Option<std::path::PathBuf>,
 }
 
 impl DaemonConfig {
@@ -122,6 +124,7 @@ impl DaemonConfig {
             browser_factory: None,
             model_lists_online: false,
             ui_access_env: ui_wire::env_value(),
+            ui_forge_root: ui_wire::forge_source_root(),
         }
     }
 }
