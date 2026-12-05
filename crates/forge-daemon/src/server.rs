@@ -174,7 +174,7 @@ pub async fn serve_locked(
         data_dir: config.data.root().to_path_buf(),
         max_wait_s: 55,
     });
-    turns.configure_ui_access_env(config.ui_access_env.clone());
+    turns.configure_ui_access_env(config.ui_access_env.clone(), config.ui_forge_root.clone());
     turns.close_open_turns().await?;
     let head_fence = ProcessFence::for_data(&config.data)?;
     let worktrees = Worktrees::new(head_fence, config.data.tmp_dir()?.join("head-git"))?;

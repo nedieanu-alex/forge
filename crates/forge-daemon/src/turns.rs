@@ -411,7 +411,7 @@ struct Inner {
     session_ended: tokio::sync::broadcast::Sender<SessionId>,
     caps: Arc<crate::hydra_wire::McpCaps>,
     lead_mcp: std::sync::Mutex<Option<LeadMcp>>,
-    ui_access_env: std::sync::Mutex<Option<String>>,
+    ui_access_env: std::sync::Mutex<(Option<String>, Option<PathBuf>)>,
 }
 
 /// Daemon-owned agentic operations. The session map is the single serialized write owner
@@ -442,7 +442,7 @@ impl TurnService {
                 session_ended: tokio::sync::broadcast::channel(64).0,
                 caps: Arc::new(crate::hydra_wire::McpCaps::default()),
                 lead_mcp: std::sync::Mutex::new(None),
-                ui_access_env: std::sync::Mutex::new(None),
+                ui_access_env: std::sync::Mutex::new((None, None)),
             }),
         }
     }
@@ -474,21 +474,24 @@ impl TurnService {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(config);
     }
 
-    pub fn configure_ui_access_env(&self, env: Option<String>) {
+    pub fn configure_ui_access_env(&self, env: Option<String>, forge_root: Option<PathBuf>) {
         *self
             .inner
             .ui_access_env
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = env;
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = (env, forge_root);
     }
 
-    fn ui_access(&self, mode: AgentMode, is_head: bool) -> UiAccess {
-        let env = self
+    fn ui_access(&self, mode: AgentMode, is_head: bool, project_root: &Path) -> UiAccess {
+        let (env, forge_root) = self
             .inner
             .ui_access_env
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
+        if !crate::ui_wire::is_forge_project(forge_root.as_deref(), project_root) {
+            return UiAccess::None;
+        }
         match crate::ui_wire::ui_access_for(crate::ui_wire::dev_build(), env.as_deref(), is_head) {
             UiAccess::Drive if mode != AgentMode::Build => UiAccess::Read,
             access => access,
@@ -899,7 +902,7 @@ impl TurnService {
         }
         .with_browser(browser_access)
         .with_build(start.mode == AgentMode::Build)
-        .with_ui(self.ui_access(start.mode, is_head));
+        .with_ui(self.ui_access(start.mode, is_head, &project_root));
         let engine_mcp = if is_acp {
             McpMode::AcpSession
         } else {
