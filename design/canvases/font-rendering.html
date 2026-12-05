@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forge — Text rendering (Current vs Proposal A vs Proposal B)</title>
+<style>
+@font-face{font-family:Inter;font-weight:400;src:url(../../crates/forge-ui/assets/fonts/Inter-Regular.ttf)}
+@font-face{font-family:Inter;font-weight:500;src:url(../../crates/forge-ui/assets/fonts/Inter-Medium.ttf)}
+@font-face{font-family:Inter;font-weight:600;src:url(../../crates/forge-ui/assets/fonts/Inter-SemiBold.ttf)}
+@font-face{font-family:'JetBrains Mono';font-weight:400;src:url(../../crates/forge-ui/assets/fonts/JetBrainsMono-Regular.ttf)}
+body{margin:0;background:#0B0B0C;color:#EDEDED;font:13px/1.45 Inter,system-ui,sans-serif}
+.m{color:#9A9AA0}.mono{font-family:'JetBrains Mono',monospace;font-size:12.5px}
+.top{position:sticky;left:0;max-width:1100px;padding:22px 22px 6px}
+h1{margin:0 0 6px;font:600 18px Inter,sans-serif}
+.h2{margin:0 0 8px;font:600 11px Inter,sans-serif;letter-spacing:.07em;text-transform:uppercase;color:#9A9AA0}
+.card{border:1px solid #2A2A2D;border-radius:9px;background:#121213;padding:11px 13px}
+.chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid #2A2A2D;border-radius:6px;font-size:11.5px;color:#C8C8CC;background:#141415}
+.seg{display:inline-flex;padding:2px;border:1px solid #2A2A2D;border-radius:8px;background:#121213;font-size:12px}
+.seg button{all:unset;cursor:pointer;padding:3px 10px;border-radius:6px;color:#9A9AA0}
+.seg button.on{background:#2A2A2D;color:#FFFFFF}
+.boards{display:flex;gap:22px;padding:14px 22px 40px;align-items:flex-start;width:max-content}
+.board{border:1px solid #222224;border-radius:12px;background:#0F0F10;padding:16px}
+.board h2{margin:0 0 2px;font:600 14px Inter,sans-serif}
+.note{max-width:560px;margin:8px 0 14px;color:#C8C8CC;font-size:12.5px;outline:none}
+.note:focus{box-shadow:0 0 0 1px #333336;border-radius:6px}
+.note b{color:#EDEDED;font-weight:600}
+.row{margin:14px 0 0}
+.lbl{font-size:11.5px;color:#9A9AA0;margin:0 0 5px}
+.scene{display:block;border:1px solid #222224}
+.zoom{display:block;image-rendering:pixelated;border:1px solid #222224}
+.fit .scene{width:640px!important;height:auto!important}
+.pri{display:inline-flex;align-items:center;justify-content:center;width:230px;height:30px;border-radius:8px;background:#EDEDED;color:#0B0B0C;font:500 12.5px Inter,sans-serif}
+table{border-collapse:collapse;font-size:12px}td,th{padding:3px 10px 3px 0;text-align:left;font-weight:400}th{color:#9A9AA0}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>Text rendering: the "bleeding" New session button</h1>
+  <div class="m" contenteditable="true" style="outline:none">Owner report (Windows 11, dark theme): the default text looks heavy and smeared on the light primary button, and body text looks slightly soft. Every image below is a real pixel render of the sample Shell, made offscreen by egui-wgpu 0.38 (the same renderer and shader the app uses), with no window. The scene is the app's built-in sample data: <b>sample data</b>, not a real project.</div>
+  <div class="card" style="margin-top:12px">
+    <p class="h2">Why the button text bleeds (measured, not guessed)</p>
+    <div contenteditable="true" style="outline:none;color:#C8C8CC;font-size:12.5px">
+      egui keeps one glyph atlas for all text and applies one coverage curve to it. Forge starts from <span class="mono">Visuals::dark()</span>, whose curve is <span class="mono">alpha = 2c − c²</span> (it fattens edges, tuned for light text on dark). The app's surface is a non-sRGB format, so blending happens in gamma space, which already makes dark-on-light edges too dark. The curve then makes them darker again. For a pixel half-covered by a glyph:
+      <table style="margin:8px 0">
+        <tr><th></th><th>true coverage</th><th>gamma blend</th><th>gamma blend + 2c−c² (today)</th></tr>
+        <tr><td>dark text on #EDEDED (New session)</td><td>174</td><td>124</td><td><b>68</b></td></tr>
+        <tr><td>light text on #0B0B0C (body text)</td><td>174</td><td>124</td><td>180</td></tr>
+      </table>
+      The curve is right for light text and doubles the error for dark text. The weight is a real Inter Medium (500) face, as the canvas specifies, not a faked bold. Hinting (on/off, light, asymmetric) changes the button's ink by under 4%, so it is not the cause. Measured ink of the button text at 100%: today 279, Proposal A 244, Proposal B 224.
+    </div>
+  </div>
+  <div style="display:flex;gap:14px;align-items:center;margin-top:12px">
+    <span class="seg"><button id="px" class="on">1:1 pixels</button><button id="fit">Fit to board</button></span>
+    <span class="m" style="font-size:11.5px">1:1 shows each render at your screen's device pixels, so 125% and 150% look the way they would on a display at that scale.</span>
+  </div>
+  <div style="display:flex;gap:14px;align-items:center;margin-top:12px">
+    <span class="pri">New session</span>
+    <span class="m" style="font-size:11.5px">Live reference: your browser drawing Inter 500 12.5 px with the same colours (browser text engine, not egui).</span>
+  </div>
+</div>
+
+<div class="boards" id="boards">
+  <section class="board" data-key="current">
+    <h2>Current</h2>
+    <div class="note" contenteditable="true"><b>What it is:</b> Inter 400/500/600 and JetBrains Mono, egui defaults for dark mode: coverage curve 2c − c², hinting on, sub-pixel binning on, non-sRGB surface (gamma-space blending).<br><b>Problem:</b> dark text on light fills is drawn about 25% heavier than it should be. That is the "bleeding" on New session (and Send, Apply, Install).</div>
+  </section>
+  <section class="board" data-key="proposal-a">
+    <h2>Proposal A — one weight lighter on light fills</h2>
+    <div class="note" contenteditable="true"><b>What changes:</b> text drawn on a light fill (primary buttons) uses Inter Regular (400) where it uses Medium (500) today. Everything else is untouched: same typeface, same curve, same renderer. In these renders only the button's pixels change.<br><b>Needs:</b> one theme helper (a font for text on light fills) and its use at the primary-button call sites (sessions, popups, shell, banner, index install). No new files, no new fonts.<br><b>Approximate:</b> it offsets the heavy edges instead of removing them. The text is still slightly soft and heavier than the browser reference at small sizes, and any future dark-on-light text needs the same helper.</div>
+  </section>
+  <section class="board" data-key="proposal-b">
+    <h2>Proposal B — blend in linear light</h2>
+    <div class="note" contenteditable="true"><b>What changes:</b> the window surface becomes sRGB, so egui-wgpu uses its linear-framebuffer shader and the GPU blends in linear light. Dark-on-light and light-on-dark text then get the same weight. The New session button loses its extra ink and body text keeps today's weight (measured within 2%). Same typeface and weights, and the same 2c − c² curve.<br><b>Needs:</b> eframe 0.38 always picks a non-sRGB surface (<span class="mono">egui_wgpu::preferred_framebuffer_format</span>, no option), so this needs a patched egui-wgpu (a <span class="mono">[patch]</span> with a one-line format change) or an upstream option. Also check DX12 and Metal sRGB surfaces.<br><b>Side effects:</b> about 2% of the window's pixels change, mostly by 8 levels or fewer: the edges of translucent fills, shadows and anti-aliased shapes. Recheck popups, the line highlight and the head windows.<br><b>Approximate:</b> rendered to an offscreen sRGB texture, not a real sRGB swapchain.</div>
+  </section>
+</div>
+
+<script>
+const scales=[100,125,150];
+for(const b of document.querySelectorAll('.board')){
+  const k=b.dataset.key;
+  const z=document.createElement('div');z.className='row';
+  z.innerHTML='<p class="lbl">New session, 100% render magnified ×4 (pixelated)</p>';
+  const zi=new Image();zi.className='zoom';zi.src=`font-rendering/${k}_100_button.png`;
+  zi.onload=()=>{zi.style.width=(zi.naturalWidth*4)+'px'};z.appendChild(zi);b.appendChild(z);
+  for(const s of scales){
+    const r=document.createElement('div');r.className='row';
+    r.innerHTML=`<p class="lbl">Scale ${s}% — sidebar, New session, transcript, composer footer</p>`;
+    const im=new Image();im.className='scene';im.alt=`${k} at ${s}%`;im.src=`font-rendering/${k}_${s}_scene.png`;
+    im.onload=size;r.appendChild(im);b.appendChild(r);
+  }
+}
+function size(){for(const im of document.querySelectorAll('img.scene')){if(im.naturalWidth)im.style.width=(im.naturalWidth/devicePixelRatio)+'px'}}
+matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change',size);
+const boards=document.getElementById('boards');
+document.getElementById('px').onclick=e=>{boards.classList.remove('fit');e.target.classList.add('on');document.getElementById('fit').classList.remove('on')};
+document.getElementById('fit').onclick=e=>{boards.classList.add('fit');e.target.classList.add('on');document.getElementById('px').classList.remove('on')};
+</script>
+</body>
+</html>
