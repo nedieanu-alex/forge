@@ -1,6 +1,7 @@
 //! IDE mode: activity bar, Explorer, editor slot, bottom panel and Agent | Heads panel.
 
 pub mod activity;
+pub mod agent_id;
 pub mod bottom;
 pub mod dev;
 mod editor_watch;
@@ -29,7 +30,7 @@ use terminal_view::TerminalView;
 
 use crate::agent::AgentPort;
 use crate::agent::state::AgentState;
-use crate::drive::AgentControl;
+use crate::drive::{AgentControl, view_only};
 use crate::editor::{Editor, ReadOnlyReason, SaveMode, SaveOutcome, Tabs};
 use crate::theme::Theme;
 
@@ -842,7 +843,10 @@ impl IdeLayout {
                     .color(theme.colors.error)
                     .size(theme.text.small),
             );
-            if ui.button("×").clicked() {
+            let dismiss_button = ui.button("×");
+            AgentControl::button("editor.error.dismiss", "Dismiss error")
+                .attach(ui, &dismiss_button);
+            if dismiss_button.clicked() {
                 dismiss = true;
             }
         });
@@ -871,7 +875,9 @@ impl IdeLayout {
                     .color(theme.colors.text)
                     .size(theme.text.small),
             );
-            if ui.button("Save + Close").clicked() {
+            let save_close = ui.button("Save + Close");
+            AgentControl::button("editor.close.save", "Save + Close").attach(ui, &save_close);
+            if save_close.clicked() {
                 choice = CloseChoice::SaveClose;
             }
             let discard = ui.button("Close without saving");
@@ -881,7 +887,9 @@ impl IdeLayout {
             if discard.clicked() {
                 choice = CloseChoice::Discard;
             }
-            if ui.button("Cancel").clicked() {
+            let cancel = ui.button("Cancel");
+            AgentControl::button("editor.close.cancel", "Cancel").attach(ui, &cancel);
+            if cancel.clicked() {
                 choice = CloseChoice::Cancel;
             }
         });
@@ -953,7 +961,9 @@ impl IdeLayout {
             if overwrite.clicked() {
                 choice = ConflictChoice::Overwrite;
             }
-            if ui.button("Compare later").clicked() {
+            let later = ui.button("Compare later");
+            AgentControl::button("editor.conflict.later", "Compare later").attach(ui, &later);
+            if later.clicked() {
                 choice = ConflictChoice::CompareLater;
             }
         });
@@ -1102,6 +1112,7 @@ fn vertical_splitter(
     direction: SplitterDirection,
 ) -> bool {
     let response = ui.interact(rect, id, Sense::drag());
+    view_only(ui, &response, "panel splitter");
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
@@ -1125,6 +1136,7 @@ fn horizontal_splitter(
     max: f32,
 ) -> bool {
     let response = ui.interact(rect, id, Sense::drag());
+    view_only(ui, &response, "panel splitter");
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
     }

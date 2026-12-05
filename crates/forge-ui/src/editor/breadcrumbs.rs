@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use egui::{RichText, Sense, Stroke, Ui, vec2};
 
+use crate::drive::AgentControl;
 use crate::theme::Theme;
 
 /// Draw project-relative path breadcrumbs. Returns a segment prefix when clicked.
@@ -34,14 +35,13 @@ pub fn show_breadcrumbs(
     for (index, component) in display.components().enumerate() {
         prefix.push(component.as_os_str());
         let text = component.as_os_str().to_string_lossy();
-        if row
-            .link(
-                RichText::new(text)
-                    .color(theme.colors.text_muted)
-                    .size(theme.text.meta),
-            )
-            .clicked()
-        {
+        let link = row.link(
+            RichText::new(&*text)
+                .color(theme.colors.text_muted)
+                .size(theme.text.meta),
+        );
+        AgentControl::link(format!("editor.crumb:{index}"), &*text).attach(&row, &link);
+        if link.clicked() {
             clicked = Some(prefix.clone());
         }
         if index + 1 < count {

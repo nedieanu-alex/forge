@@ -15,6 +15,8 @@ use badges::GitBadge;
 use tree::{DEFAULT_DIR_CAP, DirListing, ExplorerEntry, relative_key};
 use watch::{ExplorerCommand, ExplorerUpdate, ExplorerWorker};
 
+use crate::drive::AgentControl;
+use crate::ide::agent_id::path_hex;
 use crate::ide::paint;
 use crate::theme::{Theme, font_medium, font_regular};
 
@@ -452,7 +454,9 @@ impl Explorer {
             .fill(c.surface_2)
             .stroke(Stroke::new(1.0, c.border_strong))
             .corner_radius(CornerRadius::same(theme.radii.r8));
-            if ui.add(button).clicked() {
+            let response = ui.add(button);
+            AgentControl::button("explorer.open_folder", "Open folder…").attach(ui, &response);
+            if response.clicked() {
                 action = Some(ExplorerAction::OpenFolder);
             }
         });
@@ -474,6 +478,11 @@ impl Explorer {
         }
         match row.kind {
             RowKind::ShowMore { dir, hidden } => {
+                AgentControl::row(
+                    format!("explorer.more:{}", path_hex(&dir, self.root.as_deref())),
+                    format!("Show more ({hidden} hidden)"),
+                )
+                .attach(ui, &response);
                 let x = rect.left() + theme.space.s8 + row.depth as f32 * theme.space.s14;
                 ui.painter().text(
                     Pos2::new(x, rect.center().y),
@@ -491,6 +500,16 @@ impl Explorer {
             }
             RowKind::Entry(entry) => {
                 let selected = self.selected.as_ref() == Some(&entry.path);
+                let hex = path_hex(&entry.path, self.root.as_deref());
+                let shown =
+                    relative_key(self.root.as_deref().unwrap_or(Path::new("")), &entry.path)
+                        .unwrap_or_else(|| entry.name.clone());
+                let control = if entry.is_dir {
+                    AgentControl::row(format!("explorer.toggle:{hex}"), shown)
+                } else {
+                    AgentControl::row(format!("explorer.row:{hex}"), shown)
+                };
+                control.selected(selected).attach(ui, &response);
                 if selected {
                     ui.painter()
                         .rect_filled(rect, CornerRadius::ZERO, c.selected);

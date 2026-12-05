@@ -2,6 +2,7 @@ use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 use forge_core::browser::{BrowserStep, StepOutcome, TabId, TabOwner};
 
 use super::{BrowserAction, BrowserOutput, BrowserPane, clock_hms, steer_status};
+use crate::drive::AgentControl;
 use crate::theme::{Theme, font_regular, font_semibold};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +173,14 @@ pub fn show_side(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &mut B
                         .font(font_regular(theme.text.base))
                         .text_color(c.text),
                 );
+                let control = AgentControl::text_input("browser.steer", "Steer the agent");
+                if selected_session.is_some() {
+                    control.attach(ui, &response);
+                } else {
+                    control
+                        .disabled("select an agent tab to steer its session")
+                        .attach(ui, &response);
+                }
                 if response.lost_focus()
                     && ui.input(|input| input.key_pressed(egui::Key::Enter))
                     && !pane.steer_draft.trim().is_empty()

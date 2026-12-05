@@ -28,7 +28,7 @@ pub struct RightPanelOutput {
     pub heads_actions: Vec<HeadsAction>,
 }
 
-fn tab(ui: &mut Ui, theme: &Theme, active: bool, label: &str) -> bool {
+fn tab(ui: &mut Ui, theme: &Theme, active: bool, id: &str, label: &str) -> bool {
     let c = theme.colors;
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
@@ -52,6 +52,9 @@ fn tab(ui: &mut Ui, theme: &Theme, active: bool, label: &str) -> bool {
         },
         if active { c.text_strong } else { c.text_muted },
     );
+    AgentControl::tab(id, label)
+        .selected(active)
+        .attach(ui, &response);
     response.clicked()
 }
 
@@ -111,6 +114,12 @@ fn agent_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState, rect: Rect) -
             font_regular(theme.text.small),
             c.text,
         );
+        let control = AgentControl::button("ide.session.new", button_label);
+        if state.project.is_some() {
+            control.action("session.create").attach(ui, &response);
+        } else {
+            control.attach(ui, &response);
+        }
         if response.clicked() {
             output.new_session = true;
         }
@@ -222,7 +231,13 @@ pub fn show_right_panel(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     strip_ui.add_space(theme.space.s8);
-    if tab(&mut strip_ui, theme, *active == RightTab::Agent, "Agent") {
+    if tab(
+        &mut strip_ui,
+        theme,
+        *active == RightTab::Agent,
+        "ide.right.agent",
+        "Agent",
+    ) {
         *active = RightTab::Agent;
     }
     let heads_label = if sample_mode { "Heads · 2" } else { "Heads" };
@@ -230,6 +245,7 @@ pub fn show_right_panel(
         &mut strip_ui,
         theme,
         *active == RightTab::Heads,
+        "ide.right.heads",
         heads_label,
     ) {
         *active = RightTab::Heads;

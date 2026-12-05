@@ -142,6 +142,7 @@ fn small_button(
     agent_id: String,
     label: &str,
     off: Option<&str>,
+    protected: bool,
 ) -> egui::Response {
     let c = theme.colors;
     let enabled = off.is_none();
@@ -157,9 +158,12 @@ fn small_button(
         .corner_radius(CornerRadius::same(theme.radii.r7))
         .min_size(vec2(0.0, 24.0)),
     );
-    AgentControl::button(agent_id, label)
-        .enabled(enabled, off.unwrap_or_default())
-        .attach(ui, &response);
+    let control = AgentControl::button(agent_id, label).enabled(enabled, off.unwrap_or_default());
+    if protected {
+        control.protected().attach(ui, &response);
+    } else {
+        control.attach(ui, &response);
+    }
     response
 }
 
@@ -189,7 +193,7 @@ fn head_card(
     } else {
         c.border
     };
-    card_frame(theme, border, dimmed).show(ui, |ui| {
+    let card = card_frame(theme, border, dimmed).show(ui, |ui| {
         ui.set_width(ui.available_width().max(80.0));
         Frame::new()
             .fill(c.surface_2)
@@ -332,7 +336,16 @@ fn head_card(
                     (!running).then_some("the head is not running"),
                 )
             };
-            if small_button(ui, theme, interrupt_id, interrupt_label, interrupt_off).clicked() {
+            if small_button(
+                ui,
+                theme,
+                interrupt_id,
+                interrupt_label,
+                interrupt_off,
+                false,
+            )
+            .clicked()
+            {
                 if running {
                     actions.push(HeadsAction::Interrupt {
                         lead,
@@ -351,12 +364,13 @@ fn head_card(
                 format!("head.message:{hid}"),
                 "Message",
                 message_off,
+                false,
             )
             .clicked()
             {
                 head.message_open = !head.message_open;
             }
-            if small_button(ui, theme, format!("head.diff:{hid}"), "Diff", None).clicked() {
+            if small_button(ui, theme, format!("head.diff:{hid}"), "Diff", None, false).clicked() {
                 actions.push(HeadsAction::Diff {
                     lead,
                     head: head.row.id,
@@ -369,7 +383,15 @@ fn head_card(
                     .branch
                     .is_none()
                     .then_some("the head has no branch yet");
-                if small_button(ui, theme, format!("head.open:{hid}"), "Open ↗", open_off).clicked()
+                if small_button(
+                    ui,
+                    theme,
+                    format!("head.open:{hid}"),
+                    "Open ↗",
+                    open_off,
+                    true,
+                )
+                .clicked()
                 {
                     actions.push(HeadsAction::Open {
                         lead,
@@ -393,7 +415,14 @@ fn head_card(
                     response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
                 let can_send = !head.message_draft.trim().is_empty();
                 let send_off = (!can_send).then_some("type a message first");
-                let send = small_button(ui, theme, format!("head.send:{hid}"), "Send", send_off);
+                let send = small_button(
+                    ui,
+                    theme,
+                    format!("head.send:{hid}"),
+                    "Send",
+                    send_off,
+                    false,
+                );
                 if send.clicked() || (enter && can_send) {
                     actions.push(HeadsAction::Send {
                         lead,
@@ -407,6 +436,11 @@ fn head_card(
         }
         ui.add_space(7.0);
     });
+    AgentControl::row(
+        format!("head.row:{}", head.row.id.0),
+        head_display_name(&head.row),
+    )
+    .attach(ui, &card.response);
 }
 
 fn empty_panel(ui: &mut Ui, theme: &Theme, pair_on: bool) {

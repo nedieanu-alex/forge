@@ -16,6 +16,7 @@ use forge_term::{
 };
 
 use crate::agent::{AgentPort, PortCommandId, PortEvent, PortOperation, PortOutcome};
+use crate::drive::AgentControl;
 use crate::ide::dev::{self, DevButtonState, DevPromptAction};
 use crate::theme::{Theme, font_medium, font_regular};
 
@@ -108,6 +109,13 @@ impl TerminalTab {
 
     fn live_remote(&self) -> Option<TermId> {
         self.link.accepts_input()
+    }
+
+    fn agent_key(&self, index: usize) -> String {
+        match self.remote() {
+            Some(remote) => remote.0.to_string(),
+            None => format!("pending{index}"),
+        }
     }
 
     fn row_chars(&self, row: usize) -> Vec<char> {
@@ -419,36 +427,40 @@ impl TerminalView {
             } else {
                 theme.colors.text_muted
             };
-            if ui
-                .selectable_label(
-                    active,
-                    egui::RichText::new(label)
-                        .font(font_regular(theme.text.meta))
-                        .color(color),
-                )
-                .clicked()
-            {
+            let key = tab.agent_key(index);
+            let select = ui.selectable_label(
+                active,
+                egui::RichText::new(&label)
+                    .font(font_regular(theme.text.meta))
+                    .color(color),
+            );
+            AgentControl::tab(format!("terminal.tab:{key}"), &label)
+                .selected(active)
+                .attach(ui, &select);
+            if select.clicked() {
                 activate = Some(index);
             }
-            if ui
-                .button(
-                    egui::RichText::new("×")
-                        .font(font_regular(theme.text.meta))
-                        .color(color),
-                )
-                .clicked()
-            {
+            let close_button = ui.button(
+                egui::RichText::new("×")
+                    .font(font_regular(theme.text.meta))
+                    .color(color),
+            );
+            AgentControl::button(format!("terminal.close:{key}"), format!("Close {label}"))
+                .action("terminal.close")
+                .attach(ui, &close_button);
+            if close_button.clicked() {
                 close = Some(index);
             }
         }
-        if ui
-            .button(
-                egui::RichText::new("+")
-                    .font(font_medium(theme.text.meta))
-                    .color(theme.colors.text_muted),
-            )
-            .clicked()
-        {
+        let new_terminal = ui.button(
+            egui::RichText::new("+")
+                .font(font_medium(theme.text.meta))
+                .color(theme.colors.text_muted),
+        );
+        AgentControl::button("terminal.new", "New terminal")
+            .action("terminal.open")
+            .attach(ui, &new_terminal);
+        if new_terminal.clicked() {
             plus = true;
         }
         if let Some(index) = activate {
@@ -488,6 +500,13 @@ impl TerminalView {
             ui.scope_id().with("terminal-body"),
             Sense::click_and_drag(),
         );
+        let active_key = self
+            .tabs
+            .get(self.active)
+            .map(|tab| tab.agent_key(self.active))
+            .unwrap_or_default();
+        AgentControl::text_input(format!("terminal.view:{active_key}"), "Terminal")
+            .attach(ui, &response);
         if (response.clicked() || response.drag_started()) && !response.has_focus() {
             response.request_focus();
             // egui only accepts the Tab/arrow lock one frame after focus lands; run that frame
@@ -1011,6 +1030,7 @@ impl TerminalView {
             .rows
             .iter()
             .all(|row| row.runs.iter().all(|run| run.text.trim().is_empty()));
+        let key = tab.agent_key(self.active);
         let mut restart = false;
         match &tab.link {
             TerminalLink::Opening if empty => {
@@ -1027,7 +1047,7 @@ impl TerminalView {
                     Some(code) => format!("Process exited with code {code}"),
                     None => "Process exited".to_owned(),
                 };
-                if paint_exit_row(ui, theme, rect, &label) {
+                if paint_exit_row(ui, theme, rect, &label, &format!("terminal.restart:{key}")) {
                     restart = true;
                 }
             }
@@ -1043,6 +1063,8 @@ impl TerminalView {
             );
             let pill_response =
                 ui.interact(pill, ui.scope_id().with("terminal-latest"), Sense::click());
+            AgentControl::button(format!("terminal.latest:{key}"), "Latest output")
+                .attach(ui, &pill_response);
             ui.painter().rect(
                 pill,
                 CornerRadius::same(theme.radii.r8),
@@ -1085,7 +1107,7 @@ fn centered_line(ui: &mut Ui, theme: &Theme, rect: Rect, text: &str) {
     );
 }
 
-fn paint_exit_row(ui: &mut Ui, theme: &Theme, rect: Rect, label: &str) -> bool {
+fn paint_exit_row(ui: &mut Ui, theme: &Theme, rect: Rect, label: &str, id: &str) -> bool {
     let row = Rect::from_min_size(
         Pos2::new(rect.left(), rect.bottom() - theme.sizes.button),
         vec2(rect.width(), theme.sizes.button),
@@ -1108,6 +1130,7 @@ fn paint_exit_row(ui: &mut Ui, theme: &Theme, rect: Rect, label: &str) -> bool {
         ui.scope_id().with("terminal-restart"),
         Sense::click(),
     );
+    AgentControl::button(id, "Restart").attach(ui, &button_response);
     ui.painter().rect(
         button,
         CornerRadius::same(theme.radii.r6),

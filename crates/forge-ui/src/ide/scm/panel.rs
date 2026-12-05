@@ -10,6 +10,7 @@ use forge_core::ipc_repo::{
 
 use crate::agent::{AgentPort, PortCommandId, PortEvent, PortOperation, PortOutcome};
 use crate::drive::AgentControl;
+use crate::ide::agent_id::fnv_hex;
 use crate::ide::paint;
 use crate::ide::scm::branch_popup::{BranchAction, BranchPopupState, show_branch_popup};
 use crate::ide::scm::diff_view::{DiffAction, show_diff};
@@ -182,6 +183,10 @@ impl ScmPanel {
         self.diffs.insert((diff.path.clone(), diff.side), diff);
     }
 
+    pub fn open_branch_popup_for_test(&mut self) {
+        self.branch_popup.open = true;
+    }
+
     /// Start staging one hunk, exactly as the diff view's Stage button does.
     pub fn request_stage_hunk(&mut self, hunk: HunkRef, port: &mut dyn AgentPort) {
         let Some(project) = self.project else {
@@ -310,10 +315,14 @@ impl ScmPanel {
                     .font(font_semibold(theme.text.small))
                     .color(theme.colors.text),
             );
-            if let Some(branch) = self.branch_label()
-                && branch_button(ui, theme, &branch).clicked()
-            {
-                self.branch_popup.open = !self.branch_popup.open;
+            if let Some(branch) = self.branch_label() {
+                let button = branch_button(ui, theme, &branch);
+                AgentControl::button("scm.branch.menu", branch.as_str())
+                    .selected(self.branch_popup.open)
+                    .attach(ui, &button);
+                if button.clicked() {
+                    self.branch_popup.open = !self.branch_popup.open;
+                }
             }
         });
 
@@ -330,12 +339,13 @@ impl ScmPanel {
             }
         }
 
-        ui.add(
+        let message = ui.add(
             egui::TextEdit::multiline(&mut self.commit_message)
                 .hint_text("Commit message")
                 .desired_width(f32::INFINITY)
                 .desired_rows(3),
         );
+        AgentControl::text_input("scm.message", "Commit message").attach(ui, &message);
         let can_commit = self.commit_enabled();
         let commit_button = egui::Button::new(
             RichText::new("Commit")
@@ -354,8 +364,14 @@ impl ScmPanel {
         .stroke(Stroke::new(1.0, theme.colors.border_strong))
         .corner_radius(CornerRadius::same(theme.radii.r7))
         .min_size(vec2(0.0, theme.sizes.small_btn));
-        let commit_clicked = ui.add_enabled(can_commit, commit_button).clicked();
-        if commit_clicked && let Some(port) = port.as_deref_mut() {
+        let commit_response = ui.add_enabled(can_commit, commit_button);
+        AgentControl::button("scm.commit", "Commit")
+            .action("repo.commit")
+            .enabled(can_commit, "write a message and stage a change first")
+            .attach(ui, &commit_response);
+        if commit_response.clicked()
+            && let Some(port) = port.as_deref_mut()
+        {
             self.commit(port);
         }
 
@@ -688,12 +704,15 @@ impl ScmPanel {
                 ui.horizontal(|ui| {
                     let discard = ui.button("Discard");
                     AgentControl::button("scm.discard.confirm", "Discard")
+                        .action("repo.discard")
                         .protected()
                         .attach(ui, &discard);
                     if discard.clicked() {
                         confirm = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    let cancel_button = ui.button("Cancel");
+                    AgentControl::button("scm.discard.cancel", "Cancel").attach(ui, &cancel_button);
+                    if cancel_button.clicked() {
                         cancel = true;
                     }
                 });
@@ -847,6 +866,15 @@ fn show_file_row(
     let row_height = (theme.text.small * theme.text.line + theme.space.s6).round();
     let width = ui.available_width().max(1.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, row_height), Sense::click());
+    let hex = fnv_hex(entry.path.as_bytes());
+    let file_id = if staged_side {
+        format!("scm.file.staged:{hex}")
+    } else {
+        format!("scm.file:{hex}")
+    };
+    AgentControl::row(file_id, entry.path.as_str())
+        .selected(selected)
+        .attach(ui, &response);
     if selected {
         ui.painter().rect_filled(
             rect,
@@ -891,8 +919,15 @@ fn show_file_row(
             Pos2::new(button_x, rect.center().y - button_size / 2.0),
             vec2(button_size, button_size),
         );
-        if row_text_button(ui, theme, unstage, &format!("unstage-{}", entry.path), "−").clicked()
-        {
+        let unstage_response =
+            row_text_button(ui, theme, unstage, &format!("unstage-{}", entry.path), "−");
+        AgentControl::button(
+            format!("scm.unstage:{hex}"),
+            format!("Unstage {}", entry.path),
+        )
+        .action("repo.unstage")
+        .attach(ui, &unstage_response);
+        if unstage_response.clicked() {
             actions.push(RowAction::UnstageFile(entry.path.clone()));
         }
     } else {
@@ -900,7 +935,16 @@ fn show_file_row(
             Pos2::new(button_x, rect.center().y - button_size / 2.0),
             vec2(button_size, button_size),
         );
-        if row_discard_button(ui, theme, discard, &format!("discard-{}", entry.path)).clicked() {
+        let discard_response =
+            row_discard_button(ui, theme, discard, &format!("discard-{}", entry.path));
+        AgentControl::button(
+            format!("scm.discard:{hex}"),
+            format!("Discard changes in {}", entry.path),
+        )
+        .action("repo.discard")
+        .protected()
+        .attach(ui, &discard_response);
+        if discard_response.clicked() {
             actions.push(RowAction::DiscardFile(entry.path.clone()));
         }
         button_x -= button_size + theme.space.s2;
@@ -908,7 +952,12 @@ fn show_file_row(
             Pos2::new(button_x, rect.center().y - button_size / 2.0),
             vec2(button_size, button_size),
         );
-        if row_text_button(ui, theme, stage, &format!("stage-{}", entry.path), "+").clicked() {
+        let stage_response =
+            row_text_button(ui, theme, stage, &format!("stage-{}", entry.path), "+");
+        AgentControl::button(format!("scm.stage:{hex}"), format!("Stage {}", entry.path))
+            .action("repo.stage")
+            .attach(ui, &stage_response);
+        if stage_response.clicked() {
             actions.push(RowAction::StageFile(entry.path.clone()));
         }
     }

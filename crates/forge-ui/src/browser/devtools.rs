@@ -4,6 +4,7 @@ use egui::{RichText, Sense, Ui};
 use forge_core::browser::StepOutcome;
 
 use super::{BrowserPane, DevtoolsTab, clock_hms};
+use crate::drive::AgentControl;
 use crate::theme::{Theme, font_regular};
 
 pub fn show_devtools(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane) {
@@ -22,6 +23,9 @@ pub fn show_devtools(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane) {
                 )
                 .sense(Sense::click()),
             );
+            AgentControl::tab(format!("browser.devtools.{}", tab.slug()), tab.label())
+                .selected(active)
+                .attach(ui, &response);
             if active {
                 let rect = response.rect.expand2(egui::vec2(0.0, theme.space.s4));
                 ui.painter().hline(

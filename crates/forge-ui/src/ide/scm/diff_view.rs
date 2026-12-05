@@ -1,6 +1,7 @@
 use egui::{Rect, RichText, Sense, Ui, vec2};
 use forge_core::ipc_repo::{DiffSide, FileDiff, HunkRef};
 
+use crate::drive::AgentControl;
 use crate::ide::paint;
 use crate::theme::{Theme, font_medium};
 
@@ -20,11 +21,15 @@ fn hunk_ref(diff: &FileDiff, hash: &str) -> HunkRef {
     }
 }
 
-fn discard_button(ui: &mut Ui, theme: &Theme) -> bool {
+fn discard_button(ui: &mut Ui, theme: &Theme, hash: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(
         vec2(theme.sizes.sidebar_action, theme.sizes.sidebar_action),
         Sense::click(),
     );
+    AgentControl::button(format!("scm.hunk.discard:{hash}"), "Discard hunk")
+        .action("repo.discard")
+        .protected()
+        .attach(ui, &response);
     if response.hovered() {
         ui.painter().rect_filled(
             rect,
@@ -89,22 +94,30 @@ pub fn show_diff(ui: &mut Ui, theme: &Theme, diff: &FileDiff) -> Vec<DiffAction>
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if diff.side == DiffSide::Unstaged {
-                            if discard_button(ui, theme) {
+                            if discard_button(ui, theme, &hunk.hash) {
                                 actions.push(DiffAction::Discard(hunk_ref(diff, &hunk.hash)));
                             }
-                            if ui
-                                .small_button("Stage")
-                                .on_hover_text("Stage hunk")
-                                .clicked()
-                            {
+                            let stage = ui.small_button("Stage").on_hover_text("Stage hunk");
+                            AgentControl::button(
+                                format!("scm.hunk.stage:{}", hunk.hash),
+                                "Stage hunk",
+                            )
+                            .action("repo.stage")
+                            .attach(ui, &stage);
+                            if stage.clicked() {
                                 actions.push(DiffAction::Stage(hunk_ref(diff, &hunk.hash)));
                             }
-                        } else if ui
-                            .small_button("Unstage")
-                            .on_hover_text("Unstage hunk")
-                            .clicked()
-                        {
-                            actions.push(DiffAction::Unstage(hunk_ref(diff, &hunk.hash)));
+                        } else {
+                            let unstage = ui.small_button("Unstage").on_hover_text("Unstage hunk");
+                            AgentControl::button(
+                                format!("scm.hunk.unstage:{}", hunk.hash),
+                                "Unstage hunk",
+                            )
+                            .action("repo.unstage")
+                            .attach(ui, &unstage);
+                            if unstage.clicked() {
+                                actions.push(DiffAction::Unstage(hunk_ref(diff, &hunk.hash)));
+                            }
                         }
                     });
                 });

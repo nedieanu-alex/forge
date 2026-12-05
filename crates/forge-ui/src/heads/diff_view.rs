@@ -2,6 +2,7 @@ use egui::{Color32, RichText, Stroke, Ui};
 
 use forge_core::hydra::HeadDiff;
 
+use crate::drive::AgentControl;
 use crate::theme::{Theme, font_regular, font_semibold};
 
 #[derive(Clone, Debug)]
@@ -78,6 +79,8 @@ pub fn show_diff_view(ui: &mut Ui, theme: &Theme, view: &mut DiffViewState) -> b
             .fill(Color32::TRANSPARENT)
             .stroke(egui::Stroke::NONE),
         );
+        AgentControl::button(format!("head.diff.back:{}", view.diff.head.0), "Back")
+            .attach(ui, &back);
         if back.clicked() {
             close = true;
         }
@@ -167,6 +170,15 @@ pub fn show_diff_view(ui: &mut Ui, theme: &Theme, view: &mut DiffViewState) -> b
                     })
                     .response
                     .interact(egui::Sense::click());
+                AgentControl::row(
+                    format!(
+                        "head.diff.file:{}",
+                        crate::ide::agent_id::fnv_hex(file.path.as_bytes())
+                    ),
+                    file.path.as_str(),
+                )
+                .selected(active)
+                .attach(ui, &response);
                 if response.clicked() {
                     view.selected = index;
                 }
