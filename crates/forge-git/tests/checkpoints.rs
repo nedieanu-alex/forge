@@ -189,6 +189,50 @@ async fn rewind_takes_pre_rewind_ref() {
 }
 
 #[tokio::test]
+async fn delete_session_refs_removes_every_checkpoint_of_that_session_only() {
+    let repo = repo("delete-refs");
+    commit_file(&repo, "tracked.txt", "one");
+    let checkpoints = checkpointer(&repo);
+    for n in 0..3 {
+        std::fs::write(repo.join("tracked.txt"), format!("v{n}")).unwrap();
+        checkpoints.snapshot(&repo, SessionId(1), n).await.unwrap();
+    }
+    checkpoints.snapshot(&repo, SessionId(11), 0).await.unwrap();
+
+    checkpoints
+        .delete_session_refs(&repo, SessionId(1))
+        .await
+        .unwrap();
+
+    let left = git(
+        &repo,
+        &["for-each-ref", "--format=%(refname)", "refs/forge/"],
+    );
+    assert_eq!(left, "refs/forge/checkpoints/11/0");
+}
+
+#[tokio::test]
+async fn failed_ref_delete_removes_nothing() {
+    let repo = repo("delete-refs-locked");
+    commit_file(&repo, "tracked.txt", "one");
+    let checkpoints = checkpointer(&repo);
+    for n in 0..3 {
+        std::fs::write(repo.join("tracked.txt"), format!("v{n}")).unwrap();
+        checkpoints.snapshot(&repo, SessionId(5), n).await.unwrap();
+    }
+    let lock = repo.join(".git/refs/forge/checkpoints/5/2.lock");
+    std::fs::write(&lock, "").unwrap();
+
+    let result = checkpoints.delete_session_refs(&repo, SessionId(5)).await;
+    std::fs::remove_file(&lock).unwrap();
+
+    assert!(result.is_err());
+    for n in 0..3 {
+        assert!(ref_exists(&repo, &format!("refs/forge/checkpoints/5/{n}")));
+    }
+}
+
+#[tokio::test]
 async fn no_git_means_no_checkpoints() {
     let root = scratch("no-git");
     let folder = root.join("plain");

@@ -12,5 +12,5 @@ workspace = true
 [dependencies]
 forge-core.workspace = true
 forge-paths.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs"] }
 thiserror.workspace = true
