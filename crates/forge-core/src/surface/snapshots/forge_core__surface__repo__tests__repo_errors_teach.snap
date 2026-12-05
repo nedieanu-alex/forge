@@ -1,0 +1,19 @@
+---
+source: crates/forge-core/src/surface/repo.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+stale: the diff changed; read repo.diff again
+next: forge_read("repo.diff", {"path": "<the path>"})
+---
+busy: the git index is locked by another process; try again in a moment
+---
+busy: another session is writing in this project
+next: forge_wait(["session.turn.ended"], 55)
+---
+unavailable: this project folder is not a git repository
+next: run `git init` in your own shell, or ask the user
+---
+bad_input: working tree has uncommitted changes
+next: commit or discard the changes first; see forge_read("repo.status")
+---
+bad_input: not a valid Forge head branch: x
