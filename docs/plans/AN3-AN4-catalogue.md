@@ -919,3 +919,5 @@ Shared files touched by more than one slice, always in different waves: `surface
 | 5 | The primer grows to about 250 tokens on turns past the context threshold, and every turn with a ledger gets a one-line ledger summary (about 30 tokens). Accept? | Yes. |
 | 6 | `session.compact` starts a fresh engine conversation seeded from the ledger for every engine, instead of Claude's own `/compact` summary. Accept, and revisit after the benchmark? | Yes. |
 | 7 | Agents in Build turns may message, hand off to and fork other sessions of the same project, up to 8 times per turn, each visible as `[from session #N]`. Accept? | Yes. |
+
+**Answers (owner, 2026-12-05):** "I accept all seven recommended answers." Questions 1 to 7 are settled as the Recommended column says.
