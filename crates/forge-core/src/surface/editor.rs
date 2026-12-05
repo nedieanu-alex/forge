@@ -2,7 +2,7 @@ use std::path::{Component, Path};
 
 use serde_json::{Value, json};
 
-use super::catalogue::{int_param, unexpected_reply};
+use super::catalogue::{cut, int_param, unexpected_reply};
 use super::error::{SurfaceError, SurfaceErrorCode};
 use super::exposure::Exposure;
 use super::schema::{Prop, Schema, Ty};
@@ -17,6 +17,7 @@ pub const EDITOR_OPEN: &str = "editor.open";
 pub const EVENT_KIND: &str = "editor.open";
 pub const MAX_PATH_CHARS: u32 = 1024;
 pub const MAX_LINE: i64 = 10_000_000;
+const PATH_ECHO_CHARS: usize = 120;
 
 pub const EXPOSE_OPEN: Exposure = Exposure::Action(EDITOR_OPEN);
 
@@ -142,22 +143,29 @@ fn bind_open(input: &Value, ctx: &BindCtx) -> Result<Request, SurfaceError> {
     })
 }
 
-fn render_open(reply: Reply, ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_open(reply: Reply, input: &Value, ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
     let Reply::Editor {
         reply: EditorReply::Asked { event },
     } = reply
     else {
         return Err(unexpected_reply(EDITOR_OPEN));
     };
+    let mut file = input
+        .get("path")
+        .and_then(Value::as_str)
+        .and_then(|raw| project_relative(raw).ok())
+        .map_or_else(|| "the file".to_owned(), |path| cut(&path, PATH_ECHO_CHARS));
+    if let Some(line) = int_param(input, "line") {
+        file.push_str(&format!(":{line}"));
+    }
     let text = match ctx.only_project {
         Some(project) => format!(
-            "asked the Forge window to show the file (it opens when the window shows project {})",
+            "asked the Forge window to show {file} (it opens when the window shows project {})",
             project.0
         ),
-        None => {
-            "asked the Forge window to show the file (it opens when the window shows this project)"
-                .to_owned()
-        }
+        None => format!(
+            "asked the Forge window to show {file} (it opens when the window shows this project)"
+        ),
     };
     Ok(ActOutcome {
         text,
@@ -208,12 +216,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn open_renders_what_was_asked() {
-        let out = render_open(
+    fn asked(input: Value) -> ActOutcome {
+        render_open(
             Reply::Editor {
                 reply: EditorReply::Asked { event: EventSeq(7) },
             },
+            &input,
             &RenderCtx {
                 now_ms: 0,
                 rev: 0,
@@ -221,8 +229,25 @@ mod tests {
                 caller: None,
             },
         )
-        .unwrap();
-        assert!(out.text.contains("project 3"), "{}", out.text);
+        .unwrap()
+    }
+
+    #[test]
+    fn open_renders_what_was_asked() {
+        let out = asked(json!({"path": "crates/forge-ui/src/sessions.rs", "line": 507}));
+        assert_eq!(
+            out.text,
+            "asked the Forge window to show crates/forge-ui/src/sessions.rs:507 (it opens when the window shows project 3)"
+        );
         assert_eq!(out.data, json!({"asked": true, "event": 7}));
+    }
+
+    #[test]
+    fn open_echo_of_a_long_multi_line_path_is_cut_and_one_lined() {
+        let long = format!("src/{}\nnext.rs", "a".repeat(400));
+        let out = asked(json!({"path": long}));
+        assert!(!out.text.contains('\n'), "{}", out.text);
+        assert!(out.text.contains("a… (it opens"), "{}", out.text);
+        assert!(out.text.chars().count() < 240, "{}", out.text);
     }
 }

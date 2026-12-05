@@ -241,7 +241,11 @@ fn render_tabs(reply: Reply, params: &Value, ctx: &RenderCtx) -> Result<ReadOutc
     })
 }
 
-fn render_tab_close(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_tab_close(
+    reply: Reply,
+    input: &Value,
+    _ctx: &RenderCtx,
+) -> Result<ActOutcome, SurfaceError> {
     let Reply::Browser { reply } = reply else {
         return Err(unexpected_reply(BROWSER_TAB_CLOSE));
     };
@@ -249,7 +253,10 @@ fn render_tab_close(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, Surfac
         BrowserServiceReply::Admin {
             reply: BrowserAdminReply::Ok,
         } => Ok(ActOutcome {
-            text: "closed your browser tab".to_owned(),
+            text: input.get("tab").and_then(Value::as_i64).map_or_else(
+                || "closed your browser tab".to_owned(),
+                |tab| format!("closed your browser tab {tab}"),
+            ),
             data: json!({"closed": true}),
             undo: None,
         }),
@@ -377,11 +384,13 @@ mod tests {
                     }),
                 },
             },
+            &json!({"tab": 4}),
             &ctx(None),
         );
-        let no_window = render(failed(BrowserError::NoWindow), &ctx(None));
-        let stopped = render(failed(BrowserError::Stopped), &ctx(None));
-        let wrong = render(Reply::Pong, &ctx(None));
+        let input = json!({"tab": 4});
+        let no_window = render(failed(BrowserError::NoWindow), &input, &ctx(None));
+        let stopped = render(failed(BrowserError::Stopped), &input, &ctx(None));
+        let wrong = render(Reply::Pong, &input, &ctx(None));
         assert_eq!(wrong.map_err(|e| e.code), Err(SurfaceErrorCode::Internal));
         let lines: Vec<String> = [closed, no_window, stopped]
             .into_iter()

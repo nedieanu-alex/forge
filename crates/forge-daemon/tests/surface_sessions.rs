@@ -72,7 +72,10 @@ async fn agent_sends_to_a_session_waits_and_reads_its_transcript() {
         .unwrap();
     let started = TurnId(sent["data"]["turn"].as_i64().unwrap());
     assert!(
-        text(&sent).starts_with(&format!("sent · turn #{} started\nwatch: ", started.0)),
+        text(&sent).starts_with(&format!(
+            "sent to session #{} · turn #{} started\nwatch: ",
+            other.0, started.0
+        )),
         "{}",
         text(&sent)
     );
@@ -189,7 +192,7 @@ async fn rename_and_interrupt_through_tools() {
         .act(Some(&cap), "session.interrupt", json!({"session": other.0}))
         .await
         .unwrap();
-    assert!(text(&stopped).starts_with("asked the turn to stop"));
+    assert!(text(&stopped).starts_with(&format!("asked the turn of session #{} to stop", other.0)));
     until_idle(&h, other).await;
     let transcript = transcript_until(&h, &cap, other, "interrupted").await;
     assert!(
@@ -259,7 +262,10 @@ async fn delete_and_rewind_need_approval_for_agents_and_work_for_people() {
         .unwrap();
     assert_eq!(
         text(&deleted),
-        "deleted the session, its turns and its browser profile"
+        format!(
+            "deleted session #{}, its turns and its browser profile",
+            other.0
+        )
     );
     assert!(
         !h.client

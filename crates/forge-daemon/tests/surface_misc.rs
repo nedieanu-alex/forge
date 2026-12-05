@@ -508,7 +508,10 @@ async fn browser_tabs_list_owner_and_close_only_own_tab() {
         .act(&cap_a, "browser.tab.close", json!({"tab": tab_a.0}))
         .await
         .expect("an agent closes its own tab");
-    assert_eq!(closed["text"], "closed your browser tab");
+    assert_eq!(
+        closed["text"],
+        format!("closed your browser tab {}", tab_a.0)
+    );
     let after = rig.read(&cap_a, "browser.tabs", json!({})).await.unwrap();
     assert_eq!(after["data"]["total"], 2);
     assert!(

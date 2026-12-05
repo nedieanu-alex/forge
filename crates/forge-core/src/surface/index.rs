@@ -219,7 +219,11 @@ fn render_status(
     })
 }
 
-fn render_refresh(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_refresh(
+    reply: Reply,
+    _input: &Value,
+    _ctx: &RenderCtx,
+) -> Result<ActOutcome, SurfaceError> {
     let Reply::Index { reply } = reply else {
         return Err(unexpected_reply(INDEX_REFRESH));
     };
@@ -365,7 +369,7 @@ mod tests {
 
     #[test]
     fn index_refresh_renders_and_teaches_when_not_installed() {
-        let render = ACTIONS[0].render;
+        let render = |reply: Reply, ctx: &RenderCtx| (ACTIONS[0].render)(reply, &json!({}), ctx);
         let started = render(
             Reply::Index {
                 reply: IndexResponse {

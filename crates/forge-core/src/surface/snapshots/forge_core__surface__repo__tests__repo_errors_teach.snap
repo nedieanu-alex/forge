@@ -3,7 +3,7 @@ source: crates/forge-core/src/surface/repo.rs
 expression: "texts.join(\"\\n---\\n\")"
 ---
 stale: the diff changed; read repo.diff again
-next: forge_read("repo.diff", {"path": "<the path>"})
+next: forge_read("repo.diff", {"path": "src/lib.rs"})
 ---
 busy: the git index is locked by another process; try again in a moment
 ---

@@ -41,6 +41,8 @@ pub const LATER: &[&str] = &[];
 const CAP: usize = super::sessions::TEXT_CAP_BYTES;
 const LINE_CHARS: usize = 160;
 const MAX_LISTED_HUNK_IDS: usize = 12;
+const PATH_ECHO_CHARS: usize = 120;
+const SUBJECT_ECHO_CHARS: usize = 60;
 
 const PATH: Prop = Prop {
     name: "path",
@@ -427,12 +429,27 @@ fn bind_branch_switch(input: &Value, ctx: &BindCtx) -> Result<Request, SurfaceEr
     }))
 }
 
-fn teach(err: RepoError) -> SurfaceError {
+fn asked_path(input: &Value) -> Option<String> {
+    clean_path(input).ok()
+}
+
+fn diff_call(path: &str, staged: bool) -> String {
+    let side = if staged { r#", "staged": true"# } else { "" };
+    format!(
+        "forge_read(\"{REPO_DIFF}\", {{\"path\": {}{side}}})",
+        json!(path)
+    )
+}
+
+fn teach(err: RepoError, id: &str, input: &Value) -> SurfaceError {
     let (code, message, next) = match err {
         RepoError::Stale => (
             SurfaceErrorCode::Stale,
             "the diff changed; read repo.diff again".to_owned(),
-            Some(r#"forge_read("repo.diff", {"path": "<the path>"})"#.to_owned()),
+            Some(asked_path(input).map_or_else(
+                || format!("forge_read(\"{REPO_STATUS}\")"),
+                |path| diff_call(&path, id == REPO_UNSTAGE),
+            )),
         ),
         RepoError::IndexLocked => (
             SurfaceErrorCode::Busy,
@@ -465,11 +482,11 @@ fn teach(err: RepoError) -> SurfaceError {
     }
 }
 
-fn outcome(reply: Reply, id: &str) -> Result<RepoOutcome, SurfaceError> {
+fn outcome(reply: Reply, id: &str, input: &Value) -> Result<RepoOutcome, SurfaceError> {
     let Reply::Repo(reply) = reply else {
         return Err(unexpected_reply(id));
     };
-    reply.result.map_err(teach)
+    reply.result.map_err(|err| teach(err, id, input))
 }
 
 fn state_letter(state: StatusState) -> char {
@@ -512,7 +529,7 @@ fn render_status(
     params: &Value,
     ctx: &RenderCtx,
 ) -> Result<ReadOutcome, SurfaceError> {
-    let RepoOutcome::Status(status) = outcome(reply, REPO_STATUS)? else {
+    let RepoOutcome::Status(status) = outcome(reply, REPO_STATUS, params)? else {
         return Err(unexpected_reply(REPO_STATUS));
     };
     let mut head = REPO_STATUS.to_owned();
@@ -584,7 +601,7 @@ fn render_status(
 }
 
 fn render_diff(reply: Reply, params: &Value, ctx: &RenderCtx) -> Result<ReadOutcome, SurfaceError> {
-    let RepoOutcome::Diff(diff) = outcome(reply, REPO_DIFF)? else {
+    let RepoOutcome::Diff(diff) = outcome(reply, REPO_DIFF, params)? else {
         return Err(unexpected_reply(REPO_DIFF));
     };
     let (side, verb, act) = match diff.side {
@@ -673,7 +690,7 @@ fn render_branches(
     params: &Value,
     ctx: &RenderCtx,
 ) -> Result<ReadOutcome, SurfaceError> {
-    let RepoOutcome::Branches(list) = outcome(reply, REPO_BRANCHES)? else {
+    let RepoOutcome::Branches(list) = outcome(reply, REPO_BRANCHES, params)? else {
         return Err(unexpected_reply(REPO_BRANCHES));
     };
     let mut text = REPO_BRANCHES.to_owned();
@@ -712,8 +729,8 @@ fn render_branches(
     Ok(finish(text, data, params, ctx))
 }
 
-fn change(reply: Reply, id: &str) -> Result<ChangeOutcome, SurfaceError> {
-    match outcome(reply, id)? {
+fn change(reply: Reply, id: &str, input: &Value) -> Result<ChangeOutcome, SurfaceError> {
+    match outcome(reply, id, input)? {
         RepoOutcome::Changed(done) => Ok(done),
         RepoOutcome::Blob { .. }
         | RepoOutcome::Status(_)
@@ -725,56 +742,96 @@ fn change(reply: Reply, id: &str) -> Result<ChangeOutcome, SurfaceError> {
     }
 }
 
-fn render_stage(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
-    let done = change(reply, REPO_STAGE)?;
-    let (text, undo) = if done.changed {
-        (
-            "staged",
-            Some(format!(
-                "forge_do(\"{REPO_UNSTAGE}\", {{\"path\": \"<the same path>\"}}); for one hunk read repo.diff with staged=true for its id"
-            )),
+fn what_changed(input: &Value) -> (String, Option<String>) {
+    let path = asked_path(input).unwrap_or_default();
+    let shown = cut(&path, PATH_ECHO_CHARS);
+    let hunk = hunk_id(input).ok().flatten();
+    let what = match &hunk {
+        Some(hash) => format!("hunk {} of {shown}", short_hunk(hash)),
+        None => shown,
+    };
+    (what, hunk)
+}
+
+fn short_hunk(hash: &str) -> String {
+    hash.chars().take(8).collect()
+}
+
+fn path_undo(act: &str, input: &Value, staged: bool, hunk: bool) -> String {
+    let path = asked_path(input).unwrap_or_default();
+    let whole = format!("forge_do(\"{act}\", {{\"path\": {}}})", json!(path));
+    if hunk {
+        let side = if staged { "staged" } else { "unstaged" };
+        format!(
+            "{whole} reverts the whole file; for this hunk alone add \"hunk\" with its {side}-side id from {}",
+            diff_call(&path, staged)
         )
     } else {
-        ("nothing to stage: already staged", None)
+        whole
+    }
+}
+
+fn render_stage(reply: Reply, input: &Value, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+    let done = change(reply, REPO_STAGE, input)?;
+    let (what, hunk) = what_changed(input);
+    let (text, undo) = if done.changed {
+        (
+            format!("staged {what}"),
+            Some(path_undo(REPO_UNSTAGE, input, true, hunk.is_some())),
+        )
+    } else {
+        (format!("nothing to stage in {what}: already staged"), None)
     };
     Ok(ActOutcome {
-        text: text.to_owned(),
+        text,
         data: json!({"changed": done.changed}),
         undo,
     })
 }
 
-fn render_unstage(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
-    let done = change(reply, REPO_UNSTAGE)?;
+fn render_unstage(
+    reply: Reply,
+    input: &Value,
+    _ctx: &RenderCtx,
+) -> Result<ActOutcome, SurfaceError> {
+    let done = change(reply, REPO_UNSTAGE, input)?;
+    let (what, hunk) = what_changed(input);
     let (text, undo) = if done.changed {
         (
-            "unstaged",
-            Some(format!(
-                "forge_do(\"{REPO_STAGE}\", {{\"path\": \"<the same path>\"}}); for one hunk read repo.diff for its id"
-            )),
+            format!("unstaged {what}"),
+            Some(path_undo(REPO_STAGE, input, false, hunk.is_some())),
         )
     } else {
-        ("nothing to unstage: nothing was staged", None)
+        (
+            format!("nothing to unstage in {what}: nothing was staged"),
+            None,
+        )
     };
     Ok(ActOutcome {
-        text: text.to_owned(),
+        text,
         data: json!({"changed": done.changed}),
         undo,
     })
 }
 
-fn render_discard(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
-    let done = change(reply, REPO_DISCARD)?;
+fn render_discard(
+    reply: Reply,
+    input: &Value,
+    _ctx: &RenderCtx,
+) -> Result<ActOutcome, SurfaceError> {
+    let done = change(reply, REPO_DISCARD, input)?;
+    let (what, _) = what_changed(input);
     let text = match (&done.safety_ref, done.changed) {
-        (Some(safety), true) => format!("discarded; safety ref {safety}"),
-        (None, true) => "discarded".to_owned(),
-        (_, false) => "nothing to discard".to_owned(),
+        (Some(safety), true) => format!("discarded {what}; safety ref {safety}"),
+        (None, true) => format!("discarded {what}"),
+        (_, false) => format!("nothing to discard in {what}"),
     };
+    let path = asked_path(input).unwrap_or_default();
     let undo = done
         .safety_ref
         .as_ref()
         .filter(|_| done.changed)
-        .map(|safety| format!("git restore --source={safety} -- <the same path>"));
+        .map(|safety| format!("git restore --source={safety} -- {}", json!(path)));
     Ok(ActOutcome {
         text,
         data: json!({"changed": done.changed, "safety_ref": done.safety_ref}),
@@ -782,34 +839,58 @@ fn render_discard(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceE
     })
 }
 
-fn render_commit(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
-    let RepoOutcome::Committed { oid } = outcome(reply, REPO_COMMIT)? else {
+fn render_commit(
+    reply: Reply,
+    input: &Value,
+    _ctx: &RenderCtx,
+) -> Result<ActOutcome, SurfaceError> {
+    let RepoOutcome::Committed { oid } = outcome(reply, REPO_COMMIT, input)? else {
         return Err(unexpected_reply(REPO_COMMIT));
     };
+    let subject = input
+        .get("message")
+        .and_then(Value::as_str)
+        .and_then(|message| message.trim().lines().next())
+        .map(|line| cut(line, SUBJECT_ECHO_CHARS))
+        .unwrap_or_default();
     Ok(ActOutcome {
-        text: format!("committed {}", short_oid(&oid)),
+        text: format!("committed {} \"{subject}\"", short_oid(&oid)),
         data: json!({"commit": oid}),
         undo: None,
     })
 }
 
-fn render_branch_create(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
-    let RepoOutcome::BranchCreated = outcome(reply, REPO_BRANCH_CREATE)? else {
+fn render_branch_create(
+    reply: Reply,
+    input: &Value,
+    _ctx: &RenderCtx,
+) -> Result<ActOutcome, SurfaceError> {
+    let RepoOutcome::BranchCreated = outcome(reply, REPO_BRANCH_CREATE, input)? else {
         return Err(unexpected_reply(REPO_BRANCH_CREATE));
     };
+    let name = name_param(input, "").unwrap_or_default();
     Ok(ActOutcome {
-        text: format!("created the branch at HEAD; switch to it with {REPO_BRANCH_SWITCH}"),
+        text: format!(
+            "created branch {} at HEAD; switch to it: forge_do(\"{REPO_BRANCH_SWITCH}\", {{\"name\": {}}})",
+            cut(&name, PATH_ECHO_CHARS),
+            json!(name)
+        ),
         data: json!({"created": true}),
         undo: None,
     })
 }
 
-fn render_branch_switch(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
-    let RepoOutcome::BranchSwitched = outcome(reply, REPO_BRANCH_SWITCH)? else {
+fn render_branch_switch(
+    reply: Reply,
+    input: &Value,
+    _ctx: &RenderCtx,
+) -> Result<ActOutcome, SurfaceError> {
+    let RepoOutcome::BranchSwitched = outcome(reply, REPO_BRANCH_SWITCH, input)? else {
         return Err(unexpected_reply(REPO_BRANCH_SWITCH));
     };
+    let name = name_param(input, "").unwrap_or_default();
     Ok(ActOutcome {
-        text: "switched branch".to_owned(),
+        text: format!("switched to branch {}", cut(&name, PATH_ECHO_CHARS)),
         data: json!({"switched": true}),
         undo: None,
     })
@@ -1121,26 +1202,99 @@ mod tests {
             changed: true,
             safety_ref: None,
         }));
-        let out = (action(REPO_STAGE).render)(done, &render_ctx()).expect("render");
-        assert_eq!(out.text, "staged");
+        let input = json!({"path": "src/lib.rs", "hunk": HASH});
+        let out = (action(REPO_STAGE).render)(done.clone(), &input, &render_ctx()).expect("render");
+        assert_eq!(out.text, "staged hunk 3f2a9c0d of src/lib.rs");
         let undo = out.undo.expect("undo");
-        assert!(undo.contains("repo.unstage"), "{undo}");
-        assert!(undo.contains("staged=true"), "{undo}");
+        assert_eq!(
+            undo,
+            r#"forge_do("repo.unstage", {"path": "src/lib.rs"}) reverts the whole file; for this hunk alone add "hunk" with its staged-side id from forge_read("repo.diff", {"path": "src/lib.rs", "staged": true})"#
+        );
+
+        let file = json!({"path": "src\\lib.rs"});
+        let out = (action(REPO_STAGE).render)(done, &file, &render_ctx()).expect("render");
+        assert_eq!(out.text, "staged src/lib.rs");
+        assert_eq!(
+            out.undo.as_deref(),
+            Some(r#"forge_do("repo.unstage", {"path": "src/lib.rs"})"#)
+        );
 
         let noop = ok(RepoOutcome::Changed(ChangeOutcome {
             changed: false,
             safety_ref: None,
         }));
-        let out = (action(REPO_STAGE).render)(noop, &render_ctx()).expect("render");
+        let out = (action(REPO_STAGE).render)(noop, &file, &render_ctx()).expect("render");
         assert_eq!(out.undo, None);
 
         let discarded = ok(RepoOutcome::Changed(ChangeOutcome {
             changed: true,
             safety_ref: Some("refs/forge/safety/1".into()),
         }));
-        let out = (action(REPO_DISCARD).render)(discarded, &render_ctx()).expect("render");
-        assert_eq!(out.text, "discarded; safety ref refs/forge/safety/1");
-        assert!(out.undo.is_some_and(|u| u.contains("refs/forge/safety/1")));
+        let out = (action(REPO_DISCARD).render)(discarded, &file, &render_ctx()).expect("render");
+        assert_eq!(
+            out.text,
+            "discarded src/lib.rs; safety ref refs/forge/safety/1"
+        );
+        assert_eq!(
+            out.undo.as_deref(),
+            Some(r#"git restore --source=refs/forge/safety/1 -- "src/lib.rs""#)
+        );
+    }
+
+    #[test]
+    fn repo_replies_echo_the_asked_values_cut_and_one_lined() {
+        let done = ok(RepoOutcome::Changed(ChangeOutcome {
+            changed: true,
+            safety_ref: None,
+        }));
+        let long = format!("dir/{}\nline two.rs", "x".repeat(400));
+        let out = (action(REPO_UNSTAGE).render)(done, &json!({"path": long}), &render_ctx())
+            .expect("render");
+        assert!(!out.text.contains('\n'), "{}", out.text);
+        assert!(out.text.starts_with("unstaged dir/xxx"), "{}", out.text);
+        assert!(out.text.ends_with('…'), "{}", out.text);
+        assert!(out.text.chars().count() <= 130, "{}", out.text);
+        let undo = out.undo.expect("undo");
+        assert!(!undo.contains('\n'), "{undo}");
+        assert!(undo.contains(r"\nline two.rs"), "{undo}");
+
+        let committed = ok(RepoOutcome::Committed {
+            oid: "1a2b3c4d5e6f".into(),
+        });
+        let message = format!("Fix the tab strip {}\n\nbody secret text", "y".repeat(200));
+        let out =
+            (action(REPO_COMMIT).render)(committed, &json!({"message": message}), &render_ctx())
+                .expect("render");
+        assert!(
+            out.text
+                .starts_with("committed 1a2b3c4 \"Fix the tab strip yyy"),
+            "{}",
+            out.text
+        );
+        assert!(!out.text.contains("body secret"), "{}", out.text);
+        assert!(out.text.chars().count() <= 90, "{}", out.text);
+
+        let stale = (action(REPO_STAGE).render)(
+            failed(RepoError::Stale),
+            &json!({"path": "src/lib.rs"}),
+            &render_ctx(),
+        )
+        .expect_err("stale");
+        assert_eq!(
+            stale.next.as_deref(),
+            Some(r#"forge_read("repo.diff", {"path": "src/lib.rs"})"#)
+        );
+
+        let created = (action(REPO_BRANCH_CREATE).render)(
+            ok(RepoOutcome::BranchCreated),
+            &json!({"name": "fix/tab-strip"}),
+            &render_ctx(),
+        )
+        .expect("render");
+        assert_eq!(
+            created.text,
+            r#"created branch fix/tab-strip at HEAD; switch to it: forge_do("repo.branch.switch", {"name": "fix/tab-strip"})"#
+        );
     }
 
     #[test]
@@ -1156,8 +1310,12 @@ mod tests {
         let texts: Vec<String> = errors
             .into_iter()
             .map(|err| {
-                (action(REPO_STAGE).render)(failed(err), &render_ctx())
-                    .map_or_else(|e| e.to_text(), |o| o.text)
+                (action(REPO_STAGE).render)(
+                    failed(err),
+                    &json!({"path": "src/lib.rs"}),
+                    &render_ctx(),
+                )
+                .map_or_else(|e| e.to_text(), |o| o.text)
             })
             .collect();
         insta::assert_snapshot!(texts.join("\n---\n"));
@@ -1165,10 +1323,13 @@ mod tests {
 
     #[test]
     fn wrong_replies_are_internal_errors() {
-        let err = (action(REPO_COMMIT).render)(Reply::Pong, &render_ctx()).expect_err("wrong");
+        let input = json!({"message": "x"});
+        let err =
+            (action(REPO_COMMIT).render)(Reply::Pong, &input, &render_ctx()).expect_err("wrong");
         assert_eq!(err.code, SurfaceErrorCode::Internal);
-        let err = (action(REPO_COMMIT).render)(ok(RepoOutcome::BranchCreated), &render_ctx())
-            .expect_err("wrong");
+        let err =
+            (action(REPO_COMMIT).render)(ok(RepoOutcome::BranchCreated), &input, &render_ctx())
+                .expect_err("wrong");
         assert_eq!(err.code, SurfaceErrorCode::Internal);
     }
 }

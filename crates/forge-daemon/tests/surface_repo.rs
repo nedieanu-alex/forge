@@ -121,7 +121,7 @@ async fn agent_stages_two_named_hunks_and_commits() {
             )
             .await
             .unwrap();
-        assert_eq!(text(&out), "staged");
+        assert_eq!(text(&out), format!("staged hunk {} of a.txt", &id[..8]));
     }
     let status = h.read(Some(&cap), "repo.status", json!({})).await.unwrap();
     assert!(text(&status).contains("\nM. a.txt"), "{}", text(&status));
@@ -136,7 +136,11 @@ async fn agent_stages_two_named_hunks_and_commits() {
         .await
         .unwrap();
     assert!(text(&out).starts_with("committed "), "{}", text(&out));
-    assert_eq!(text(&out).len(), "committed ".len() + 7);
+    assert_eq!(
+        text(&out).len(),
+        "committed ".len() + 7 + " \"two hunks\"".len()
+    );
+    assert!(text(&out).ends_with(" \"two hunks\""), "{}", text(&out));
 
     assert_eq!(
         git(&root, &["status", "--porcelain"]).trim(),
@@ -173,7 +177,10 @@ async fn stage_with_a_changed_diff_is_stale() {
         .unwrap_err();
     assert_eq!(err.code, SurfaceErrorCode::Stale);
     assert!(err.message.contains("read repo.diff again"), "{err}");
-    assert!(err.next.as_deref().is_some_and(|n| n.contains("repo.diff")));
+    assert_eq!(
+        err.next.as_deref(),
+        Some(r#"forge_read("repo.diff", {"path": "a.txt"})"#)
+    );
     assert_eq!(git(&root, &["diff", "--cached", "--name-only"]).trim(), "");
     h.finish(&[held]).await;
 }
@@ -202,8 +209,14 @@ async fn stage_answers_with_an_unstage_undo() {
     let undo = staged
         .undo
         .expect("a stage that changed something has an undo");
-    assert!(undo.contains("repo.unstage"), "{undo}");
-    assert!(undo.contains("staged=true"), "{undo}");
+    assert!(
+        undo.starts_with(r#"forge_do("repo.unstage", {"path": "a.txt"})"#),
+        "{undo}"
+    );
+    assert!(
+        undo.ends_with(r#"forge_read("repo.diff", {"path": "a.txt", "staged": true})"#),
+        "{undo}"
+    );
     assert_eq!(
         git(&root, &["diff", "--cached", "--name-only"]).trim(),
         "a.txt"
@@ -234,7 +247,10 @@ async fn stage_answers_with_an_unstage_undo() {
         )
         .await
         .unwrap();
-    assert_eq!(text(&out), "unstaged");
+    assert_eq!(
+        text(&out),
+        format!("unstaged hunk {} of a.txt", &staged_ids[0][..8])
+    );
     assert_eq!(git(&root, &["diff", "--cached", "--name-only"]).trim(), "");
     assert_eq!(git(&root, &["status", "--porcelain"]).trim(), "M a.txt");
     h.finish(&[held]).await;
@@ -279,7 +295,7 @@ async fn discard_needs_approval_and_names_the_window_path() {
         )
         .await
         .unwrap();
-    assert!(text(&out).starts_with("discarded"), "{}", text(&out));
+    assert!(text(&out).starts_with("discarded a.txt"), "{}", text(&out));
     assert_eq!(
         std::fs::read_to_string(root.join("a.txt"))
             .unwrap()
@@ -302,7 +318,7 @@ async fn branch_create_and_switch_refused_when_dirty() {
         )
         .await
         .unwrap();
-    assert!(text(&created).starts_with("created the branch at HEAD"));
+    assert!(text(&created).starts_with("created branch feature/x at HEAD"));
     let branches = h
         .read(Some(&cap), "repo.branches", json!({}))
         .await
@@ -341,7 +357,7 @@ async fn branch_create_and_switch_refused_when_dirty() {
         )
         .await
         .unwrap();
-    assert_eq!(text(&out), "switched branch");
+    assert_eq!(text(&out), "switched to branch feature/x");
     assert_eq!(
         git(&root, &["branch", "--show-current"]).trim(),
         "feature/x"

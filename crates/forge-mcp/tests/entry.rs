@@ -273,7 +273,20 @@ async fn forge_do_unknown_action_suggests_the_nearest() {
     )
     .await;
     assert!(error);
-    insta::assert_snapshot!(text);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(
+        lines[0], "error unknown_action · no action `sesion.create`",
+        "{text}"
+    );
+    let valid: Vec<&str> = lines[1]
+        .strip_prefix("valid: ")
+        .unwrap_or_else(|| panic!("{text}"))
+        .split(", ")
+        .collect();
+    assert!(valid.contains(&"session.create"), "{text}");
+    assert!(valid.len() <= 3, "{text}");
+    assert_eq!(lines[2], "next: call forge_find to list ids", "{text}");
 }
 
 #[tokio::test]

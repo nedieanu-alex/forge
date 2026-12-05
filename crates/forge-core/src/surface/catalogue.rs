@@ -322,6 +322,13 @@ pub(crate) fn cut(text: &str, max_chars: usize) -> String {
     short
 }
 
+pub(crate) fn echo(input: &Value, name: &str, max_chars: usize) -> Option<String> {
+    input
+        .get(name)
+        .and_then(Value::as_str)
+        .map(|text| cut(text.trim(), max_chars))
+}
+
 pub(crate) fn age(now_ms: UnixMs, then_ms: UnixMs) -> String {
     let secs = now_ms.saturating_sub(then_ms).max(0) / 1000;
     match secs {

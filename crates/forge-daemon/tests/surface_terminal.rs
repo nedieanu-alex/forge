@@ -138,11 +138,13 @@ async fn agent_runs_a_command_waits_for_exit_and_reads_the_last_error_line() {
     };
     let (exited, (started, id)) = tokio::join!(waiting, running);
 
+    let first = started["text"].as_str().unwrap().lines().next().unwrap();
     assert!(
-        started["text"].as_str().unwrap().contains(&format!(
-            "terminal #{} running a task the user can see",
-            id.0
-        )),
+        first.starts_with(&format!("terminal #{} running \"", id.0)),
+        "{started}"
+    );
+    assert!(
+        first.ends_with("\" in the project folder, where the user can see it"),
         "{started}"
     );
     assert_eq!(
