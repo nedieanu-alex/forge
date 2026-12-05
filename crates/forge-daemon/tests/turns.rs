@@ -224,6 +224,7 @@ struct ControlledStore {
     delete_entered: Option<std::sync::mpsc::Sender<()>>,
     delete_release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     turn_started_delay: Option<Duration>,
+    turn_tail_delay: Option<Duration>,
 }
 
 impl ControlledStore {
@@ -233,6 +234,7 @@ impl ControlledStore {
             delete_entered: None,
             delete_release: Mutex::new(None),
             turn_started_delay: None,
+            turn_tail_delay: None,
         }
     }
 
@@ -250,6 +252,7 @@ impl ControlledStore {
             delete_entered: Some(entered_tx),
             delete_release: Mutex::new(Some(release_rx)),
             turn_started_delay: None,
+            turn_tail_delay: None,
         };
         (store, entered_rx, release_tx)
     }
@@ -257,6 +260,13 @@ impl ControlledStore {
     fn delaying_turn_started(inner: SqliteStore, delay: Duration) -> Self {
         ControlledStore {
             turn_started_delay: Some(delay),
+            ..Self::plain(inner)
+        }
+    }
+
+    fn delaying_turn_tail(inner: SqliteStore, delay: Duration) -> Self {
+        ControlledStore {
+            turn_tail_delay: Some(delay),
             ..Self::plain(inner)
         }
     }
@@ -275,6 +285,12 @@ impl Store for ControlledStore {
         let stored = self.inner.append_event(event, at_ms)?;
         if event.kind == "turn.started"
             && let Some(delay) = self.turn_started_delay
+        {
+            std::thread::sleep(delay);
+        }
+        if event.kind == "checkpoint.created"
+            && event.payload["n"].as_u64().is_some_and(|n| n > 0)
+            && let Some(delay) = self.turn_tail_delay
         {
             std::thread::sleep(delay);
         }
@@ -1032,6 +1048,33 @@ async fn resume_token_is_reused_next_turn() {
         requests[1].1.resume.as_ref().map(ResumeToken::as_str),
         Some("resume-1")
     );
+    h.daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn next_turn_started_on_turn_ended_is_not_refused_as_busy() {
+    let driver = Arc::new(FakeDriver::new(Behavior::Complete));
+    let data = data_dir("turns-tail-store");
+    let inner = SqliteStore::open(&data.db_path()).expect("sqlite store");
+    let controlled = ControlledStore::delaying_turn_tail(inner, Duration::from_millis(300));
+    let store: Arc<dyn Store> = Arc::new(controlled);
+    let mut h = harness_with_store("tail", driver, store).await;
+    h.client
+        .subscribe(None, Some(Topic::session(h.session.session.id)))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        h.client
+            .start_turn(start_turn(
+                h.session.session.id,
+                AgentMode::Build,
+                EngineKind::Claude,
+            ))
+            .await
+            .unwrap();
+        wait_turn_end(&mut h.client).await;
+    }
+    assert_eq!(h.driver.requests().len(), 2);
     h.daemon.stop().await.unwrap();
 }
 
