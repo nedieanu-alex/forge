@@ -6,7 +6,9 @@ Paste everything below the line into a new Claude Code session opened in `G:\For
 
 You are the **Lead** for Forge (see `CLAUDE.md`). Continue from where the last Lead stopped.
 
-## Current state (2026-12-04 evening). Read this first; the sections below it are history
+## Current state (2026-12-05). Read this first; the sections below it are history
+
+**Update 2026-12-05 (`main` at `5cde861`, protocol 17, decisions up to D169):** AN0 (WebView2 browser), AN1 (catalogue and five entry tools) and AN2 (`forge_ui_*`, dev builds only, D168) are on main; the "Commits" and "Open" lists below predate this and the browser work they describe is committed. **Next, in order:** AN3 existing features into the catalogue; AN4 session ledger, hand-off, compact and the project settings store; AN5 benchmark. **Open:** the owner's real-exe `forge_ui_*` check; the "agent is driving" banner and an IDE-mode session switcher (canvas first); the dev env var is not per project (D160). **Subagents:** run `. scripts/forge-env.sh` with their own `CARGO_TARGET_DIR` (`target\wt-<id>`), and fast-forward the worktree to `main` before starting.
 
 **Goal (D155, `docs/PRODUCT.md` §0):** Forge is built for AI agents first. Every feature has an agent surface as complete as its screen (readable state with stable IDs, typed tools, patches, cheap checking, discovery), and "done" includes a test that an agent drives it through tools alone. A Rust 3D engine for agents follows later as its own project. The planning brief is `docs/plans/agent-native-brief.md`; its plan goes to `docs/plans/agent-native.md`. If that plan exists, it overrides the order below.
 
@@ -199,7 +201,7 @@ Work through the ROADMAP in order, **one milestone at a time**: plan (`docs/plan
     - **Cursor CLI:** if the user installs `cursor-agent`, record real fixtures and verify its parser and its Build-mode `--force` (D61).
 15. **M14 — Packaging, updates, doctor** (1), last. Velopack Windows Setup/MSI with folder choice, macOS `.app` + `.dmg`; update check only when enabled; crash reports into the data folder. Accept: a fresh install on a clean Windows VM writes nothing to C: beyond the documented exceptions (the user provides the VM).
 
-**Needs the user along the way:** where to install each optional tool (CodeGraph, Chrome for Testing, REA, Android SDK); their own Google OAuth client (M11); a Tailscale setup to test (M13); a clean Windows VM (M14); a Mac or the macOS CI run (M15, macOS proof); screenshot sign-off for every screen.
+**Needs the user along the way:** where to install each optional tool (CodeGraph, REA, Android SDK); their own Google OAuth client (M11); a Tailscale setup to test (M13); a clean Windows VM (M14); a Mac or the macOS CI run (M15, macOS proof); screenshot sign-off for every screen.
 
 **Open items waiting on the user (as of the M4–M6 checkpoint):**
 - Screenshot sign-off for M3, M4, M5 and M6 (`docs/screens/`, exe screenshots in `docs/evidence/M3/exe-test/run2/` and `docs/evidence/M6/exe-test/run2/`); the ROADMAP visual-match boxes stay ☐ until then.
@@ -208,7 +210,7 @@ Work through the ROADMAP in order, **one milestone at a time**: plan (`docs/plan
 - The user's treeboss tool puts its own git worktrees on `C:\Users\andu0\.treeboss\worktrees` (source copies; not Forge, flagged; still open).
 - macOS: nothing from M3–M6 has been compiled there; the manual CI run needs the user's OK (D26).
 - CodeGraph was never installed: a real index is unverified. Where to install it (M6 stays unproven against the real CLI until then).
-- M7: screenshot sign-off of the Browser screen (`docs/screens/m7-browser.png`) including the items the canvas does not show (plan §6 list); where to install Chrome for Testing for real use (the dev copy lives in `G:\Forge\.tools\chrome`). The pins download was approved and done.
+- M7: screenshot sign-off of the Browser screen (`docs/screens/m7-browser.png`) including the items the canvas does not show (plan §6 list); the agent browser now runs on WebView2 (D133, D153); Chrome for Testing is no longer used.
 - Sidebar "Ask model" menu still keys off the session engine for pair sessions (it should key off the lead engine the recipe chose).
 - Unverified engine flags: opencode's `OPENCODE_CONFIG_CONTENT` MCP attach and scoped `permissions` in a real run, Cursor's flags, the live `live_ask_cannot_write_*` tests (they spend quota).
 - Tester side effects to know about: run 1's terminal cargo used the user's `G:\rust` cargo home and touched `G:\rust\cargo\.global-cache` (Forge launched without the Forge env; D40); run 1's `cargo init` under `G:\Forge\.tmp` added a member to Forge's `Cargo.toml` (reverted; `exclude = [".tmp"]` being added). Test agents must launch Forge through `scripts/forge-env`.

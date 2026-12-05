@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-05: Agents can drive the Forge window in development builds; fixes from your use (D162–D169, protocol 17)
+- Agents can read and click the Forge window through `forge_ui_snapshot`, `forge_ui_click` and the other `forge_ui_*` tools, using stable control IDs. This exists only in a development build (Cargo feature `dev-ui-drive`) with `FORGE_DEV_UI_ACCESS=read|drive`; normal builds cannot turn it on. Window buttons, approvals, menus and tab close refuse agent clicks. The env var applies to every project the window shows (D160 said the Forge project only).
+- Review fixes: calls for a stale window are refused, call ids carry a per-start nonce, each call publishes a `ui.step` event, and the actions a call caused are recorded when they start.
+- Your reports: the transcript scrolls with the wheel; every browser tab has a close control; agents have `browser_close`, and an agent's tab closes when its turn ends unless you took it over or have it selected (D162); `+` opens a tab faster (D163); sessions are titled from the first prompt; a turn that follows `turn.ended` no longer gets a "busy" refusal.
+- Known gaps: popups anchored to named buttons are missing from snapshots; some protected controls are untested because sample screens cannot reach them; IDE mode has no session switcher (needs a canvas); the "agent is driving" banner is not built (canvas first); WebView2 makes a new environment per tab (unmeasured); your real-exe check of `forge_ui_*` has not happened.
+- Proof: forge-ui `drive_act`, `drive_acceptance`, `agent_ratchet`; forge-daemon `ui`; forge-app `ui_e2e`; full check on the touched crates 828 passed, 15 skipped.
+
+## 2026-12-04: Agents get one door into Forge (AN1, D164–D166, protocols 15 and 16)
+- New `forge_find`, `forge_read`, `forge_do`, `forge_wait` and `forge_batch` tools reach a catalogue of Forge actions, resources and events. First entries: `projects`, `sessions`, `session.create`, `session.turn.ended`; the rest follow in AN3. Wrong input returns the schema and a working example.
+- Every MCP turn starts with a short primer (at most 700 bytes) naming these tools. The tool list stays under 3,000 tokens per turn kind (largest about 2,944; test `tools_list_fits_the_token_budget_for_every_turn_kind`).
+- Adding a request variant now fails to compile until it is decided for agents. `--tool-groups` is a composable list.
+
 ## 2026-12-04: Agent-native plan accepted (D156–D161)
 - The owner accepted `docs/plans/agent-native.md` with all eight section-10 defaults. Its six decision rows are in `docs/DECISIONS.md` (D156 one door, D157 discovery, D158 classes and grants, D159 self-managing sessions, D160 `forge_ui_*`, D161 benchmark).
 - `docs/ROADMAP.md` M7.5 gains the agents-first bullet (AN0–AN5 before S5); the M7.5 plan's step 2 now reads "Accepted plan". Docs only; no code changed, nothing built yet.
