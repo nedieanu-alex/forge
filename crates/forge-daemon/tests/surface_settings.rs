@@ -373,6 +373,47 @@ async fn set_with_an_old_rev_is_stale() {
 }
 
 #[tokio::test]
+async fn set_after_a_clear_with_an_old_rev_is_stale() {
+    let h = harness("settings-stale-clear").await;
+    let (cap, held) = h.agent(h.session, AgentMode::Build).await;
+    person_sets(
+        &h,
+        h.project,
+        json!({"key": "dev.command", "text": "npm run dev"}),
+    )
+    .await;
+    let seen = h.read(Some(&cap), "settings", json!({})).await.unwrap();
+    let seen_rev = seen["data"]["rev"].as_u64().unwrap();
+
+    person_sets(&h, h.project, json!({"key": "dev.command", "clear": true})).await;
+    let err = h
+        .act(
+            Some(&cap),
+            "settings.set",
+            json!({"key": "dev.command", "text": "make dev", "rev": seen_rev}),
+        )
+        .await
+        .expect_err("stale after clear");
+    assert_eq!(err.code, SurfaceErrorCode::Stale);
+    assert_eq!(
+        row(&h, h.project, "dev.command").await["value"],
+        Value::Null
+    );
+
+    let fresh = h.read(Some(&cap), "settings", json!({})).await.unwrap();
+    let fresh_rev = fresh["data"]["rev"].as_u64().unwrap();
+    h.act(
+        Some(&cap),
+        "settings.set",
+        json!({"key": "dev.command", "text": "make dev", "rev": fresh_rev}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(row(&h, h.project, "dev.command").await["value"], "make dev");
+    h.finish(&[held]).await;
+}
+
+#[tokio::test]
 async fn wrong_kind_teaches_the_expected_kind() {
     let h = harness("settings-kind").await;
     let (cap, held) = h.agent(h.session, AgentMode::Build).await;

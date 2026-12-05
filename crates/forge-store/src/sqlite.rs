@@ -777,10 +777,16 @@ impl Store for SqliteStore {
 
     fn delete_session(&self, session: SessionId) -> Result<(), StoreError> {
         let conn = self.lock()?;
-        let deleted = conn.execute("DELETE FROM sessions WHERE id = ?1", params![session.0])?;
+        let tx = conn.unchecked_transaction()?;
+        let deleted = tx.execute("DELETE FROM sessions WHERE id = ?1", params![session.0])?;
         if deleted == 0 {
             return Err(StoreError::NotFound("session"));
         }
+        tx.execute(
+            "DELETE FROM kv WHERE key = ?1",
+            params![format!("context.window.{}", session.0)],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1099,7 +1105,7 @@ impl Store for SqliteStore {
         let conn = self.lock()?;
         let mut stmt = conn.prepare_cached(
             "SELECT project_id, key, value_json, rev FROM settings \
-             WHERE project_id IN (0, ?1) ORDER BY project_id, key",
+             WHERE project_id IN (0, ?1) AND cleared = 0 ORDER BY project_id, key",
         )?;
         let rows = stmt.query_map(params![project.0], |r| {
             Ok((
@@ -1126,6 +1132,18 @@ impl Store for SqliteStore {
         to_u64(rev, "settings.rev")
     }
 
+    fn setting_rev(&self, layer_project: i64, key: &str) -> Result<u64, StoreError> {
+        let conn = self.lock()?;
+        let rev: Option<i64> = conn
+            .query_row(
+                "SELECT rev FROM settings WHERE project_id = ?1 AND key = ?2",
+                params![layer_project, key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        rev.map_or(Ok(0), |rev| to_u64(rev, "settings.rev"))
+    }
+
     fn put_setting(
         &self,
         layer_project: i64,
@@ -1136,15 +1154,15 @@ impl Store for SqliteStore {
         at_ms: UnixMs,
     ) -> Result<Result<(Option<String>, u64), u64>, StoreError> {
         let conn = self.lock()?;
-        let existing: Option<(String, i64)> = conn
+        let existing: Option<(String, i64, bool)> = conn
             .query_row(
-                "SELECT value_json, rev FROM settings WHERE project_id = ?1 AND key = ?2",
+                "SELECT value_json, rev, cleared FROM settings WHERE project_id = ?1 AND key = ?2",
                 params![layer_project, key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
         let current = match &existing {
-            Some((_, rev)) => to_u64(*rev, "settings.rev")?,
+            Some((_, rev, _)) => to_u64(*rev, "settings.rev")?,
             None => 0,
         };
         if let Some(expected) = expected_rev
@@ -1162,11 +1180,11 @@ impl Store for SqliteStore {
         match value_json {
             Some(value) => {
                 tx.execute(
-                    "INSERT INTO settings (project_id, key, value_json, rev, updated_ms, updated_by) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                    "INSERT INTO settings (project_id, key, value_json, rev, updated_ms, updated_by, cleared) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0) \
                      ON CONFLICT(project_id, key) DO UPDATE SET value_json = excluded.value_json, \
                      rev = excluded.rev, updated_ms = excluded.updated_ms, \
-                     updated_by = excluded.updated_by",
+                     updated_by = excluded.updated_by, cleared = 0",
                     params![
                         layer_project,
                         key,
@@ -1179,13 +1197,20 @@ impl Store for SqliteStore {
             }
             None => {
                 tx.execute(
-                    "DELETE FROM settings WHERE project_id = ?1 AND key = ?2",
-                    params![layer_project, key],
+                    "INSERT INTO settings (project_id, key, value_json, rev, updated_ms, updated_by, cleared) \
+                     VALUES (?1, ?2, 'null', ?3, ?4, ?5, 1) \
+                     ON CONFLICT(project_id, key) DO UPDATE SET value_json = 'null', \
+                     rev = excluded.rev, updated_ms = excluded.updated_ms, \
+                     updated_by = excluded.updated_by, cleared = 1",
+                    params![layer_project, key, to_i64(next, "settings.rev")?, at_ms, by],
                 )?;
             }
         }
         tx.commit()?;
-        Ok(Ok((existing.map(|(value, _)| value), next)))
+        Ok(Ok((
+            existing.and_then(|(value, _, cleared)| (!cleared).then_some(value)),
+            next,
+        )))
     }
 
     fn head_by_session(&self, session: SessionId) -> Result<Option<HeadRecord>, StoreError> {

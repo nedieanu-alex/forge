@@ -165,6 +165,10 @@ pub trait Store: Send + Sync + 'static {
     fn settings_rev(&self) -> Result<u64, StoreError> {
         Ok(0)
     }
+    fn setting_rev(&self, layer_project: i64, key: &str) -> Result<u64, StoreError> {
+        let _ = (layer_project, key);
+        Ok(0)
+    }
     fn put_setting(
         &self,
         layer_project: i64,

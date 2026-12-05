@@ -36,12 +36,12 @@ fn open_sets_wal_fk_and_memory_temp() {
     let dir = scratch("pragmas");
     let path = dir.join("forge.db");
     let store = SqliteStore::open(&path).expect("open");
-    assert_eq!(store.schema_version().expect("ver"), 5);
+    assert_eq!(store.schema_version().expect("ver"), 6);
     drop(store);
     let health = SqliteStore::inspect(&path).expect("inspect");
     assert_eq!(health.journal_mode, "wal");
     assert!(health.exists && health.quick_check_ok);
-    assert_eq!((health.schema_version, health.supported), (5, 5));
+    assert_eq!((health.schema_version, health.supported), (6, 6));
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn open_refuses_newer_db_and_leaves_it_alone() {
         err,
         StoreError::TooNew {
             found: 42,
-            supported: 5
+            supported: 6
         }
     ));
     let health = SqliteStore::inspect(&path).expect("inspect");
@@ -243,7 +243,7 @@ fn migrate_v2_adds_turns_and_kv() {
     }
 
     let store = SqliteStore::open(&path).expect("reopen");
-    assert_eq!(store.schema_version().expect("version"), 5);
+    assert_eq!(store.schema_version().expect("version"), 6);
     assert_eq!(store.kv_get("setup.done").expect("missing"), None);
     store.kv_set("setup.done", "yes").expect("set");
     assert_eq!(
@@ -441,7 +441,7 @@ fn migrate_v3_adds_heads_and_notices() {
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 }
 
 #[test]
@@ -624,7 +624,7 @@ fn migration_moves_opencode_sessions_and_turns_to_acp() {
     drop(conn);
 
     let store = SqliteStore::open(&path).expect("open migrates");
-    assert_eq!(store.schema_version().expect("version"), 5);
+    assert_eq!(store.schema_version().expect("version"), 6);
 
     let oc = store
         .session_row(forge_core::SessionId(1))
@@ -726,7 +726,7 @@ fn migrates_v4_to_v5_and_keeps_rows() {
     drop(conn);
 
     let store = SqliteStore::open(&path).expect("open migrates");
-    assert_eq!(store.schema_version().expect("version"), 5);
+    assert_eq!(store.schema_version().expect("version"), 6);
     assert_eq!(store.kv_get("k").expect("kv").as_deref(), Some("v"));
     let session = forge_core::SessionId(1);
     assert_eq!(store.context_epoch(session).expect("epoch"), 0);
@@ -914,9 +914,71 @@ fn settings_rev_never_goes_down_or_repeats_after_a_clear() {
     assert_eq!(
         store
             .put_setting(1, "b", Some("2"), Some(0), "user", 2)
-            .expect("missing counts as 0")
-            .map(|(_, rev)| rev > c),
-        Ok(true)
+            .expect("cleared key is not rev 0"),
+        Err(cleared)
+    );
+    assert_eq!(
+        store
+            .put_setting(1, "b", Some("2"), Some(cleared), "user", 3)
+            .expect("current rev")
+            .map(|(old, rev)| (old, rev > c)),
+        Ok((None, true))
+    );
+}
+
+#[test]
+fn a_clear_makes_an_older_view_stale_and_stays_hidden() {
+    let (store, _, _) = seeded();
+    store
+        .put_setting(1, "k", Some("1"), None, "user", 1)
+        .expect("put")
+        .expect("ok");
+    let seen = store.settings_rev().expect("rev");
+    let (_, cleared) = store
+        .put_setting(1, "k", None, None, "other", 2)
+        .expect("clear")
+        .expect("ok");
+    assert_eq!(store.setting_rev(1, "k").expect("rev"), cleared);
+    assert!(store.settings_rows(ProjectId(1)).expect("rows").is_empty());
+    assert_eq!(store.setting_rev(1, "never").expect("rev"), 0);
+    let current = store.setting_rev(1, "k").expect("rev");
+    assert!(current > seen);
+    assert_eq!(
+        store
+            .put_setting(1, "k", Some("2"), Some(seen), "agent", 3)
+            .expect("stale"),
+        Err(cleared)
+    );
+    let (old, _) = store
+        .put_setting(1, "k", Some("2"), Some(current), "agent", 4)
+        .expect("fresh")
+        .expect("ok");
+    assert_eq!(old, None);
+    assert_eq!(store.settings_rows(ProjectId(1)).expect("rows").len(), 1);
+}
+
+#[test]
+fn deleting_a_session_removes_its_context_window_row() {
+    let (store, a, b) = seeded();
+    store
+        .kv_set(&format!("context.window.{}", a.0), "200000")
+        .expect("a");
+    store
+        .kv_set(&format!("context.window.{}", b.0), "100000")
+        .expect("b");
+    store.delete_session(a).expect("delete");
+    assert_eq!(
+        store
+            .kv_get(&format!("context.window.{}", a.0))
+            .expect("get"),
+        None
+    );
+    assert_eq!(
+        store
+            .kv_get(&format!("context.window.{}", b.0))
+            .expect("get")
+            .as_deref(),
+        Some("100000")
     );
 }
 

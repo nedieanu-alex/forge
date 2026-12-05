@@ -40,6 +40,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "sessions_settings",
         sql: include_str!("../migrations/0005_sessions_settings.sql"),
     },
+    Migration {
+        version: 6,
+        name: "settings_tombstones",
+        sql: include_str!("../migrations/0006_settings_tombstones.sql"),
+    },
 ];
 
 /// The highest version in `migrations` (0 when empty).
@@ -109,9 +114,27 @@ mod tests {
     }
 
     #[test]
+    fn migrate_v6_keeps_v5_settings_visible_and_uncleared() {
+        let mut c = mem();
+        migrate(&mut c, &MIGRATIONS[..5]).expect("v5");
+        c.execute_batch(
+            "INSERT INTO settings (project_id, key, value_json, rev, updated_ms, updated_by) \
+             VALUES (0, 'k', '1', 3, 1, 'user');",
+        )
+        .expect("seed");
+        assert_eq!(migrate(&mut c, MIGRATIONS).expect("v6"), 6);
+        let cleared: i64 = c
+            .query_row("SELECT cleared FROM settings WHERE key = 'k'", [], |r| {
+                r.get(0)
+            })
+            .expect("row");
+        assert_eq!(cleared, 0);
+    }
+
+    #[test]
     fn migrate_fresh_db_reaches_latest() {
         let mut c = mem();
-        assert_eq!(migrate(&mut c, MIGRATIONS).expect("migrate"), 5);
+        assert_eq!(migrate(&mut c, MIGRATIONS).expect("migrate"), 6);
         assert!(has_table(&c, "events") && has_table(&c, "projects"));
     }
 
@@ -124,7 +147,7 @@ mod tests {
              INSERT INTO sessions (id, project_id, title, created_at_ms) VALUES (1, 1, 's', 1000);",
         )
         .expect("v1 rows");
-        assert_eq!(migrate(&mut c, MIGRATIONS).expect("v4"), 5);
+        assert_eq!(migrate(&mut c, MIGRATIONS).expect("v4"), 6);
         let (last_active, settings): (i64, String) = c
             .query_row(
                 "SELECT last_active_ms, settings_json FROM sessions WHERE id = 1",
@@ -144,7 +167,7 @@ mod tests {
     fn migrate_is_idempotent_on_reopen() {
         let mut c = mem();
         migrate(&mut c, MIGRATIONS).expect("first");
-        assert_eq!(migrate(&mut c, MIGRATIONS).expect("second"), 5);
+        assert_eq!(migrate(&mut c, MIGRATIONS).expect("second"), 6);
     }
 
     #[test]
@@ -190,7 +213,7 @@ mod tests {
             err,
             StoreError::TooNew {
                 found: 99,
-                supported: 5
+                supported: 6
             }
         ));
         assert!(!has_table(&c, "events"));

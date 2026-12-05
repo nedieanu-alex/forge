@@ -190,11 +190,7 @@ pub(crate) async fn set(shared: &Shared, set: SettingSet) -> Result<Reply, IpcEr
     let seen = set.rev;
     let project = set.project;
     let written = blocking(&shared.store, move |s| {
-        let rows = s.settings_rows(project)?;
-        let current = rows
-            .iter()
-            .find(|(row_layer, row_key, _, _)| *row_layer == layer && row_key == key)
-            .map_or(0, |(_, _, _, rev)| *rev);
+        let current = s.setting_rev(layer, key)?;
         if seen.is_some_and(|seen| current > seen) {
             return Ok(Err(s.settings_rev()?));
         }
