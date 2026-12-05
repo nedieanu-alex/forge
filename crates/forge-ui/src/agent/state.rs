@@ -209,6 +209,15 @@ pub struct AgentState {
     pub recent_projects: Vec<Project>,
     /// Whether the project list is fresh; cleared when a project opens so the menu re-reads it.
     pub projects_requested: bool,
+    pub pending_reveal: Option<RevealRequest>,
+}
+
+pub const REVEAL_MAX_AGE_MS: i64 = 30_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RevealRequest {
+    pub path: PathBuf,
+    pub line: Option<u32>,
 }
 
 impl Default for AgentState {
@@ -241,6 +250,7 @@ impl Default for AgentState {
             heads_requested: std::collections::HashSet::new(),
             diff_view: None,
             index: IndexState::default(),
+            pending_reveal: None,
         }
     }
 }
@@ -683,6 +693,43 @@ impl AgentState {
         let _ = ui.model.apply(event);
     }
 
+    fn fold_editor_open(&mut self, event: &Event) {
+        let Some(open) = &self.project else {
+            return;
+        };
+        let age = forge_core::now_ms().saturating_sub(event.at_ms);
+        if age > REVEAL_MAX_AGE_MS {
+            return;
+        }
+        let project = event
+            .payload
+            .get("project")
+            .and_then(serde_json::Value::as_i64);
+        if project != Some(open.id.0) {
+            return;
+        }
+        let Some(raw) = event
+            .payload
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+        else {
+            return;
+        };
+        let Ok(relative) = forge_core::surface::editor::project_relative(raw) else {
+            return;
+        };
+        let line = event
+            .payload
+            .get("line")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n >= 1);
+        self.pending_reveal = Some(RevealRequest {
+            path: open.root.join(relative),
+            line,
+        });
+    }
+
     fn apply_daemon(&mut self, event: &Event) {
         // Replay dedup: the resubscribe-after-reconnect overlap and any repeated replay
         // fold every event exactly once.
@@ -703,6 +750,10 @@ impl AgentState {
             && !tracked
         {
             self.no_checkpoints = true;
+        }
+        if event.kind == forge_core::surface::editor::EVENT_KIND {
+            self.fold_editor_open(event);
+            return;
         }
         if event.kind == "index.phase" {
             let project = event

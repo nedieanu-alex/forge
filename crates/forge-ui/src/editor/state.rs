@@ -14,6 +14,7 @@ pub struct Editor {
     selection_anchor: Option<usize>,
     pub(crate) drag_anchor: Option<usize>,
     pub(crate) x_scroll_chars: usize,
+    reveal_frames: u8,
     highlight: HighlightJob,
     gutter: GutterJob,
     agent_base: Option<String>,
@@ -41,6 +42,7 @@ impl Editor {
             selection_anchor: None,
             drag_anchor: None,
             x_scroll_chars: 0,
+            reveal_frames: 0,
             agent_base: None,
             agent_result_base: None,
             user_base: Some(initial),
@@ -94,6 +96,23 @@ impl Editor {
             self.selection_anchor = None;
         }
         self.cursor = cursor;
+    }
+
+    pub fn reveal_line(&mut self, line: u32) {
+        let line = (line as usize).saturating_sub(1);
+        let index = self.document.char_index(line, 0);
+        self.set_cursor(index, false);
+        self.reveal_frames = 3;
+    }
+
+    pub(crate) fn take_reveal(&mut self) -> bool {
+        let pending = self.reveal_frames > 0;
+        self.reveal_frames = self.reveal_frames.saturating_sub(1);
+        pending
+    }
+
+    pub(crate) fn reveal_pending(&self) -> bool {
+        self.reveal_frames > 0
     }
 
     pub fn select_all(&mut self) {

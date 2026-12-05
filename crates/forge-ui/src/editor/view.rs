@@ -1,6 +1,6 @@
 use egui::{
-    Align2, Color32, Event, FontId, Key, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui, pos2,
-    vec2,
+    Align, Align2, Color32, Event, FontId, Key, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
+    Ui, pos2, vec2,
 };
 
 use crate::drive::AgentControl;
@@ -89,7 +89,11 @@ impl EditorView {
                 };
                 handle_pointer(ui, &response, editor, geometry);
                 let changed = handle_keyboard(ui, &response, editor);
-                if changed {
+                let reveal = editor.take_reveal();
+                if editor.reveal_pending() {
+                    ui.ctx().request_repaint();
+                }
+                if changed || reveal {
                     let (line, column) = editor.document().line_col(editor.cursor());
                     let cursor_rect = Rect::from_min_size(
                         pos2(
@@ -100,7 +104,7 @@ impl EditorView {
                         ),
                         vec2(2.0, line_height),
                     );
-                    ui.scroll_to_rect(cursor_rect, None);
+                    ui.scroll_to_rect(cursor_rect, reveal.then_some(Align::Center));
                 }
                 if ui.input(|input| input.key_pressed(Key::S) && input.modifiers.command) {
                     match editor.save() {

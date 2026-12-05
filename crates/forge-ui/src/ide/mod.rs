@@ -237,6 +237,16 @@ impl IdeLayout {
         }
     }
 
+    pub fn reveal(&mut self, path: &Path, line: Option<u32>) {
+        self.open_file(path.to_path_buf());
+        if self.editor_error.is_some() {
+            return;
+        }
+        if let (Some(line), Some(editor)) = (line, self.tabs.active_editor()) {
+            editor.reveal_line(line);
+        }
+    }
+
     /// Open a file for tests that drive the full shell input path.
     #[doc(hidden)]
     pub fn open_file_for_test(&mut self, path: PathBuf) -> Result<(), String> {
@@ -248,6 +258,13 @@ impl IdeLayout {
                 .map(|_| ())
                 .map_err(|err| err.to_string())
         }
+    }
+
+    #[doc(hidden)]
+    pub fn active_cursor_for_test(&self) -> Option<(PathBuf, usize)> {
+        let editor = self.tabs.active_editor_ref()?;
+        let (line, _) = editor.document().line_col(editor.cursor());
+        Some((editor.document().path().to_path_buf(), line + 1))
     }
 
     /// Whether the active editor is dirty; test-only observability.
