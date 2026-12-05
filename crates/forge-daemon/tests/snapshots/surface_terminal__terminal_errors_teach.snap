@@ -1,0 +1,40 @@
+---
+source: crates/forge-daemon/tests/surface_terminal.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+type into the user's terminal
+not_allowed: terminal #1 is the user's; you may read it, not type into it or close it
+---
+close the user's terminal
+not_allowed: terminal #1 is the user's; you may read it, not type into it or close it
+---
+output of a terminal that does not exist
+not_found: no terminal #99 in this project
+---
+state of a terminal that does not exist
+not_found: no terminal #99 in this project
+---
+type into a terminal that does not exist
+not_found: no terminal #99 in this project
+---
+cwd outside the project
+not_allowed: cwd `../other` is outside the project
+next: give a folder inside the project as a relative path without `..`, or leave cwd out
+---
+empty command
+bad_input: `terminal.run` needs a non-empty `command`
+next: forge_do("terminal.run", {"command":"cargo test -p forge-ui"})
+---
+missing command
+bad_input: `terminal.run`: missing field `command`
+example: forge_do("terminal.run", {"command":"cargo test -p forge-ui"})
+next: input: command: str, cwd?: str
+---
+too many lines
+bad_input: `terminal.output`: field `lines` must be within 1..400
+example: forge_read("terminal.output", {})
+next: input: terminal: 1..9223372036854775807, lines?: 1..400, grep?: str
+---
+nothing to type
+bad_input: `terminal.input` has nothing to type
+next: give `text`, or `enter`: true; forge_do("terminal.input", {"terminal":7,"text":"ls","enter":true})

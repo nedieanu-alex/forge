@@ -1634,6 +1634,7 @@ dependencies = [
  "forge-store",
  "forge-term",
  "getrandom 0.4.3",
+ "insta",
  "serde",
  "serde_json",
  "tempfile",

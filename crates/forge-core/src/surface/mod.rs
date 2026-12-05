@@ -1,3 +1,4 @@
+pub mod ansi;
 pub mod browser;
 pub mod catalogue;
 pub mod compact;

@@ -1,0 +1,21 @@
+---
+source: crates/forge-core/src/surface/terminal.rs
+expression: "[render(&raw, json!({\"terminal\": 7, \"lines\": 3})),\nrender(&raw, json!({\"terminal\": 7, \"lines\": 2, \"grep\": \"Error\"})),\nrender(&raw, json!({\"terminal\": 7, \"grep\": \"no such text\"})),\nrender(&raw, json!({\"terminal\": 7, \"lines\": 400, \"grep\": \"line 1199\"})),\nrender(\"\", json!({\"terminal\": 7})),].join(\"\\n---\\n\")"
+---
+terminal #7 · 1,203 lines · last 3
+error[E0308]: mismatched types
+ERROR: could not compile `forge-ui`
+error: test failed
+… 1200 earlier: forge_read("terminal.output", {"lines":400,"terminal":7})
+---
+terminal #7 · 1,203 lines · 3 matching "Error", last 2
+ERROR: could not compile `forge-ui`
+error: test failed
+… 1 earlier: forge_read("terminal.output", {"grep":"Error","lines":400,"terminal":7})
+---
+terminal #7 · 1,203 lines · 0 matching "no such text"
+---
+terminal #7 · 1,203 lines · 1 matching "line 1199", last 1
+line 1199 ok
+---
+terminal #7 · 0 lines

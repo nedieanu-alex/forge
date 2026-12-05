@@ -1,0 +1,14 @@
+---
+source: crates/forge-core/src/surface/terminal.rs
+expression: "[shown((RESOURCES[0].render)(listed, &json!({}), &ctx()), |o| o.text),\nshown((RESOURCES[0].render)(empty, &json!({}), &ctx()), |o| o.text),\nshown((RESOURCES[1].render)(one, &json!({}), &ctx()), |o|\no.text),].join(\"\\n---\\n\")"
+---
+terminals · project 3 · rev 9900
+#3 shell pwsh · running · the user's
+#7 task · exited 101 · opened by you
+#9 dev · running · opened by session #7
+---
+terminals · project 3 · rev 9900
+no terminals open
+---
+terminal · project 3 · rev 9900
+#3 shell pwsh · running · the user's
