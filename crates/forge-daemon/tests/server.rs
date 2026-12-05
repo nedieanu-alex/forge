@@ -103,6 +103,7 @@ async fn bad_token_is_rejected() {
         token: wrong,
         protocol: PROTOCOL_VERSION,
         client: "raw".into(),
+        build: None,
     };
     wr.write_all(&line(&hello)).await.unwrap();
     match read_msg(&mut rd).await {
@@ -160,6 +161,7 @@ async fn oversize_frame_closes_the_connection() {
         token: token.expose().to_owned(),
         protocol: PROTOCOL_VERSION,
         client: "raw".into(),
+        build: None,
     };
     wr.write_all(&line(&hello)).await.unwrap();
     assert!(matches!(

@@ -87,6 +87,8 @@ pub struct Client {
     ui_calls: mpsc::UnboundedReceiver<(SubId, u64, UiCall)>,
     next_id: AtomicU64,
     pid: u32,
+    build: Option<String>,
+    busy: bool,
     reader: JoinHandle<()>,
     /// Turns `true` when the read loop ends (the connection is gone).
     closed: watch::Receiver<bool>,
@@ -101,6 +103,14 @@ impl Drop for Client {
 impl Client {
     /// Connect to a running daemon; `NotRunning` if there is none.
     pub async fn connect(data: &DataDir, client_name: &str) -> Result<Client, ClientError> {
+        Self::connect_as(data, client_name, crate::own_build_identity().as_deref()).await
+    }
+
+    async fn connect_as(
+        data: &DataDir,
+        client_name: &str,
+        build: Option<&str>,
+    ) -> Result<Client, ClientError> {
         let token = match Token::load(data) {
             Ok(token) => token,
             Err(DaemonError::Io(err)) if err.kind() == ErrorKind::NotFound => {
@@ -108,7 +118,7 @@ impl Client {
             }
             Err(err) => return Err(ClientError::Daemon(err)),
         };
-        Self::connect_with_token(data, token.expose(), client_name).await
+        Self::connect_inner(data, token.expose(), client_name, build).await
     }
 
     /// Connect presenting an explicit token (tests use this to prove a wrong token is refused).
@@ -116,6 +126,21 @@ impl Client {
         data: &DataDir,
         token: &str,
         client_name: &str,
+    ) -> Result<Client, ClientError> {
+        Self::connect_inner(
+            data,
+            token,
+            client_name,
+            crate::own_build_identity().as_deref(),
+        )
+        .await
+    }
+
+    async fn connect_inner(
+        data: &DataDir,
+        token: &str,
+        client_name: &str,
+        build: Option<&str>,
     ) -> Result<Client, ClientError> {
         let endpoint = data.ipc_endpoint()?;
         let io = match connect_io(&endpoint).await {
@@ -136,6 +161,7 @@ impl Client {
             token: token.to_owned(),
             protocol: PROTOCOL_VERSION,
             client: client_name.to_owned(),
+            build: build.map(str::to_owned),
         };
         write_frame(&mut writer, &hello).await?;
         let mut buf = Vec::new();
@@ -150,8 +176,13 @@ impl Client {
             FrameRead::Eof => return Err(ClientError::Protocol("connection closed".into())),
             FrameRead::TooLarge => return Err(ClientError::Protocol("frame too large".into())),
         }
-        let pid = match serde_json::from_slice::<ServerMsg>(&buf) {
-            Ok(ServerMsg::Welcome { daemon_pid, .. }) => daemon_pid,
+        let (pid, daemon_build, daemon_busy) = match serde_json::from_slice::<ServerMsg>(&buf) {
+            Ok(ServerMsg::Welcome {
+                daemon_pid,
+                build,
+                busy,
+                ..
+            }) => (daemon_pid, build, busy),
             Ok(ServerMsg::Bye { reason }) => return Err(ClientError::Rejected(reason)),
             Ok(other) => return Err(ClientError::Protocol(format!("unexpected {other:?}"))),
             Err(err) => return Err(ClientError::Protocol(err.to_string())),
@@ -185,6 +216,8 @@ impl Client {
             ui_calls,
             next_id: AtomicU64::new(1),
             pid,
+            build: daemon_build,
+            busy: daemon_busy,
             reader: reader_task,
             closed,
         })
@@ -204,23 +237,40 @@ impl Client {
         client_name: &str,
         wait: Duration,
     ) -> Result<Client, ClientError> {
-        match Self::connect(data, client_name).await {
-            Err(ClientError::NotRunning) => {}
-            other => return other,
-        }
+        let build = crate::build_identity(forge_exe);
+        Self::connect_or_spawn_with(data, client_name, wait, build.as_deref(), || {
+            spawn_daemon_child(data, forge_exe)
+        })
+        .await
+    }
+
+    pub async fn connect_or_spawn_with<S: SpawnedDaemon>(
+        data: &DataDir,
+        client_name: &str,
+        wait: Duration,
+        build: Option<&str>,
+        mut spawn: impl FnMut() -> Result<S, ClientError>,
+    ) -> Result<Client, ClientError> {
         let deadline = Instant::now() + wait;
-        let mut child = spawn_daemon_child(data, forge_exe)?;
+        match Self::connect_as(data, client_name, build).await {
+            Err(ClientError::NotRunning) => {}
+            Ok(client) => {
+                if let Some(client) = keep_or_stop(client, build, data, deadline).await? {
+                    return Ok(client);
+                }
+            }
+            Err(err) => return Err(err),
+        }
+        let mut child = spawn()?;
         let mut last_spawn = Instant::now();
         loop {
-            match Self::connect(data, client_name).await {
+            match Self::connect_as(data, client_name, build).await {
                 Err(ClientError::NotRunning) if Instant::now() < deadline => {
                     // The child exits at once when another daemon still holds the instance
                     // lock (for example one that is draining after a stop); start a new one
                     // once that holder is gone.
-                    if matches!(child.try_wait(), Ok(Some(_)))
-                        && last_spawn.elapsed() >= RESPAWN_GAP
-                    {
-                        child = spawn_daemon_child(data, forge_exe)?;
+                    if child.has_exited() && last_spawn.elapsed() >= RESPAWN_GAP {
+                        child = spawn()?;
                         last_spawn = Instant::now();
                     }
                     tokio::time::sleep(SPAWN_POLL).await;
@@ -233,6 +283,14 @@ impl Client {
 
     pub fn daemon_pid(&self) -> u32 {
         self.pid
+    }
+
+    pub fn daemon_build(&self) -> Option<&str> {
+        self.build.as_deref()
+    }
+
+    pub fn daemon_busy(&self) -> bool {
+        self.busy
     }
 
     /// Round-trip time of one ping.
@@ -880,6 +938,61 @@ async fn read_loop(
 /// Returns the new process id. The daemon outlives this process.
 pub fn spawn_daemon(data: &DataDir, forge_exe: &Path) -> Result<u32, ClientError> {
     Ok(spawn_daemon_child(data, forge_exe)?.id())
+}
+
+pub trait SpawnedDaemon {
+    fn has_exited(&mut self) -> bool;
+}
+
+impl SpawnedDaemon for std::process::Child {
+    fn has_exited(&mut self) -> bool {
+        matches!(self.try_wait(), Ok(Some(_)))
+    }
+}
+
+async fn keep_or_stop(
+    client: Client,
+    own: Option<&str>,
+    data: &DataDir,
+    deadline: Instant,
+) -> Result<Option<Client>, ClientError> {
+    let (Some(own), Some(theirs)) = (own, client.daemon_build()) else {
+        return Ok(Some(client));
+    };
+    if own == theirs {
+        return Ok(Some(client));
+    }
+    if client.daemon_busy() {
+        tracing::warn!(
+            daemon_build = theirs,
+            window_build = own,
+            "the daemon runs another build but is busy; staying attached"
+        );
+        return Ok(Some(client));
+    }
+    tracing::info!(
+        daemon_build = theirs,
+        window_build = own,
+        "the daemon runs another build; replacing it"
+    );
+    if let Err(err) = client.shutdown().await {
+        tracing::debug!("shutdown request: {err}");
+    }
+    let endpoint = data.ipc_endpoint()?;
+    while Instant::now() < deadline {
+        match connect_io(&endpoint).await {
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ) =>
+            {
+                break;
+            }
+            _ => tokio::time::sleep(SPAWN_POLL).await,
+        }
+    }
+    Ok(None)
 }
 
 fn spawn_daemon_child(
