@@ -94,6 +94,22 @@ fn fold_codex_fixture_blocks() {
 }
 
 #[test]
+fn context_used_is_not_a_transcript_block() {
+    let mut model = TranscriptModel::default();
+    model.apply_agent(&turn_started(1, 1, AgentMode::Build));
+    let before = model.blocks().len();
+    let changed = model.apply_engine_at(
+        &EngineEvent::ContextUsed {
+            tokens: 5000,
+            window: Some(200_000),
+        },
+        10,
+    );
+    assert!(!changed);
+    assert_eq!(model.blocks().len(), before);
+}
+
+#[test]
 fn tool_calls_group_and_summarise() {
     let mut model = TranscriptModel::default();
     model.apply_agent(&turn_started(1, 1, AgentMode::Build));

@@ -215,6 +215,30 @@ fn usage_is_cumulative_and_cost_is_exact() {
 }
 
 #[test]
+fn claude_assistant_usage_reports_context_per_call() {
+    let events = parse_all(
+        &mut ClaudeParser::new(),
+        &fixture("claude/read-tool.ndjson"),
+    );
+    let contexts: Vec<(u64, Option<u64>)> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ContextUsed { tokens, window } => Some((*tokens, *window)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        contexts,
+        [
+            (4967, Some(200_000)),
+            (4967, Some(200_000)),
+            (5155, Some(200_000)),
+            (5155, Some(200_000)),
+        ]
+    );
+}
+
+#[test]
 fn engine_reported_error_result_is_a_process_error() {
     let mut parser = ClaudeParser::new();
     let line = r#"{"type":"result","is_error":true,"result":"boom","usage":{"input_tokens":1,"output_tokens":0}}"#;

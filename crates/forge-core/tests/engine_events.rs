@@ -48,6 +48,10 @@ fn engine_event_json_snapshot() {
                 cost_usd_micros: Some(3844),
             },
         },
+        EngineEvent::ContextUsed {
+            tokens: 5155,
+            window: Some(200_000),
+        },
         EngineEvent::Error {
             kind: EngineErrorKind::StreamMalformed,
             message: "bad line".to_string(),

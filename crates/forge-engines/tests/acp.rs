@@ -195,6 +195,21 @@ fn session_started(events: &[EngineEvent]) -> (Option<ResumeToken>, Option<Strin
 }
 
 #[tokio::test]
+async fn acp_usage_update_reports_context_and_window() {
+    let fx = Fixture::new("context");
+    let (backend, _seen) = fx.backend("normal");
+    let (events, _end) = run(&backend, request(TurnMode::Build, "hi")).await;
+    let contexts: Vec<(u64, Option<u64>)> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::ContextUsed { tokens, window } => Some((*tokens, *window)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(contexts, [(1000, Some(200_000))]);
+}
+
+#[tokio::test]
 async fn acp_turn_streams_text_thinking_and_tools_then_exits_once() {
     let fx = Fixture::new("normal");
     let (backend, seen) = fx.backend("normal");
