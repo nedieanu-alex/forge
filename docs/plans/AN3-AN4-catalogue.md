@@ -921,3 +921,5 @@ Shared files touched by more than one slice, always in different waves: `surface
 | 7 | Agents in Build turns may message, hand off to and fork other sessions of the same project, up to 8 times per turn, each visible as `[from session #N]`. Accept? | Yes. |
 
 **Answers (owner, 2026-12-05):** "I accept all seven recommended answers." Questions 1 to 7 are settled as the Recommended column says.
+
+**AN5 (owner, 2026-12-05):** "we'll skip on this." The benchmark baseline is not run; after AN4 the work goes back to M7.5 S5. Record as a D-row in the wrap-up docs pass.
