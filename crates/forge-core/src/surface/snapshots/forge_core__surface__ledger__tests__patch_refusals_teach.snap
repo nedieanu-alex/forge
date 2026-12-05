@@ -1,0 +1,13 @@
+---
+source: crates/forge-core/src/surface/ledger.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+stale: ledger is at rev 9; read session.ledger and patch again
+next: forge_read("session.ledger")
+---
+bad_input: a phase change needs a reason
+next: forge_do("session.ledger.patch", {"phase": "testing", "reason": "why it changed"})
+---
+bad_input: no open question #4
+---
+not_found: no such session
