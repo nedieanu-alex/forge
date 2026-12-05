@@ -1,0 +1,22 @@
+---
+source: crates/forge-core/src/surface/ledger.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+ledger · session #42 · rev 7 · updated 3m ago
+goal: Make the terminal keep focus after Enter
+phase: implementing ("plan approved by the user")
+next: run cargo nextest -p forge-ui terminal
+decisions:
+  1. keep focus in TerminalView::show, not in Shell
+questions:
+  1. should Esc release focus?
+files: crates/forge-ui/src/ide/terminal_view.rs
+tried:
+  1. request_focus in shell.rs - lost on tab switch
+---
+ledger · none yet
+start one: forge_do("session.ledger.patch", {"goal": "…", "next": "…"})
+---
+ledger #42 rev 7 · phase implementing · 1 decision, 1 open question · 2 oldest dropped to fit
+---
+{"decisions":["keep focus in TerminalView::show, not in Shell"],"files":["crates/forge-ui/src/ide/terminal_view.rs"],"goal":"Make the terminal keep focus after Enter","next":"run cargo nextest -p forge-ui terminal","phase":"implementing","phase_reason":"plan approved by the user","questions":["should Esc release focus?"],"rev":7,"session":42,"tried":["request_focus in shell.rs - lost on tab switch"],"updated_ms":1799999820000}

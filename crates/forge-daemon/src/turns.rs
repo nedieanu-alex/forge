@@ -1291,6 +1291,29 @@ impl TurnService {
         Ok(())
     }
 
+    async fn keep_context(
+        &self,
+        session: SessionId,
+        turn: TurnId,
+        tokens: u64,
+        window: Option<u64>,
+    ) {
+        let kept = blocking(&self.inner.store, move |s| {
+            s.set_turn_context(turn, tokens)?;
+            match window {
+                Some(window) => s.kv_set(
+                    &crate::ledger_wire::window_key(session),
+                    &window.to_string(),
+                ),
+                None => Ok(()),
+            }
+        })
+        .await;
+        if let Err(err) = kept {
+            tracing::warn!(%err, "context size could not be kept");
+        }
+    }
+
     async fn run_turn(self, run: TurnRun) {
         let session = run.row.session;
         let mut events = run.events;
@@ -1329,6 +1352,10 @@ impl TurnService {
                         current.cost_usd_micros = Some(cumulative.saturating_sub(*base));
                     }
                     usage = *current;
+                }
+                EngineEvent::ContextUsed { tokens, window } => {
+                    self.keep_context(session, run.row.id, *tokens, *window)
+                        .await;
                 }
                 EngineEvent::Exited { outcome } => terminal = Some(*outcome),
                 _ => {}

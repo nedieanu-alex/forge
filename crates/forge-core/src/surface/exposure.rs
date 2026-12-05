@@ -633,7 +633,7 @@ mod tests {
     #[test]
     fn later_entries_only_shrink() {
         let later = later_ids();
-        assert!(later.len() <= 8, "{}", later.len());
+        assert!(later.len() <= 5, "{}", later.len());
         let mut ids = later.clone();
         ids.sort_unstable();
         ids.dedup();

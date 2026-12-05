@@ -1,0 +1,19 @@
+---
+source: crates/forge-core/src/surface/ledger.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+context · session #42 · claude opus · window 200k
+last turn #9: 141k in context (70%) · 3.2k out
+since compaction at turn 5 · ledger rev 7 · compaction pending: no
+recent: #9 141k · #8 120k · #7 96k · #6 70k · #5 31k
+compact at 70% (setting session.compact_at) · over it now: forge_do("session.compact", {"then": "…"})
+---
+context · session #42 · claude opus · window unknown
+context unknown (this engine does not report context)
+no compaction yet · no ledger · compaction pending: no
+compact at 70% (setting session.compact_at): forge_do("session.compact", {"then": "…"})
+---
+context · session #42 · claude opus · window 200k
+no turns yet
+no compaction yet · ledger rev 7 · compaction pending: no
+compact at 70% (setting session.compact_at): forge_do("session.compact", {"then": "…"})

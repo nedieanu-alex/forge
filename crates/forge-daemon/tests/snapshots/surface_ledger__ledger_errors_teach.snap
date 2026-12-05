@@ -1,0 +1,33 @@
+---
+source: crates/forge-daemon/tests/surface_ledger.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+stale: ledger is at rev 1; read session.ledger and patch again
+next: forge_read("session.ledger")
+---
+bad_input: a phase change needs a reason
+next: forge_do("session.ledger.patch", {"phase": "testing", "reason": "why it changed"})
+---
+bad_input: no open question #3
+---
+bad_input: nothing to change
+next: forge_do("session.ledger.patch", {"goal": "…", "next": "…"})
+---
+not_allowed: session #2 is not yours; you can patch only your own ledger
+next: forge_read("session.ledger", {"session": 2}) reads it
+---
+not_found: no session #999
+next: forge_read("sessions") lists this project's sessions
+---
+needs_grant: project 2 is not this turn's project; the workspace grant is not set up yet; ask the user
+---
+not_found: no session #999
+next: forge_read("sessions") lists this project's sessions
+---
+bad_input: `session.ledger`: missing field `project`
+example: forge_read("session.ledger", {"project": 1})
+next: input: session?: 1..9223372036854775807
+---
+bad_input: `session.ledger.patch`: field `goal` is longer than 300
+example: forge_do("session.ledger.patch", {"goal": "Fix the tab strip", "next": "write the failing test"})
+next: input: session?: 1..9223372036854775807, rev?: 0..9223372036854775807, goal?: str, phase?: str, reason?: str, next?: str, add_decisions?: [str], add_questions?: [str], resolve_questions?: [int], files?: [str], add_tried?: [str]
