@@ -17,7 +17,7 @@ use forge_core::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::migrate::{MIGRATIONS, current_version, latest_version, migrate};
-use crate::{Store, StoreError};
+use crate::{LedgerRow, SeedRow, SessionLinkRow, SettingRow, Store, StoreError};
 
 /// What `forge doctor` learns about a database without changing it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +140,14 @@ type TurnSqlRow = (
 
 fn invalid_data(field: &str) -> StoreError {
     StoreError::InvalidData(field.to_owned())
+}
+
+fn to_i64(value: u64, field: &str) -> Result<i64, StoreError> {
+    i64::try_from(value).map_err(|_| invalid_data(field))
+}
+
+fn to_u64(value: i64, field: &str) -> Result<u64, StoreError> {
+    u64::try_from(value).map_err(|_| invalid_data(field))
 }
 
 fn parse_json<T: serde::de::DeserializeOwned>(text: &str, field: &str) -> Result<T, StoreError> {
@@ -737,6 +745,7 @@ impl Store for SqliteStore {
             .query_row(
                 "SELECT resume_token FROM turns \
                  WHERE session_id = ?1 AND engine = ?2 AND agent IS ?3 \
+                 AND n >= (SELECT context_epoch FROM sessions WHERE id = ?1) \
                  AND resume_token IS NOT NULL ORDER BY n DESC LIMIT 1",
                 params![session.0, engine_text, agent.map(AgentId::as_str)],
                 |r| r.get(0),
@@ -914,4 +923,274 @@ impl Store for SqliteStore {
         )?;
         Ok(())
     }
+
+    fn ledger(&self, session: SessionId) -> Result<Option<LedgerRow>, StoreError> {
+        let conn = self.lock()?;
+        let row: Option<(i64, String, i64)> = conn
+            .query_row(
+                "SELECT rev, doc_json, updated_ms FROM session_ledgers WHERE session_id = ?1",
+                params![session.0],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        row.map(|(rev, doc, at)| Ok((to_u64(rev, "ledger.rev")?, doc, at)))
+            .transpose()
+    }
+
+    fn put_ledger(
+        &self,
+        session: SessionId,
+        expected_rev: Option<u64>,
+        doc_json: &str,
+        at_ms: UnixMs,
+    ) -> Result<Result<u64, u64>, StoreError> {
+        let conn = self.lock()?;
+        let current: Option<i64> = conn
+            .query_row(
+                "SELECT rev FROM session_ledgers WHERE session_id = ?1",
+                params![session.0],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let current = current.map(|v| to_u64(v, "ledger.rev")).transpose()?;
+        if current != expected_rev {
+            return Ok(Err(current.unwrap_or(0)));
+        }
+        let next = current.unwrap_or(0) + 1;
+        conn.execute(
+            "INSERT INTO session_ledgers (session_id, rev, doc_json, updated_ms) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(session_id) DO UPDATE SET \
+             rev = excluded.rev, doc_json = excluded.doc_json, updated_ms = excluded.updated_ms",
+            params![session.0, to_i64(next, "ledger.rev")?, doc_json, at_ms],
+        )?;
+        Ok(Ok(next))
+    }
+
+    fn add_session_link(
+        &self,
+        from: SessionId,
+        to: SessionId,
+        kind: &str,
+        at_ms: UnixMs,
+    ) -> Result<(), StoreError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO session_links (from_session, to_session, kind, created_ms) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![from.0, to.0, kind, at_ms],
+        )?;
+        Ok(())
+    }
+
+    fn session_links(&self, session: SessionId) -> Result<Vec<SessionLinkRow>, StoreError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT from_session, to_session, kind, created_ms FROM session_links \
+             WHERE from_session = ?1 OR to_session = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![session.0], |r| {
+            Ok((
+                SessionId(r.get(0)?),
+                SessionId(r.get(1)?),
+                r.get(2)?,
+                r.get(3)?,
+            ))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    fn set_seed(
+        &self,
+        session: SessionId,
+        seed: &str,
+        fresh: bool,
+        then_prompt: Option<&str>,
+        at_ms: UnixMs,
+    ) -> Result<(), StoreError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO session_seeds (session_id, seed, fresh, then_prompt, created_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(session_id) DO UPDATE SET seed = excluded.seed, \
+             fresh = excluded.fresh, then_prompt = excluded.then_prompt, \
+             created_ms = excluded.created_ms",
+            params![session.0, seed, fresh, then_prompt, at_ms],
+        )?;
+        Ok(())
+    }
+
+    fn peek_seed(&self, session: SessionId) -> Result<Option<SeedRow>, StoreError> {
+        let conn = self.lock()?;
+        seed_by_session(&conn, session)
+    }
+
+    fn take_seed(&self, session: SessionId) -> Result<Option<SeedRow>, StoreError> {
+        let conn = self.lock()?;
+        let seed = seed_by_session(&conn, session)?;
+        if seed.is_some() {
+            conn.execute(
+                "DELETE FROM session_seeds WHERE session_id = ?1",
+                params![session.0],
+            )?;
+        }
+        Ok(seed)
+    }
+
+    fn context_epoch(&self, session: SessionId) -> Result<u32, StoreError> {
+        let conn = self.lock()?;
+        let epoch: i64 = conn
+            .query_row(
+                "SELECT context_epoch FROM sessions WHERE id = ?1",
+                params![session.0],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound("session"))?;
+        u32::try_from(epoch).map_err(|_| invalid_data("sessions.context_epoch"))
+    }
+
+    fn set_context_epoch(&self, session: SessionId, n: u32) -> Result<(), StoreError> {
+        let conn = self.lock()?;
+        let updated = conn.execute(
+            "UPDATE sessions SET context_epoch = ?2 WHERE id = ?1",
+            params![session.0, n],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::NotFound("session"));
+        }
+        Ok(())
+    }
+
+    fn set_turn_context(&self, turn: TurnId, tokens: u64) -> Result<(), StoreError> {
+        let conn = self.lock()?;
+        let updated = conn.execute(
+            "UPDATE turns SET context_tokens = ?2 WHERE id = ?1",
+            params![turn.0, to_i64(tokens, "turns.context_tokens")?],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::NotFound("turn"));
+        }
+        Ok(())
+    }
+
+    fn turn_contexts(&self, session: SessionId) -> Result<Vec<(u32, Option<u64>)>, StoreError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT n, context_tokens FROM turns WHERE session_id = ?1 ORDER BY n",
+        )?;
+        let rows = stmt.query_map(params![session.0], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (n, tokens) = row?;
+            out.push((
+                u32::try_from(n).map_err(|_| invalid_data("turns.n"))?,
+                tokens
+                    .map(|t| to_u64(t, "turns.context_tokens"))
+                    .transpose()?,
+            ));
+        }
+        Ok(out)
+    }
+
+    fn settings_rows(&self, project: ProjectId) -> Result<Vec<SettingRow>, StoreError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT project_id, key, value_json, rev FROM settings \
+             WHERE project_id IN (0, ?1) ORDER BY project_id, key",
+        )?;
+        let rows = stmt.query_map(params![project.0], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (layer, key, value, rev) = row?;
+            out.push((layer, key, value, to_u64(rev, "settings.rev")?));
+        }
+        Ok(out)
+    }
+
+    fn put_setting(
+        &self,
+        layer_project: i64,
+        key: &str,
+        value_json: Option<&str>,
+        expected_rev: Option<u64>,
+        by: &str,
+        at_ms: UnixMs,
+    ) -> Result<Result<(Option<String>, u64), u64>, StoreError> {
+        let conn = self.lock()?;
+        let existing: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT value_json, rev FROM settings WHERE project_id = ?1 AND key = ?2",
+                params![layer_project, key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let current = match &existing {
+            Some((_, rev)) => to_u64(*rev, "settings.rev")?,
+            None => 0,
+        };
+        if let Some(expected) = expected_rev
+            && expected != current
+        {
+            return Ok(Err(current));
+        }
+        let max: i64 = conn.query_row("SELECT COALESCE(MAX(rev), 0) FROM settings", [], |r| {
+            r.get(0)
+        })?;
+        let next = to_u64(max, "settings.rev")? + 1;
+        match value_json {
+            Some(value) => {
+                conn.execute(
+                    "INSERT INTO settings (project_id, key, value_json, rev, updated_ms, updated_by) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                     ON CONFLICT(project_id, key) DO UPDATE SET value_json = excluded.value_json, \
+                     rev = excluded.rev, updated_ms = excluded.updated_ms, \
+                     updated_by = excluded.updated_by",
+                    params![
+                        layer_project,
+                        key,
+                        value,
+                        to_i64(next, "settings.rev")?,
+                        at_ms,
+                        by
+                    ],
+                )?;
+            }
+            None => {
+                conn.execute(
+                    "DELETE FROM settings WHERE project_id = ?1 AND key = ?2",
+                    params![layer_project, key],
+                )?;
+            }
+        }
+        Ok(Ok((existing.map(|(value, _)| value), next)))
+    }
+
+    fn head_by_session(&self, session: SessionId) -> Result<Option<HeadRecord>, StoreError> {
+        let conn = self.lock()?;
+        let sql = format!("SELECT {HEAD_COLUMNS} FROM heads WHERE session_id = ?1");
+        conn.query_row(&sql, params![session.0], read_head_row)
+            .optional()?
+            .map(head_from_sql)
+            .transpose()
+    }
+}
+
+fn seed_by_session(conn: &Connection, session: SessionId) -> Result<Option<SeedRow>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT seed, fresh, then_prompt FROM session_seeds WHERE session_id = ?1",
+            params![session.0],
+            |r| Ok((r.get(0)?, r.get::<_, bool>(1)?, r.get(2)?)),
+        )
+        .optional()?)
 }

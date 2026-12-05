@@ -95,6 +95,98 @@ pub trait Store: Send + Sync + 'static {
     fn mark_delivered(&self, ids: &[NoticeId], delivered_ms: UnixMs) -> Result<(), StoreError>;
     fn kv_get(&self, key: &str) -> Result<Option<String>, StoreError>;
     fn kv_set(&self, key: &str, value: &str) -> Result<(), StoreError>;
+    fn ledger(&self, session: SessionId) -> Result<Option<LedgerRow>, StoreError> {
+        let _ = session;
+        Ok(None)
+    }
+    fn put_ledger(
+        &self,
+        session: SessionId,
+        expected_rev: Option<u64>,
+        doc_json: &str,
+        at_ms: UnixMs,
+    ) -> Result<Result<u64, u64>, StoreError> {
+        let _ = (session, expected_rev, doc_json, at_ms);
+        Err(unsupported())
+    }
+    fn add_session_link(
+        &self,
+        from: SessionId,
+        to: SessionId,
+        kind: &str,
+        at_ms: UnixMs,
+    ) -> Result<(), StoreError> {
+        let _ = (from, to, kind, at_ms);
+        Err(unsupported())
+    }
+    fn session_links(&self, session: SessionId) -> Result<Vec<SessionLinkRow>, StoreError> {
+        let _ = session;
+        Ok(Vec::new())
+    }
+    fn set_seed(
+        &self,
+        session: SessionId,
+        seed: &str,
+        fresh: bool,
+        then_prompt: Option<&str>,
+        at_ms: UnixMs,
+    ) -> Result<(), StoreError> {
+        let _ = (session, seed, fresh, then_prompt, at_ms);
+        Err(unsupported())
+    }
+    fn peek_seed(&self, session: SessionId) -> Result<Option<SeedRow>, StoreError> {
+        let _ = session;
+        Ok(None)
+    }
+    fn take_seed(&self, session: SessionId) -> Result<Option<SeedRow>, StoreError> {
+        let _ = session;
+        Ok(None)
+    }
+    fn context_epoch(&self, session: SessionId) -> Result<u32, StoreError> {
+        let _ = session;
+        Ok(0)
+    }
+    fn set_context_epoch(&self, session: SessionId, n: u32) -> Result<(), StoreError> {
+        let _ = (session, n);
+        Err(unsupported())
+    }
+    fn set_turn_context(&self, turn: TurnId, tokens: u64) -> Result<(), StoreError> {
+        let _ = (turn, tokens);
+        Err(unsupported())
+    }
+    fn turn_contexts(&self, session: SessionId) -> Result<Vec<(u32, Option<u64>)>, StoreError> {
+        let _ = session;
+        Ok(Vec::new())
+    }
+    fn settings_rows(&self, project: ProjectId) -> Result<Vec<SettingRow>, StoreError> {
+        let _ = project;
+        Ok(Vec::new())
+    }
+    fn put_setting(
+        &self,
+        layer_project: i64,
+        key: &str,
+        value_json: Option<&str>,
+        expected_rev: Option<u64>,
+        by: &str,
+        at_ms: UnixMs,
+    ) -> Result<Result<(Option<String>, u64), u64>, StoreError> {
+        let _ = (layer_project, key, value_json, expected_rev, by, at_ms);
+        Err(unsupported())
+    }
+    fn head_by_session(&self, session: SessionId) -> Result<Option<HeadRecord>, StoreError> {
+        let _ = session;
+        Ok(None)
+    }
+}
+
+pub type LedgerRow = (u64, String, UnixMs);
+pub type SessionLinkRow = (SessionId, SessionId, String, UnixMs);
+pub type SeedRow = (String, bool, Option<String>);
+pub type SettingRow = (i64, String, String, u64);
+
+fn unsupported() -> StoreError {
+    StoreError::InvalidData("not supported by this store".to_owned())
 }
 
 #[cfg(test)]

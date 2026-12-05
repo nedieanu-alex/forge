@@ -36,12 +36,12 @@ fn open_sets_wal_fk_and_memory_temp() {
     let dir = scratch("pragmas");
     let path = dir.join("forge.db");
     let store = SqliteStore::open(&path).expect("open");
-    assert_eq!(store.schema_version().expect("ver"), 4);
+    assert_eq!(store.schema_version().expect("ver"), 5);
     drop(store);
     let health = SqliteStore::inspect(&path).expect("inspect");
     assert_eq!(health.journal_mode, "wal");
     assert!(health.exists && health.quick_check_ok);
-    assert_eq!((health.schema_version, health.supported), (4, 4));
+    assert_eq!((health.schema_version, health.supported), (5, 5));
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn open_refuses_newer_db_and_leaves_it_alone() {
         err,
         StoreError::TooNew {
             found: 42,
-            supported: 4
+            supported: 5
         }
     ));
     let health = SqliteStore::inspect(&path).expect("inspect");
@@ -177,6 +177,8 @@ fn schema_v2_tables_and_indexes() {
         ("index", "events_topic_seq"),
         ("index", "head_notices_lead_undelivered"),
         ("index", "heads_lead"),
+        ("index", "session_links_from"),
+        ("index", "session_links_to"),
         ("index", "sessions_project"),
         ("index", "turns_session"),
         ("table", "events"),
@@ -184,7 +186,11 @@ fn schema_v2_tables_and_indexes() {
         ("table", "heads"),
         ("table", "kv"),
         ("table", "projects"),
+        ("table", "session_ledgers"),
+        ("table", "session_links"),
+        ("table", "session_seeds"),
         ("table", "sessions"),
+        ("table", "settings"),
         ("table", "turns"),
     ]
     .iter()
@@ -236,7 +242,7 @@ fn migrate_v2_adds_turns_and_kv() {
     }
 
     let store = SqliteStore::open(&path).expect("reopen");
-    assert_eq!(store.schema_version().expect("version"), 4);
+    assert_eq!(store.schema_version().expect("version"), 5);
     assert_eq!(store.kv_get("setup.done").expect("missing"), None);
     store.kv_set("setup.done", "yes").expect("set");
     assert_eq!(
@@ -434,7 +440,7 @@ fn migrate_v3_adds_heads_and_notices() {
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .expect("version");
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 }
 
 #[test]
@@ -617,7 +623,7 @@ fn migration_moves_opencode_sessions_and_turns_to_acp() {
     drop(conn);
 
     let store = SqliteStore::open(&path).expect("open migrates");
-    assert_eq!(store.schema_version().expect("version"), 4);
+    assert_eq!(store.schema_version().expect("version"), 5);
 
     let oc = store
         .session_row(forge_core::SessionId(1))
@@ -686,4 +692,217 @@ fn migration_moves_opencode_sessions_and_turns_to_acp() {
         .remove(0);
     assert_eq!(head.spec.engine, EngineKind::Acp);
     assert_eq!(head.spec.agent, Some(agent("opencode")));
+}
+
+fn seeded() -> (SqliteStore, forge_core::SessionId, forge_core::SessionId) {
+    let store = SqliteStore::open_in_memory().expect("open");
+    let project = store
+        .upsert_project(Path::new("proj/v5"), "v5")
+        .expect("project");
+    let a = store.create_session(project.id, "a").expect("a");
+    let b = store.create_session(project.id, "b").expect("b");
+    (store, a.id, b.id)
+}
+
+fn table_rows(table: &str, path: &Path) -> i64 {
+    let conn = Connection::open(path).expect("raw open");
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .expect("count")
+}
+
+#[test]
+fn migrates_v4_to_v5_and_keeps_rows() {
+    let dir = scratch("migrate-v5");
+    let path = dir.join("forge.db");
+    let mut conn = Connection::open(&path).expect("raw");
+    migrate(&mut conn, &MIGRATIONS[..4]).expect("v4");
+    conn.execute_batch(
+        "INSERT INTO projects (id, root, name, created_at_ms) VALUES (1, 'p', 'p', 900);
+         INSERT INTO sessions (id, project_id, title, created_at_ms) VALUES (1, 1, 's', 1000);
+         INSERT INTO kv (key, value) VALUES ('k', 'v');",
+    )
+    .expect("rows");
+    drop(conn);
+
+    let store = SqliteStore::open(&path).expect("open migrates");
+    assert_eq!(store.schema_version().expect("version"), 5);
+    assert_eq!(store.kv_get("k").expect("kv").as_deref(), Some("v"));
+    let session = forge_core::SessionId(1);
+    assert_eq!(store.context_epoch(session).expect("epoch"), 0);
+    assert_eq!(store.ledger(session).expect("ledger"), None);
+    assert!(store.settings_rows(ProjectId(1)).expect("rows").is_empty());
+}
+
+#[test]
+fn ledger_put_checks_rev_and_reports_current() {
+    let (store, a, _) = seeded();
+    assert_eq!(
+        store.put_ledger(a, None, "{\"v\":1}", 10).expect("put"),
+        Ok(1)
+    );
+    assert_eq!(store.put_ledger(a, None, "{}", 11).expect("dup"), Err(1));
+    assert_eq!(
+        store.put_ledger(a, Some(7), "{}", 12).expect("stale"),
+        Err(1)
+    );
+    assert_eq!(
+        store.put_ledger(a, Some(1), "{\"v\":2}", 13).expect("ok"),
+        Ok(2)
+    );
+    assert_eq!(
+        store.ledger(a).expect("ledger"),
+        Some((2, "{\"v\":2}".to_owned(), 13))
+    );
+}
+
+#[test]
+fn ledger_links_seeds_cascade_with_the_session() {
+    let dir = scratch("cascade-v5");
+    let path = dir.join("forge.db");
+    let store = SqliteStore::open(&path).expect("open");
+    let project = store
+        .upsert_project(Path::new("proj/cascade"), "c")
+        .expect("project");
+    let a = store.create_session(project.id, "a").expect("a").id;
+    let b = store.create_session(project.id, "b").expect("b").id;
+    store
+        .put_ledger(a, None, "{}", 1)
+        .expect("ledger")
+        .expect("rev");
+    store.add_session_link(a, b, "handoff", 2).expect("link");
+    store
+        .set_seed(a, "seed", true, Some("go"), 3)
+        .expect("seed");
+    assert_eq!(
+        store.session_links(b).expect("links"),
+        vec![(a, b, "handoff".to_owned(), 2)]
+    );
+
+    store.delete_session(a).expect("delete");
+    assert_eq!(table_rows("session_ledgers", &path), 0);
+    assert_eq!(table_rows("session_links", &path), 0);
+    assert_eq!(table_rows("session_seeds", &path), 0);
+    assert!(store.session_links(b).expect("links").is_empty());
+}
+
+#[test]
+fn take_seed_returns_once() {
+    let (store, a, _) = seeded();
+    assert_eq!(store.take_seed(a).expect("none"), None);
+    store.set_seed(a, "one", false, None, 1).expect("set");
+    store
+        .set_seed(a, "two", true, Some("then"), 2)
+        .expect("replace");
+    let expected = Some(("two".to_owned(), true, Some("then".to_owned())));
+    assert_eq!(store.peek_seed(a).expect("peek"), expected);
+    assert_eq!(store.take_seed(a).expect("take"), expected);
+    assert_eq!(store.take_seed(a).expect("again"), None);
+    assert_eq!(store.peek_seed(a).expect("peek"), None);
+}
+
+#[test]
+fn resume_token_ignores_turns_before_the_epoch() {
+    let (store, a, _) = seeded();
+    let first = store.begin_turn(&start_turn(a), 1_000).expect("t1");
+    finish(&store, first.id, "old", 1_100);
+    let token = || {
+        store
+            .last_resume_token(a, EngineKind::Claude, None)
+            .expect("token")
+            .map(|t| t.as_str().to_owned())
+    };
+    assert_eq!(token().as_deref(), Some("old"));
+
+    let fresh = store.begin_turn(&start_turn(a), 1_200).expect("t2");
+    store.set_context_epoch(a, fresh.n).expect("epoch");
+    assert_eq!(store.context_epoch(a).expect("epoch"), fresh.n);
+    assert_eq!(token(), None);
+
+    finish(&store, fresh.id, "new", 1_300);
+    assert_eq!(token().as_deref(), Some("new"));
+}
+
+#[test]
+fn turn_context_round_trips() {
+    let (store, a, _) = seeded();
+    let t1 = store.begin_turn(&start_turn(a), 1_000).expect("t1");
+    let t2 = store.begin_turn(&start_turn(a), 1_100).expect("t2");
+    store.set_turn_context(t2.id, 123_456).expect("set");
+    assert_eq!(
+        store.turn_contexts(a).expect("contexts"),
+        vec![(t1.n, None), (t2.n, Some(123_456))]
+    );
+    assert!(matches!(
+        store.set_turn_context(forge_core::agent::TurnId(999), 1),
+        Err(StoreError::NotFound("turn"))
+    ));
+}
+
+#[test]
+fn settings_app_and_project_layers_share_one_rev_counter() {
+    let (store, _, _) = seeded();
+    let (old, rev) = store
+        .put_setting(0, "ui.density", Some("\"compact\""), None, "user", 1)
+        .expect("app")
+        .expect("ok");
+    assert_eq!((old, rev), (None, 1));
+    let (_, rev) = store
+        .put_setting(1, "ui.density", Some("\"roomy\""), None, "session:3", 2)
+        .expect("project")
+        .expect("ok");
+    assert_eq!(rev, 2);
+    store
+        .put_setting(99, "other", Some("1"), None, "user", 3)
+        .expect("other")
+        .expect("ok");
+
+    assert_eq!(
+        store.settings_rows(ProjectId(1)).expect("rows"),
+        vec![
+            (0, "ui.density".to_owned(), "\"compact\"".to_owned(), 1),
+            (1, "ui.density".to_owned(), "\"roomy\"".to_owned(), 2),
+        ]
+    );
+}
+
+#[test]
+fn put_setting_clear_and_stale() {
+    let (store, _, _) = seeded();
+    store
+        .put_setting(1, "k", Some("1"), None, "user", 1)
+        .expect("put")
+        .expect("ok");
+    assert_eq!(
+        store
+            .put_setting(1, "k", Some("2"), Some(5), "user", 2)
+            .expect("stale"),
+        Err(1)
+    );
+    assert_eq!(
+        store
+            .put_setting(1, "k", Some("3"), Some(1), "user", 3)
+            .expect("checked"),
+        Ok((Some("1".to_owned()), 2))
+    );
+    let (old, _) = store
+        .put_setting(1, "k", None, Some(2), "user", 4)
+        .expect("clear")
+        .expect("ok");
+    assert_eq!(old.as_deref(), Some("3"));
+    assert!(store.settings_rows(ProjectId(1)).expect("rows").is_empty());
+}
+
+#[test]
+fn head_by_session_finds_the_head() {
+    let (store, lead, head_session) = seeded();
+    assert!(store.head_by_session(head_session).expect("none").is_none());
+    let head = store
+        .create_head(&head_input(lead, head_session))
+        .expect("head");
+    let found = store
+        .head_by_session(head_session)
+        .expect("find")
+        .expect("some");
+    assert_eq!(found.id, head.id);
+    assert!(store.head_by_session(lead).expect("lead").is_none());
 }
