@@ -9,3 +9,9 @@ Forge's own code is proprietary. Rust crates it depends on keep their own licenc
 - Copyright: Microsoft Corporation.
 - Licence: the Microsoft Edge WebView2 SDK licence, https://aka.ms/webview2/license (also included in the `Microsoft.Web.WebView2` NuGet package as `LICENSE.txt`). Keep its copyright notice and conditions with any Forge release that includes the Windows build.
 - The WebView2 Runtime itself is not shipped with Forge. It is part of Windows, or the user installs it from Microsoft.
+
+## egui-wgpu 0.38.0, patched copy (`vendor/egui-wgpu`)
+
+- What: a copy of the `egui-wgpu` crate (0.38.0, from crates.io) with a two-place change, built into `forge.exe` instead of the published crate through `[patch.crates-io]`. What changed and why: `vendor/egui-wgpu/FORGE-PATCH.md` (D170).
+- Copyright: the egui authors (Emil Ernerfeldt, Nils Hasenbanck, embotech and contributors).
+- Licence: MIT OR Apache-2.0, at your option; texts in `vendor/egui-wgpu/LICENSE-MIT` and `vendor/egui-wgpu/LICENSE-APACHE`. Keep them with the copy.
