@@ -661,7 +661,13 @@ impl TurnRun {
             }
             SessionUpdate::ToolCall(call) => self.tool_call(call),
             SessionUpdate::ToolCallUpdate(update) => self.tool_update(update),
-            SessionUpdate::UsageUpdate { cost } => {
+            SessionUpdate::UsageUpdate { used, size, cost } => {
+                if let Some(tokens) = used {
+                    self.emit(EngineEvent::ContextUsed {
+                        tokens,
+                        window: size.filter(|size| *size > 0),
+                    });
+                }
                 let Some(cost) = cost.filter(|cost| cost.currency == "USD") else {
                     return;
                 };

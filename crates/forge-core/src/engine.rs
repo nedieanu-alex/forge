@@ -123,6 +123,12 @@ pub enum EngineEvent {
     PlanUsage {
         usage: PlanUsage,
     },
+    /// Context size of one model call, in tokens, with the window when known.
+    ContextUsed {
+        tokens: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<u64>,
+    },
     /// Something went wrong. Recoverable errors let the stream continue.
     Error {
         kind: EngineErrorKind,
@@ -148,6 +154,7 @@ impl EngineEvent {
             EngineEvent::ToolCallEnded { .. } => "engine.tool_call_ended",
             EngineEvent::Usage { .. } => "engine.usage",
             EngineEvent::PlanUsage { .. } => "engine.plan_usage",
+            EngineEvent::ContextUsed { .. } => "engine.context_used",
             EngineEvent::Error { .. } => "engine.error",
             EngineEvent::Exited { .. } => "engine.exited",
         }

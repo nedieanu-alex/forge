@@ -294,6 +294,10 @@ pub enum SessionUpdate {
     ToolCallUpdate(ToolCallUpdate),
     UsageUpdate {
         #[serde(default)]
+        used: Option<u64>,
+        #[serde(default)]
+        size: Option<u64>,
+        #[serde(default)]
         cost: Option<Cost>,
     },
     ConfigOptionUpdate {

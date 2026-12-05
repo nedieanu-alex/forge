@@ -116,6 +116,7 @@ pub fn canonical_events(events: &[EngineEvent]) -> Vec<CanonicalEvent> {
                     // the conversation shape being compared. Text and thinking are
                     // handled by the outer match and never reach this arm.
                     EngineEvent::PlanUsage { .. }
+                    | EngineEvent::ContextUsed { .. }
                     | EngineEvent::TextDelta { .. }
                     | EngineEvent::TextFinal { .. }
                     | EngineEvent::ThinkingDelta { .. }

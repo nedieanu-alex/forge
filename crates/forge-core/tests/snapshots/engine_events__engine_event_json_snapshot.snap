@@ -1,5 +1,6 @@
 ---
 source: crates/forge-core/tests/engine_events.rs
+assertion_line: 64
 expression: events
 ---
 [
@@ -47,6 +48,11 @@ expression: events
       "cache_write_tokens": 1,
       "cost_usd_micros": 3844
     }
+  },
+  {
+    "t": "context_used",
+    "tokens": 5155,
+    "window": 200000
   },
   {
     "t": "error",

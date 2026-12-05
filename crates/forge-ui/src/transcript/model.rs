@@ -251,7 +251,7 @@ impl TranscriptModel {
                 }
                 true
             }
-            EngineEvent::PlanUsage { .. } => false,
+            EngineEvent::PlanUsage { .. } | EngineEvent::ContextUsed { .. } => false,
             EngineEvent::Error { message, .. } => {
                 self.push_notice(NoticeKind::Error, format!("Engine error · {message}"));
                 true

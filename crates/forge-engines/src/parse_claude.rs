@@ -10,13 +10,25 @@
 //! - `rate_limit_event` carries plan utilization windows.
 //! - `result` carries cumulative usage and exact `total_cost_usd`.
 
+use forge_core::agent::ModelId;
 use forge_core::engine::{
     EngineErrorKind, EngineEvent, EngineKind, EngineSessionId, PlanUsage, PlanWindow, ResumeToken,
     TokenUsage, ToolSummary,
 };
 use serde_json::Value;
 
+use crate::models::context_window;
 use crate::stream_parser::{ParseError, StreamParser};
+
+fn context_tokens(usage: &Value) -> Option<u64> {
+    let field = |key: &str| usage.get(key).and_then(Value::as_u64);
+    let input = field("input_tokens")?;
+    Some(
+        input
+            + field("cache_read_input_tokens").unwrap_or(0)
+            + field("cache_creation_input_tokens").unwrap_or(0),
+    )
+}
 
 /// Parser for one Claude Code NDJSON stream. Every line is self-describing, so it keeps
 /// no state between lines.
@@ -169,6 +181,16 @@ impl StreamParser for ClaudeParser {
                             tracing::debug!(other, "ignoring claude assistant block");
                         }
                     }
+                }
+                if let Some(tokens) = message.get("usage").and_then(context_tokens) {
+                    let model = message
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .and_then(|m| ModelId::try_from(m).ok());
+                    out.push(EngineEvent::ContextUsed {
+                        tokens,
+                        window: context_window(EngineKind::Claude, model.as_ref()).map(u64::from),
+                    });
                 }
             }
             "user" => {
