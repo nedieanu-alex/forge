@@ -1311,6 +1311,11 @@ impl Shell {
                             .fill(Color32::TRANSPARENT)
                             .stroke(Stroke::NONE),
                         );
+                        crate::drive::AgentControl::button(
+                            format!("session.header.rewind:{checkpoint}"),
+                            "Rewind",
+                        )
+                        .attach(ui, &rewind);
                         if rewind.clicked() {
                             self.state.rewind_dialog = Some((session_id, checkpoint));
                         }

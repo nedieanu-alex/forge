@@ -402,7 +402,10 @@ pub fn show_block(
                 ui.spacing_mut().item_spacing.x = theme.space.s4;
                 if *tracked {
                     ui.label(muted(&format!("Checkpoint {n} ·"), theme, theme.text.meta));
-                    if ui.link(muted("Rewind", theme, theme.text.meta)).clicked() {
+                    let rewind = ui.link(muted("Rewind", theme, theme.text.meta));
+                    AgentControl::link(format!("transcript.checkpoint:{n}"), "Rewind")
+                        .attach(ui, &rewind);
+                    if rewind.clicked() {
                         actions.push(TranscriptAction::Rewind { checkpoint: *n });
                     }
                 } else {

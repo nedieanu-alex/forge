@@ -153,6 +153,7 @@ pub fn handle_resize(ui: &mut Ui, window: Rect, maximized: bool) {
             ui.scope_id().with(("forge-window-resize", index)),
             Sense::drag(),
         );
+        crate::drive::view_only(ui, &response, "window edge");
         if response.hovered() || response.dragged() {
             ui.ctx().set_cursor_icon(cursor(direction));
         }

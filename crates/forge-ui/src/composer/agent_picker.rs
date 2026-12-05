@@ -61,6 +61,34 @@ pub fn engine_row_name(kind: EngineKind) -> &'static str {
     }
 }
 
+fn engine_slug(kind: EngineKind) -> &'static str {
+    match kind {
+        EngineKind::Claude => "claude",
+        EngineKind::Codex => "codex",
+        EngineKind::CursorAgent => "cursor_agent",
+        EngineKind::Opencode => "opencode",
+        EngineKind::AnthropicApi => "anthropic_api",
+        EngineKind::OpenAiApi => "openai_api",
+        EngineKind::Ollama => "ollama",
+        EngineKind::Acp => "acp",
+    }
+}
+
+fn agent_row_id(info: &EngineInfo) -> String {
+    let key = info
+        .acp
+        .as_ref()
+        .map_or_else(|| engine_slug(info.kind), |acp| acp.agent.as_str());
+    format!("composer.agent.{key}")
+}
+
+fn name_agent_row(ui: &Ui, info: &EngineInfo, active: bool, response: &Response) {
+    AgentControl::button(agent_row_id(info), info_name(info))
+        .selected(active)
+        .enabled(info.installed, "not installed")
+        .attach(ui, response);
+}
+
 fn engine_short_name(kind: EngineKind) -> &'static str {
     match kind {
         EngineKind::Claude => "Claude",
@@ -648,6 +676,13 @@ fn tabs(ui: &mut Ui, theme: &Theme, current: AgentTab) -> Option<AgentTab> {
             Sense::click(),
         );
         response.widget_info(|| WidgetInfo::selected(Role::Tab, true, tab == current, label));
+        let tab_id = match tab {
+            AgentTab::Single => "composer.agent.tab.single",
+            AgentTab::Hydra => "composer.agent.tab.hydra",
+        };
+        AgentControl::tab(tab_id, label)
+            .selected(tab == current)
+            .attach(ui, &response);
         let active = tab == current;
         if active {
             ui.painter()
@@ -729,6 +764,7 @@ fn single_tab(
                 right_inset: if user { REMOVE_WIDTH } else { 0.0 },
             },
         );
+        name_agent_row(ui, info, active, &response);
         if user && remove_button(ui, theme, response.rect, info_name(info)) {
             remove_agent(info, output);
         } else if response.clicked() && info.installed && !active {
@@ -766,6 +802,12 @@ fn single_tab(
             for value in &option.values {
                 let on = single && current == value.value;
                 let chip = fit_chip(ui, theme, &value.name, on);
+                AgentControl::button(
+                    format!("composer.option.{}.{}", option.id, value.value),
+                    value.name.as_str(),
+                )
+                .selected(on)
+                .attach(ui, &chip);
                 let chip = match &value.description {
                     Some(description) => chip.on_hover_text(description),
                     None => chip,
@@ -861,6 +903,9 @@ fn more_section(
             right_inset: 0.0,
         },
     );
+    AgentControl::button("composer.agent.more", label.as_str())
+        .selected(open)
+        .attach(ui, &toggle);
     if toggle.clicked() {
         ui.ctx().data_mut(|data| data.insert_temp(open_id, !open));
     }
@@ -883,6 +928,7 @@ fn more_section(
                 right_inset: if user { REMOVE_WIDTH } else { 0.0 },
             },
         );
+        name_agent_row(ui, info, false, &response);
         if user && remove_button(ui, theme, response.rect, info_name(info)) {
             remove_agent(info, output);
         } else if response.clicked() && info.installed {
@@ -903,6 +949,9 @@ fn more_section(
             right_inset: 0.0,
         },
     );
+    AgentControl::button("composer.agent.add.open", "Add agent by command\u{2026}")
+        .selected(form.is_some())
+        .attach(ui, &add);
     if add.clicked() {
         form = match form {
             Some(_) => None,
@@ -915,9 +964,27 @@ fn more_section(
             ui.add_space(25.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
-                form_field(ui, theme, &mut draft.name, "Name");
-                form_field(ui, theme, &mut draft.command, "Command");
-                form_field(ui, theme, &mut draft.args, "Args");
+                form_field(
+                    ui,
+                    theme,
+                    &mut draft.name,
+                    "Name",
+                    "composer.agent.add.name",
+                );
+                form_field(
+                    ui,
+                    theme,
+                    &mut draft.command,
+                    "Command",
+                    "composer.agent.add.command",
+                );
+                form_field(
+                    ui,
+                    theme,
+                    &mut draft.args,
+                    "Args",
+                    "composer.agent.add.args",
+                );
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let ready = !draft.name.trim().is_empty() && !draft.command.trim().is_empty();
@@ -952,6 +1019,7 @@ fn more_section(
                         .fill(Color32::TRANSPARENT)
                         .corner_radius(CornerRadius::same(theme.radii.r6)),
                     );
+                    AgentControl::button("composer.agent.add.cancel", "Cancel").attach(ui, &cancel);
                     if cancel.clicked() {
                         keep = false;
                     }
@@ -983,7 +1051,7 @@ fn more_section(
     picked
 }
 
-fn form_field(ui: &mut Ui, theme: &Theme, text: &mut String, hint: &str) {
+fn form_field(ui: &mut Ui, theme: &Theme, text: &mut String, hint: &str, agent_id: &str) {
     let c = theme.colors;
     Frame::new()
         .fill(c.bg)
@@ -999,6 +1067,7 @@ fn form_field(ui: &mut Ui, theme: &Theme, text: &mut String, hint: &str) {
             let response = ui.add(edit);
             let value = text.clone();
             response.widget_info(|| WidgetInfo::text_edit(true, "", &value, hint));
+            AgentControl::text_input(agent_id, hint).attach(ui, &response);
         });
 }
 
@@ -1035,6 +1104,8 @@ fn model_section(
                     let response = ui.add(edit);
                     response
                         .widget_info(|| WidgetInfo::text_edit(true, "", &query, "Search models"));
+                    AgentControl::text_input("composer.model.search", "Search models")
+                        .attach(ui, &response);
                 });
         });
     });
@@ -1072,11 +1143,19 @@ fn model_section(
                         right_inset: 0.0,
                     },
                 );
+                AgentControl::button("composer.model.default", "Default")
+                    .selected(active)
+                    .attach(ui, &row);
                 if row.clicked() {
                     pick = Some(None);
                 }
             }
             for model in &shown {
+                let slot = info
+                    .models
+                    .iter()
+                    .position(|candidate| candidate.id == model.id)
+                    .unwrap_or_default();
                 let active = single && picked.as_ref() == Some(&model.id);
                 let row = line_row(
                     ui,
@@ -1092,6 +1171,9 @@ fn model_section(
                         right_inset: 0.0,
                     },
                 );
+                AgentControl::button(format!("composer.model:{slot}"), model.name.as_str())
+                    .selected(active)
+                    .attach(ui, &row);
                 if row.clicked() {
                     pick = Some(Some(model.id.clone()));
                 }
@@ -1112,6 +1194,7 @@ fn model_section(
                         right_inset: 0.0,
                     },
                 );
+                AgentControl::button("composer.model.typed", title.as_str()).attach(ui, &row);
                 if row.clicked() {
                     pick = Some(Some(model.clone()));
                 }
@@ -1166,7 +1249,14 @@ fn effort_section(
         let width = ((ui.available_width() - gaps) / efforts.len() as f32).max(36.0);
         for level in efforts {
             let on = single && settings.effort.as_ref() == Some(level);
-            if model_chip(ui, theme, level.as_str(), on, width).clicked() {
+            let chip = model_chip(ui, theme, level.as_str(), on, width);
+            AgentControl::button(
+                format!("composer.effort.{}", level.as_str()),
+                level.as_str(),
+            )
+            .selected(on)
+            .attach(ui, &chip);
+            if chip.clicked() {
                 pick_effort(settings, level.clone());
                 *changed = Change::Final;
             }
@@ -1209,6 +1299,7 @@ fn footer(
                     .size(theme.text.meta)
                     .color(c.text),
             );
+            AgentControl::link("composer.agent.retry", "Retry").attach(ui, &link);
             if link.clicked()
                 && let Some(acp) = &info.acp
             {
@@ -1252,13 +1343,20 @@ fn hydra_tab(ui: &mut Ui, theme: &Theme, settings: &mut SessionSettings) -> Chan
             "Cursor can't lead a pair yet".to_owned()
         };
         let response = row(ui, theme, None, &pair.label, &hint, active, supported);
+        AgentControl::button(
+            format!("composer.pair.{}", pair.id.as_str()),
+            pair.label.as_str(),
+        )
+        .selected(active)
+        .enabled(supported, "this engine cannot lead a pair yet")
+        .attach(ui, &response);
         if response.clicked() && supported && !active {
             pick_pair(settings, pair.id.clone());
             changed = Change::Final;
         }
     }
     divider(ui, theme);
-    let _ = row(
+    let manage = row(
         ui,
         theme,
         None,
@@ -1267,6 +1365,9 @@ fn hydra_tab(ui: &mut Ui, theme: &Theme, settings: &mut SessionSettings) -> Chan
         false,
         false,
     );
+    AgentControl::button("composer.pair.manage", "Manage pairs…")
+        .disabled("arrives later")
+        .attach(ui, &manage);
     changed
 }
 

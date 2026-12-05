@@ -51,6 +51,22 @@ struct Item {
     level: usize,
     body: String,
     tag: Tag,
+    view_only: bool,
+    repeat: usize,
+}
+
+impl Item {
+    fn shown_body(&self) -> String {
+        if self.repeat > 1 {
+            format!("{} ×{}", self.body, self.repeat)
+        } else {
+            self.body.clone()
+        }
+    }
+
+    fn repeats(&self, other: &Item) -> bool {
+        self.view_only && other.view_only && self.level == other.level && self.body == other.body
+    }
 }
 
 pub fn snapshot(
@@ -82,6 +98,8 @@ pub fn snapshot(
             level: 1,
             body: format!("web view: {label} → use browser_snapshot"),
             tag: Tag::None,
+            view_only: false,
+            repeat: 1,
         }));
     }
 
@@ -99,7 +117,7 @@ pub fn snapshot(
             Tag::Author(id) => format!(" [{id}]"),
             Tag::Ref(_) => " [n00000000]".to_owned(),
         };
-        let line_len = item.level * 2 + item.body.len() + tag.len() + 1;
+        let line_len = item.level * 2 + item.shown_body().len() + tag.len() + 1;
         let reserve = if shown + 1 < items.len() {
             MORE_LINE_RESERVE
         } else {
@@ -117,7 +135,7 @@ pub fn snapshot(
             Tag::None | Tag::Author(_) => tag,
         };
         text.push_str(&"  ".repeat(item.level));
-        text.push_str(&item.body);
+        text.push_str(&item.shown_body());
         text.push_str(&tag);
         text.push('\n');
     }
@@ -144,16 +162,38 @@ impl Walker<'_> {
         let next = match self.line(id, node) {
             Some(item) => {
                 items.push(Item { level, ..item });
-                if is_interactive(node) || node.role() == Role::Label {
+                if node.role() == Role::Label {
                     return;
                 }
                 level + 1
             }
             None => level,
         };
+        let own_text_hidden = next > level && is_interactive(node);
+        let mut previous: Option<usize> = None;
         for child in self.tree.children(id) {
+            if own_text_hidden && self.is_text(child) {
+                continue;
+            }
+            let before = items.len();
             self.visit(child, next, items);
+            if items.len() == before + 1
+                && let Some(prev) = previous.filter(|&prev| prev + 1 == before)
+                && items[before].repeats(&items[prev])
+            {
+                items.pop();
+                items[prev].repeat += 1;
+                items[prev].tag = Tag::None;
+                continue;
+            }
+            previous = (items.len() > before).then(|| items.len() - 1);
         }
+    }
+
+    fn is_text(&self, id: u64) -> bool {
+        self.tree
+            .node(id)
+            .is_some_and(|node| matches!(node.role(), Role::Label | Role::TextRun))
     }
 
     fn line(&self, id: u64, node: &Node) -> Option<Item> {
@@ -200,7 +240,10 @@ impl Walker<'_> {
             None if interactive => Tag::Ref(id),
             None => Tag::None,
         };
-        Some(item(body, tag))
+        Some(Item {
+            view_only,
+            ..item(body, tag)
+        })
     }
 
     fn push_states(&self, body: &mut String, id: u64, node: &Node) {
@@ -234,6 +277,8 @@ fn item(body: String, tag: Tag) -> Item {
         level: 0,
         body,
         tag,
+        view_only: false,
+        repeat: 1,
     }
 }
 

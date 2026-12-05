@@ -291,6 +291,9 @@ pub fn show_install_dialog(
                                 .stroke(Stroke::new(1.0, c.border))
                                 .corner_radius(CornerRadius::same(theme.radii.r8)),
                             );
+                            AgentControl::button("index.install.cancel", "Cancel")
+                                .enabled(!dialog.installing, "installing")
+                                .attach(ui, &cancel);
                             if cancel.clicked() {
                                 action = InstallAction::Cancel;
                             }

@@ -188,6 +188,7 @@ pub fn show_index_chip(
         })
         .response
         .interact(egui::Sense::click());
+    AgentControl::button("index.chip", state.label()).attach(ui, &button);
 
     if force_popup_open {
         egui::Popup::open_id(ui.ctx(), button.id.with("popup"));
