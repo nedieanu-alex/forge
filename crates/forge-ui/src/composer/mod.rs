@@ -445,16 +445,34 @@ fn status_slot_row(ui: &mut Ui, theme: &Theme, slot: &StatusSlot, output: &mut C
         theme.sizes.chip_dot_small / 2.0,
         dot,
     );
-    ui.painter().text(
-        rect.left_center() + vec2(22.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        text,
+    let hydra = matches!(slot, StatusSlot::Hydra { .. });
+    let button_rect =
+        egui::Rect::from_center_size(rect.right_center() - vec2(48.0, 0.0), vec2(72.0, 22.0));
+    let text_left = rect.left() + 22.0;
+    let text_right = if hydra {
+        button_rect.left() - theme.space.s8
+    } else {
+        rect.right() - theme.space.s12
+    };
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        text.replace('\n', " "),
         font_regular(theme.text.small),
         colour,
     );
-    if matches!(slot, StatusSlot::Hydra { .. }) {
-        let button_rect =
-            egui::Rect::from_center_size(rect.right_center() - vec2(48.0, 0.0), vec2(72.0, 22.0));
+    job.wrap = egui::text::TextWrapping {
+        max_width: (text_right - text_left).max(0.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.painter().layout_job(job);
+    let elided = galley.elided;
+    ui.painter().galley(
+        egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
+        galley,
+        colour,
+    );
+    if hydra {
         let response = ui.interact(
             button_rect,
             ui.scope_id().with("hydra-stop-all"),
@@ -479,7 +497,10 @@ fn status_slot_row(ui: &mut Ui, theme: &Theme, slot: &StatusSlot, output: &mut C
             output.stop_all = true;
         }
     }
-    ui.allocate_rect(rect, Sense::hover());
+    let response = ui.allocate_rect(rect, Sense::hover());
+    if elided {
+        response.on_hover_text(text);
+    }
     ui.add_space(6.0);
 }
 

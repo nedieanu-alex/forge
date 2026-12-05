@@ -153,14 +153,14 @@ fn parse_blocks(events: &[Event<'static>], pos: &mut usize, end: Option<TagEnd>)
                 out.push(MdBlock::Paragraph(parse_inlines(
                     events,
                     pos,
-                    TagEnd::Paragraph,
+                    Some(TagEnd::Paragraph),
                 )));
             }
             Event::Start(Tag::Heading { level, .. }) => {
                 let tag_level = *level;
                 let level = heading_level(tag_level);
                 *pos += 1;
-                let inline = parse_inlines(events, pos, TagEnd::Heading(tag_level));
+                let inline = parse_inlines(events, pos, Some(TagEnd::Heading(tag_level)));
                 out.push(MdBlock::Heading { level, inline });
             }
             Event::Start(Tag::BlockQuote(_)) => {
@@ -243,24 +243,19 @@ fn parse_blocks(events: &[Event<'static>], pos: &mut usize, end: Option<TagEnd>)
                     out.push(MdBlock::Paragraph(vec![MdInline::plain(text.trim_end())]));
                 }
             }
+            event if is_inline(event) => {
+                let inline = parse_inlines(events, pos, None);
+                if inline.iter().any(|span| !span.text.trim().is_empty()) {
+                    out.push(MdBlock::Paragraph(inline));
+                }
+            }
             Event::Start(_) => *pos += 1,
             Event::End(_) => *pos += 1,
             Event::Rule => {
                 out.push(MdBlock::Rule);
                 *pos += 1;
             }
-            Event::Text(text) => {
-                out.push(MdBlock::Paragraph(vec![MdInline::plain(text.to_string())]));
-                *pos += 1;
-            }
-            Event::SoftBreak | Event::HardBreak => *pos += 1,
-            Event::Code(code) => {
-                let mut inline = MdInline::plain(code.to_string());
-                inline.code = true;
-                out.push(MdBlock::Paragraph(vec![inline]));
-                *pos += 1;
-            }
-            Event::Html(html) | Event::InlineHtml(html) => {
+            Event::Html(html) => {
                 out.push(MdBlock::Paragraph(vec![MdInline::plain(html.to_string())]));
                 *pos += 1;
             }
@@ -303,7 +298,7 @@ fn parse_table_row(
         match &events[*pos] {
             Event::Start(Tag::TableCell) => {
                 *pos += 1;
-                cells.push(parse_inlines(events, pos, TagEnd::TableCell));
+                cells.push(parse_inlines(events, pos, Some(TagEnd::TableCell)));
             }
             Event::End(tag) if *tag == row_end => {
                 *pos += 1;
@@ -345,13 +340,43 @@ fn push_inline(out: &mut Vec<MdInline>, text: &str, style: &InlineStyle, code: b
     }
 }
 
-fn parse_inlines(events: &[Event<'static>], pos: &mut usize, end: TagEnd) -> Vec<MdInline> {
+fn is_inline(event: &Event<'_>) -> bool {
+    matches!(
+        event,
+        Event::Text(_)
+            | Event::Code(_)
+            | Event::SoftBreak
+            | Event::HardBreak
+            | Event::InlineHtml(_)
+            | Event::Start(
+                Tag::Strong
+                    | Tag::Emphasis
+                    | Tag::Strikethrough
+                    | Tag::Link { .. }
+                    | Tag::Image { .. }
+            )
+            | Event::End(
+                TagEnd::Strong
+                    | TagEnd::Emphasis
+                    | TagEnd::Strikethrough
+                    | TagEnd::Link
+                    | TagEnd::Image
+            )
+    )
+}
+
+/// Collect inline spans up to `end`, or with `None` up to the first block-level event
+/// (tight list items carry their text without a paragraph).
+fn parse_inlines(events: &[Event<'static>], pos: &mut usize, end: Option<TagEnd>) -> Vec<MdInline> {
     let mut out = Vec::new();
     let mut style = InlineStyle::default();
     let mut stack = Vec::new();
     while *pos < events.len() {
+        if end.is_none() && !is_inline(&events[*pos]) {
+            break;
+        }
         match &events[*pos] {
-            Event::End(tag) if *tag == end => {
+            Event::End(tag) if Some(*tag) == end => {
                 *pos += 1;
                 break;
             }
@@ -518,13 +543,14 @@ fn render_blocks(ui: &mut Ui, blocks: &[MdBlock], theme: &Theme) {
             }
             MdBlock::List { start, items } => {
                 for (index, item) in items.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_top(|ui| {
                         ui.add_space(theme.space.s10);
                         let marker = start.map_or_else(
                             || "•".to_owned(),
                             |first| format!("{}.", first + index as u64),
                         );
                         ui.label(RichText::new(marker).color(theme.colors.text_muted));
+                        ui.add_space(theme.space.s6);
                         ui.vertical(|ui| render_blocks(ui, &item.blocks, theme));
                     });
                 }

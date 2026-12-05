@@ -262,13 +262,16 @@ fn tool_group_block(ui: &mut Ui, group: &mut ToolGroup, rewound: bool, theme: &T
                 ui.label(muted(state, theme, theme.text.meta));
             });
             if !call.input.is_empty() {
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     ui.add_space(theme.space.s22);
-                    ui.label(
-                        RichText::new(&call.input)
-                            .monospace()
-                            .size(theme.text.meta)
-                            .color(theme.colors.text_muted),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&call.input)
+                                .monospace()
+                                .size(theme.text.meta)
+                                .color(theme.colors.text_muted),
+                        )
+                        .wrap(),
                     );
                 });
             }
@@ -326,17 +329,20 @@ fn plan_card_block(
                 } else {
                     theme.colors.text_muted
                 };
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = theme.space.s6;
                     ui.label(
                         RichText::new(mark)
                             .size(theme.text.dense)
                             .color(mark_colour),
                     );
-                    ui.label(
-                        RichText::new(&step.text)
-                            .size(theme.text.dense)
-                            .color(colour),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&step.text)
+                                .size(theme.text.dense)
+                                .color(colour),
+                        )
+                        .wrap(),
                     );
                 });
             }
