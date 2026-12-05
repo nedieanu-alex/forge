@@ -309,6 +309,11 @@ impl Shell {
         self.ide.open_file_for_test(path)
     }
 
+    #[doc(hidden)]
+    pub fn active_ide_cursor_for_test(&self) -> Option<(PathBuf, usize)> {
+        self.ide.active_cursor_for_test()
+    }
+
     /// Whether the active IDE editor has unsaved changes. Test-only observability for
     /// input-path regression tests.
     #[doc(hidden)]
@@ -483,6 +488,7 @@ impl Shell {
             pane.native_page = None;
         }
         self.drain_port();
+        self.switch_for_reveal();
         self.drain_browser_port(ui.ctx());
         self.sync_project_layout();
         self.issue_followups();
@@ -867,6 +873,19 @@ impl Shell {
         }
     }
 
+    fn switch_for_reveal(&mut self) {
+        if self.state.pending_reveal.is_none() {
+            return;
+        }
+        if self.app == AppKind::Code {
+            self.hide_browser();
+            self.mode = LayoutMode::Ide;
+            self.left_visible = true;
+        } else {
+            self.state.pending_reveal = None;
+        }
+    }
+
     fn drain_port(&mut self) {
         if self.sample_mode {
             return;
@@ -1211,6 +1230,10 @@ impl Shell {
                 },
                 self.port.as_deref_mut(),
             );
+            if let Some(reveal) = self.state.pending_reveal.take() {
+                self.ide.reveal(&reveal.path, reveal.line);
+                ui.ctx().request_repaint();
+            }
             self.apply_ide_output(output);
             return;
         }
