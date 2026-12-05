@@ -174,6 +174,84 @@ async fn agent_runs_a_command_waits_for_exit_and_reads_the_last_error_line() {
     t.h.finish(&[held]).await;
 }
 
+#[cfg(windows)]
+fn link_dir(target: &std::path::Path, link: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("cmd")
+        .creation_flags(0x0800_0000)
+        .args(["/c", "mklink", "/J"])
+        .arg(link.to_string_lossy().replace('/', "\\"))
+        .arg(target.to_string_lossy().replace('/', "\\"))
+        .output()
+        .map_err(|err| err.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+}
+
+#[cfg(unix)]
+fn link_dir(target: &std::path::Path, link: &std::path::Path) -> Result<(), String> {
+    std::os::unix::fs::symlink(target, link).map_err(|err| err.to_string())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_terminal_cwd_through_a_link_or_missing_folder_is_refused() {
+    let t = terms("link").await;
+    let h = &t.h;
+    let outside = project_root("term-link-outside");
+    let link = t.root.join("escape");
+    if let Err(reason) = link_dir(&outside, &link) {
+        println!("skipped: cannot create a directory link here: {reason}");
+        t.h.finish(&[]).await;
+        return;
+    }
+    let (cap, held) = h.agent(h.session, AgentMode::Build).await;
+
+    let linked = h
+        .act(
+            Some(&cap),
+            "terminal.run",
+            json!({"command": FAILING, "cwd": "escape"}),
+        )
+        .await;
+    let err = linked.expect_err("a link out of the project is refused");
+    assert!(err.message.contains("outside the project"), "{err:?}");
+
+    let missing = h
+        .act(
+            Some(&cap),
+            "terminal.run",
+            json!({"command": FAILING, "cwd": "no-such-folder"}),
+        )
+        .await;
+    let err = missing.expect_err("a missing folder is refused");
+    assert!(err.message.contains("does not exist"), "{err:?}");
+
+    std::fs::create_dir_all(t.root.join("inside")).unwrap();
+    let inside = h
+        .act(
+            Some(&cap),
+            "terminal.run",
+            json!({"command": FAILING, "cwd": "inside"}),
+        )
+        .await
+        .expect("a real folder inside the project is allowed");
+    h.client.term_close(term_id(&inside)).await.unwrap();
+
+    let user = h
+        .client
+        .term_open(TermSpec {
+            cwd: outside.clone(),
+            ..user_shell(&t)
+        })
+        .await
+        .expect("the user's own terminal is not confined");
+    h.client.term_close(user.id).await.unwrap();
+    t.h.finish(&[held]).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_reads_the_users_terminal_but_cannot_type_into_it() {
     let t = terms("user").await;

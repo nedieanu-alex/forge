@@ -1313,9 +1313,23 @@ async fn handle_term_request(
             let shell = blocking(&shared.store, |s| s.kv_get("terminal.shell"))
                 .await
                 .map_err(|err| store_error(&err))?;
+            let confine = if spec.opened_by.is_some() {
+                let project = spec.project;
+                let projects = blocking(&shared.store, |s| s.projects())
+                    .await
+                    .map_err(|err| store_error(&err))?;
+                projects
+                    .into_iter()
+                    .find(|p| p.id == project)
+                    .map(|p| p.root)
+            } else {
+                None
+            };
             let terminals = shared.terminals.clone();
-            let terminal =
-                terminal_blocking(move || terminals.open(spec, shell.as_deref())).await?;
+            let terminal = terminal_blocking(move || {
+                terminals.open_within(spec, shell.as_deref(), confine.as_deref())
+            })
+            .await?;
             Ok((
                 Reply::Term {
                     reply: TermReply::Opened { terminal },

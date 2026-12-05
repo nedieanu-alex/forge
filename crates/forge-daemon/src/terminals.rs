@@ -140,6 +140,29 @@ struct Inner {
     terminals: HashMap<TermId, TerminalEntry>,
 }
 
+fn ensure_inside(root: &Path, cwd: &Path) -> Result<(), TerminalError> {
+    let real_root = root.canonicalize().map_err(|err| {
+        TerminalError::BadInput(format!(
+            "project folder {} is unreadable: {err}",
+            root.display()
+        ))
+    })?;
+    let real_cwd = cwd.canonicalize().map_err(|err| {
+        TerminalError::BadInput(format!(
+            "working folder {} does not exist or is unreadable: {err}",
+            cwd.display()
+        ))
+    })?;
+    if real_cwd.starts_with(&real_root) {
+        Ok(())
+    } else {
+        Err(TerminalError::BadInput(format!(
+            "working folder {} resolves outside the project; use a folder that really lives inside it",
+            cwd.display()
+        )))
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -172,6 +195,18 @@ impl Terminals {
         spec: TermSpec,
         shell_override: Option<&str>,
     ) -> Result<TermInfo, TerminalError> {
+        self.open_within(spec, shell_override, None)
+    }
+
+    pub fn open_within(
+        &self,
+        spec: TermSpec,
+        shell_override: Option<&str>,
+        confine: Option<&Path>,
+    ) -> Result<TermInfo, TerminalError> {
+        if let Some(root) = confine {
+            ensure_inside(root, &spec.cwd)?;
+        }
         let size =
             TermSize::new(spec.size.cols, spec.size.rows).map_err(TerminalError::BadInput)?;
         if let Some(command) = &spec.command
