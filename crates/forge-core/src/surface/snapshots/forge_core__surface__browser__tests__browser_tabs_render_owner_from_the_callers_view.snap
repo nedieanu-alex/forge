@@ -1,0 +1,18 @@
+---
+source: crates/forge-core/src/surface/browser.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+browser.tabs · project 3 · rev 9900
+tab 4 · yours · agent control · https://localhost:5173/settings
+tab 2 · the user's · user control · https://docs.rs/egui
+tab 6 · session #41 · stopped
+---
+browser.tabs · project 3 · rev 9900
+tab 2 · the user's · user control · https://docs.rs/egui
+tab 4 · session #7 · agent control · https://localhost:5173/settings
+tab 6 · session #41 · stopped
+---
+browser.tabs · project 3 · rev 9900
+no tabs open; browser_navigate opens yours
+---
+{"project":3,"rows":[{"control":"agent","device":"desktop","id":4,"owner":"you","session":7,"title":"Title 4","url":"https://localhost:5173/settings"},{"control":"user","device":"desktop","id":2,"owner":"user","session":null,"title":"Title 2","url":"https://docs.rs/egui"},{"control":"stopped","device":"desktop","id":6,"owner":"session","session":41,"title":"Title 6","url":""}],"total":3}

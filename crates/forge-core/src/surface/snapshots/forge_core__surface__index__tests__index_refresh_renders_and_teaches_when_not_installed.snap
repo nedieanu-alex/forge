@@ -1,0 +1,11 @@
+---
+source: crates/forge-core/src/surface/index.rs
+expression: "lines.join(\"\\n---\\n\")"
+---
+index refresh queued; follow it with forge_wait(["index.phase"]) or forge_read("index.status")
+---
+unavailable: the code index is not installed
+next: a person installs the code index in Settings > Code index; nothing is downloaded until they do
+---
+busy: the index is being built
+next: wait for index.phase, then read index.status

@@ -30,5 +30,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 forge-term.workspace = true
+insta.workspace = true
 forge-index = { path = "../forge-index", features = ["test-support"] }
 tempfile = "=3.27.0"

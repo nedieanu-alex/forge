@@ -1,0 +1,18 @@
+---
+source: crates/forge-core/src/surface/heads.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+head #5 · 2 files · +120 −14 · rev 9900
+crates/forge-ui/src/sessions.rs +80 −10
+crates/forge-core/src/lib.rs +40 −4
+
+--- a/x
++++ b/x
+@@ -1 +1 @@
+-a
++b
+
+---
+{"added":120,"files":[{"added":80,"path":"crates/forge-ui/src/sessions.rs","removed":10},{"added":40,"path":"crates/forge-core/src/lib.rs","removed":4}],"head":5,"patch_bytes":1,"removed":14,"truncated":false}
+---
+… patch cut at 2914 of 12000 bytes; truncated by Hydra: yes

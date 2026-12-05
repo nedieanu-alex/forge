@@ -1,0 +1,11 @@
+---
+source: crates/forge-core/src/surface/browser.rs
+expression: "lines.join(\"\\n---\\n\")"
+---
+closed your browser tab
+---
+no_window: no Forge window is open to host browser tabs
+next: ask the user to open Forge
+---
+not_allowed: browser use was stopped by the user
+next: do not retry; ask the user

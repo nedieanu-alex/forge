@@ -1,0 +1,15 @@
+---
+source: crates/forge-core/src/surface/index.rs
+expression: "[own, all, none, json_page].join(\"\\n---\\n\")"
+---
+index.status · codegraph 1.6.7 · auto on · rev 9900
+project 3: ready · 1204 files · 18900 symbols · synced 3m ago
+---
+index.status · codegraph 1.6.7 · auto on · rev 9900
+project 3: ready · 1204 files · 18900 symbols · synced 3m ago
+project 5: failed · boom
+---
+index.status · no backend · auto on · rev 9900
+project 3: not installed · a person installs the code index in Settings > Code index; nothing is downloaded until they do
+---
+{"auto":true,"backend":"code_graph","rows":[{"phase":{"files":1204,"phase":"ready","symbols":18900,"synced_ms":1799999820000},"project":3}],"version":"1.6.7"}

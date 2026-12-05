@@ -1,0 +1,28 @@
+---
+source: crates/forge-daemon/tests/surface_misc.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+not_allowed: Plan and Ask turns only read; ask the user to switch to Build
+---
+not_found: head #1 is not one of your heads
+---
+bad_input: `head.diff`: missing field `head`
+example: forge_read("head.diff", {})
+next: input: head: 1..9223372036854775807, lead?: 1..9223372036854775807
+---
+bad_input: `head.diff`: field `lead` must be an integer
+example: forge_read("head.diff", {})
+next: input: head: 1..9223372036854775807, lead?: 1..9223372036854775807
+---
+not_allowed: tab #4294967297 is the user's; you may only close your own tabs
+---
+not_found: no tab #999 in this project
+---
+bad_input: `browser.tab.close`: missing field `tab`
+example: forge_do("browser.tab.close", {"tab": 4})
+next: input: tab: 0..9223372036854775807
+---
+bad_input: `browser.tabs`: unknown field `tabs`
+valid: project, format
+example: forge_read("browser.tabs", {})
+next: did you mean `project`?
