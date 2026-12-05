@@ -191,6 +191,7 @@ fn schema_v2_tables_and_indexes() {
         ("table", "session_seeds"),
         ("table", "sessions"),
         ("table", "settings"),
+        ("table", "settings_counter"),
         ("table", "turns"),
     ]
     .iter()
