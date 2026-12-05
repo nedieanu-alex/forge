@@ -1,0 +1,18 @@
+---
+source: crates/forge-core/src/surface/settings.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+bad_input: no setting `dev.cmd`
+valid: dev.command, verify.commands, pair.default, session.compact_at, workspace.grant
+next: forge_read("settings")
+---
+bad_input: `session.compact_at` takes a whole number from 30 to 95 (`number`)
+example: forge_do("settings.set", {"key": "session.compact_at", "number": 95})
+---
+not_allowed: workspace.grant is a security setting; only people can change it
+next: ask the user (Settings arrive in M8)
+---
+stale: the setting changed since you read it; settings are at rev 14
+next: forge_read("settings")
+---
+bad_input: `workspace.grant` cannot be set on this layer; it is set per project

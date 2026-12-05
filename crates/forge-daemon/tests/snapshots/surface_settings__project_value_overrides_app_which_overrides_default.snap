@@ -1,0 +1,9 @@
+---
+source: crates/forge-daemon/tests/surface_settings.rs
+expression: "lines.join(\"\\n\")"
+---
+dev.command = unset   default · not used yet (M8)
+verify.commands = []   default · not used yet (M8)
+pair.default = "none"   default · not used yet (M8)
+session.compact_at = 70   default
+workspace.grant = "none"   default · security, people only
