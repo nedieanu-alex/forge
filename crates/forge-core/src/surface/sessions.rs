@@ -1,7 +1,7 @@
 use serde_json::{Map, Value, json};
 
 use super::catalogue::{
-    ReadFormat, age, cut, input_project, int_param, snake, tokens, unexpected_reply,
+    ReadFormat, age, cut, echo, input_project, int_param, snake, tokens, unexpected_reply,
 };
 use super::error::{SurfaceError, SurfaceErrorCode};
 use super::exposure::Exposure;
@@ -644,7 +644,11 @@ fn render_sessions(
     })
 }
 
-fn render_session_create(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_session_create(
+    reply: Reply,
+    _input: &Value,
+    _ctx: &RenderCtx,
+) -> Result<ActOutcome, SurfaceError> {
     let Reply::SessionCreated { session } = reply else {
         return Err(unexpected_reply(SESSION_CREATE));
     };
@@ -688,7 +692,11 @@ fn end_text(end: &TurnEnd) -> String {
     }
 }
 
-fn render_update(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_update(
+    reply: Reply,
+    _input: &Value,
+    _ctx: &RenderCtx,
+) -> Result<ActOutcome, SurfaceError> {
     let Reply::SessionUpdated { session } = reply else {
         return Err(unexpected_reply(SESSION_UPDATE));
     };
@@ -706,50 +714,81 @@ fn render_update(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceEr
     })
 }
 
-fn render_send(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn asked_session(input: &Value) -> String {
+    int_param(input, "session")
+        .map_or_else(|| "the session".to_owned(), |id| format!("session #{id}"))
+}
+
+fn render_send(reply: Reply, input: &Value, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
     let Reply::TurnStarted { turn } = reply else {
         return Err(unexpected_reply(SESSION_SEND));
     };
+    let mode = echo(input, "mode", 8).map_or_else(String::new, |mode| format!(" ({mode})"));
     Ok(ActOutcome {
         text: format!(
-            "sent · turn #{} started\nwatch: forge_wait([\"{SESSION_TURN_ENDED}\"], 55); its line names turn #{}",
-            turn.0, turn.0
+            "sent to {} · turn #{} started{mode}\nwatch: forge_wait([\"{SESSION_TURN_ENDED}\"], 55); its line names turn #{}",
+            asked_session(input),
+            turn.0,
+            turn.0
         ),
         data: json!({ "turn": turn.0 }),
         undo: None,
     })
 }
 
-fn render_interrupt(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_interrupt(
+    reply: Reply,
+    input: &Value,
+    _ctx: &RenderCtx,
+) -> Result<ActOutcome, SurfaceError> {
     let Reply::TurnInterrupted = reply else {
         return Err(unexpected_reply(SESSION_INTERRUPT));
     };
     Ok(ActOutcome {
         text: format!(
-            "asked the turn to stop; it ends as interrupted ({SESSION_TURN_ENDED} names it)"
+            "asked the turn of {} to stop; it ends as interrupted ({SESSION_TURN_ENDED} names it)",
+            asked_session(input)
         ),
         data: json!({ "stopped": true }),
         undo: None,
     })
 }
 
-fn render_rewind(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_rewind(
+    reply: Reply,
+    input: &Value,
+    _ctx: &RenderCtx,
+) -> Result<ActOutcome, SurfaceError> {
     let Reply::Rewound = reply else {
         return Err(unexpected_reply(SESSION_REWIND));
     };
+    let checkpoint = int_param(input, "checkpoint").map_or_else(
+        || "the checkpoint".to_owned(),
+        |n| format!("checkpoint {n}"),
+    );
     Ok(ActOutcome {
-        text: "rewound the project files to the checkpoint".to_owned(),
+        text: format!(
+            "rewound the project files to {checkpoint} of {}",
+            asked_session(input)
+        ),
         data: json!({ "rewound": true }),
         undo: None,
     })
 }
 
-fn render_delete(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_delete(
+    reply: Reply,
+    input: &Value,
+    _ctx: &RenderCtx,
+) -> Result<ActOutcome, SurfaceError> {
     let Reply::SessionDeleted = reply else {
         return Err(unexpected_reply(SESSION_DELETE));
     };
     Ok(ActOutcome {
-        text: "deleted the session, its turns and its browser profile".to_owned(),
+        text: format!(
+            "deleted {}, its turns and its browser profile",
+            asked_session(input)
+        ),
         data: json!({ "deleted": true }),
         undo: None,
     })
@@ -1097,13 +1136,14 @@ mod tests {
             Reply::SessionCreated {
                 session: row(43, SessionStatus::Idle, "", 0),
             },
+            &json!({}),
             &ctx(),
         );
         assert_eq!(
             out.map(|o| o.text),
             Ok("created session #43 in project 3 (idle, claude default)".to_owned())
         );
-        let wrong = (ACTIONS[0].render)(Reply::Pong, &ctx());
+        let wrong = (ACTIONS[0].render)(Reply::Pong, &json!({}), &ctx());
         assert_eq!(wrong.map_err(|e| e.code), Err(SurfaceErrorCode::Internal));
     }
 
@@ -1198,15 +1238,15 @@ mod tests {
             Reply::SessionUpdated {
                 session: row(43, SessionStatus::Idle, "Tabs", 0),
             },
+            &json!({"title": "  Tabs  "}),
             &self::ctx(),
         )));
-        let send = (action(SESSION_SEND).bind)(
-            &json!({"session": 43, "text": "run the tests", "mode": "plan"}),
-            &ctx,
-        );
+        let send_input = json!({"session": 43, "text": "run the tests", "mode": "plan"});
+        let send = (action(SESSION_SEND).bind)(&send_input, &ctx);
         lines.push(format!("{SESSION_SEND} bind: {send:?}"));
         lines.push(outcome((action(SESSION_SEND).render)(
             Reply::TurnStarted { turn: TurnId(812) },
+            &send_input,
             &self::ctx(),
         )));
         let running = agent_ctx(42, found(43, Some(811), false));
@@ -1214,18 +1254,22 @@ mod tests {
         lines.push(format!("{SESSION_INTERRUPT} bind: {interrupt:?}"));
         lines.push(outcome((action(SESSION_INTERRUPT).render)(
             Reply::TurnInterrupted,
+            &json!({"session": 43}),
             &self::ctx(),
         )));
-        let rewind = (action(SESSION_REWIND).bind)(&json!({"session": 43, "checkpoint": 3}), &ctx);
+        let rewind_input = json!({"session": 43, "checkpoint": 3});
+        let rewind = (action(SESSION_REWIND).bind)(&rewind_input, &ctx);
         lines.push(format!("{SESSION_REWIND} bind: {rewind:?}"));
         lines.push(outcome((action(SESSION_REWIND).render)(
             Reply::Rewound,
+            &rewind_input,
             &self::ctx(),
         )));
         let delete = (action(SESSION_DELETE).bind)(&json!({"session": 43}), &ctx);
         lines.push(format!("{SESSION_DELETE} bind: {delete:?}"));
         lines.push(outcome((action(SESSION_DELETE).render)(
             Reply::SessionDeleted,
+            &json!({"session": 43}),
             &self::ctx(),
         )));
         let transcript = (RESOURCES[1].bind)(&json!({"turns": 2, "before": 6}), &ctx);
@@ -1240,9 +1284,25 @@ mod tests {
         lines.push(format!("{SESSION_TRANSCRIPT} own: {own:?}"));
         lines.push(outcome((action(SESSION_SEND).render)(
             Reply::Pong,
+            &send_input,
             &self::ctx(),
         )));
         insta::assert_snapshot!(lines.join("\n---\n"));
+    }
+
+    #[test]
+    fn send_reply_names_the_target_and_never_echoes_the_text() {
+        let input = json!({"session": 43, "text": "secret prompt\nsecond line", "mode": "ask"});
+        let out = (action(SESSION_SEND).render)(
+            Reply::TurnStarted { turn: TurnId(812) },
+            &input,
+            &self::ctx(),
+        )
+        .map(|o| o.text)
+        .unwrap_or_default();
+        let first = out.lines().next().unwrap_or_default();
+        assert_eq!(first, "sent to session #43 · turn #812 started (ask)");
+        assert!(!out.contains("secret prompt"), "{out}");
     }
 
     #[test]

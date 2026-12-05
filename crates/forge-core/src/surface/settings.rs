@@ -368,7 +368,7 @@ fn render_read(reply: Reply, params: &Value, ctx: &RenderCtx) -> Result<ReadOutc
     })
 }
 
-fn render_set(reply: Reply, ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_set(reply: Reply, input: &Value, ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
     let SettingsReply::Set { key, old, new, rev } = reply_of(reply, SETTINGS_SET)? else {
         return Err(unexpected_reply(SETTINGS_SET));
     };
@@ -383,11 +383,13 @@ fn render_set(reply: Reply, ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError>
         Some(value) => format!("{}: {value}", json!(field_of(value))),
         None => r#""clear": true"#.to_owned(),
     };
-    let same = if ctx.caller.is_some() {
-        ""
-    } else {
-        r#", "layer": "<the same layer>", "project": "<the same project>""#
-    };
+    let mut same = String::new();
+    if let Some(layer) = input.get("layer").and_then(Value::as_str) {
+        same.push_str(&format!(", \"layer\": {}", json!(cut(layer, 16))));
+    }
+    if let Some(project) = input_project(input) {
+        same.push_str(&format!(", \"project\": {}", project.0));
+    }
     let undo = format!(
         "forge_do(\"{SETTINGS_SET}\", {{\"key\": {}, {restore}{same}}})",
         json!(key)
@@ -542,6 +544,11 @@ mod tests {
         )
         .expect("render");
         let set = |old: Option<Value>, new: Option<Value>, ctx: &RenderCtx| {
+            let input = if ctx.caller.is_some() {
+                json!({"key": DEV_COMMAND, "clear": true})
+            } else {
+                json!({"key": DEV_COMMAND, "clear": true, "layer": "project", "project": 5})
+            };
             let out = (ACTIONS[0].render)(
                 settings(SettingsReply::Set {
                     key: DEV_COMMAND.into(),
@@ -549,6 +556,7 @@ mod tests {
                     new,
                     rev: 13,
                 }),
+                &input,
                 ctx,
             )
             .expect("render");
@@ -582,6 +590,7 @@ mod tests {
                     new: Some(json!(60)),
                     rev: 2,
                 }),
+                &json!({"key": COMPACT_AT, "number": 60}),
                 &agent_ctx(),
             )
             .expect("render");
@@ -620,11 +629,37 @@ mod tests {
         let texts: Vec<String> = errors
             .into_iter()
             .map(|err| {
-                (ACTIONS[0].render)(settings(SettingsReply::Refused(err)), &agent_ctx())
-                    .map_or_else(|e| e.to_text(), |o| o.text)
+                (ACTIONS[0].render)(
+                    settings(SettingsReply::Refused(err)),
+                    &json!({"key": COMPACT_AT, "number": 60}),
+                    &agent_ctx(),
+                )
+                .map_or_else(|e| e.to_text(), |o| o.text)
             })
             .collect();
         insta::assert_snapshot!(texts.join("\n---\n"));
+    }
+
+    #[test]
+    fn set_undo_repeats_the_asked_layer_and_project_without_placeholders() {
+        let out = (ACTIONS[0].render)(
+            settings(SettingsReply::Set {
+                key: DEV_COMMAND.into(),
+                old: None,
+                new: Some(json!("npm run dev")),
+                rev: 13,
+            }),
+            &json!({"key": DEV_COMMAND, "text": "npm run dev\nsecond", "layer": "app", "project": 7}),
+            &person_ctx(),
+        )
+        .expect("render");
+        assert_eq!(
+            out.undo.as_deref(),
+            Some(
+                r#"forge_do("settings.set", {"key": "dev.command", "clear": true, "layer": "app", "project": 7})"#
+            )
+        );
+        assert!(!out.text.contains('\n'), "{}", out.text);
     }
 
     #[test]
@@ -651,7 +686,7 @@ mod tests {
 
     #[test]
     fn wrong_replies_are_internal_errors() {
-        let err = (ACTIONS[0].render)(Reply::Pong, &agent_ctx()).expect_err("wrong");
+        let err = (ACTIONS[0].render)(Reply::Pong, &json!({}), &agent_ctx()).expect_err("wrong");
         assert_eq!(err.code, SurfaceErrorCode::Internal);
     }
 }

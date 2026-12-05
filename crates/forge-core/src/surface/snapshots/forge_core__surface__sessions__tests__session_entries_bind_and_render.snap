@@ -8,20 +8,20 @@ renamed session #43 to "Tabs"
 ---
 session.send bind: Ok(StartTurn(StartTurn { session: SessionId(43), prompt: "[from session #42] run the tests", mode: Plan, engine: Claude, model: None, effort: None, attachments: [], approves_plan: None, acp: None }))
 ---
-sent · turn #812 started
+sent to session #43 · turn #812 started (plan)
 watch: forge_wait(["session.turn.ended"], 55); its line names turn #812
 ---
 session.interrupt bind: Ok(InterruptTurn { turn: TurnId(811) })
 ---
-asked the turn to stop; it ends as interrupted (session.turn.ended names it)
+asked the turn of session #43 to stop; it ends as interrupted (session.turn.ended names it)
 ---
 session.rewind bind: Ok(Rewind { session: SessionId(43), checkpoint: 3 })
 ---
-rewound the project files to the checkpoint
+rewound the project files to checkpoint 3 of session #43
 ---
 session.delete bind: Ok(DeleteSession { session: SessionId(43) })
 ---
-deleted the session, its turns and its browser profile
+deleted session #43, its turns and its browser profile
 ---
 session.transcript bind: Ok(Session { call: Transcript { session: SessionId(43), before: Some(6), turns: 2, full_turn: None } })
 ---

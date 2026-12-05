@@ -19,4 +19,4 @@ dev.command cleared in project 3 (rev 13)
 undo: forge_do("settings.set", {"key": "dev.command", "text": "npm run dev"})
 ---
 dev.command cleared (rev 13)
-undo: forge_do("settings.set", {"key": "dev.command", "text": "npm run dev", "layer": "<the same layer>", "project": "<the same project>"})
+undo: forge_do("settings.set", {"key": "dev.command", "text": "npm run dev", "layer": "project", "project": 5})

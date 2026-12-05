@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::ansi::plain_lines;
-use super::catalogue::{ReadFormat, cut, input_project, int_param, unexpected_reply};
+use super::catalogue::{ReadFormat, cut, echo, input_project, int_param, unexpected_reply};
 use super::error::{SurfaceError, SurfaceErrorCode};
 use super::exposure::Exposure;
 use super::schema::{Prop, Schema, Ty};
@@ -46,6 +46,7 @@ pub const TERM_SIZE: TermSize = TermSize {
     rows: 40,
 };
 const ENTER: &str = "\r";
+const ECHO_CHARS: usize = 80;
 
 const PROJECT: Prop = Prop {
     name: "project",
@@ -628,7 +629,7 @@ fn render_output(
     })
 }
 
-fn render_run(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_run(reply: Reply, input: &Value, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
     let Reply::Term {
         reply: TermReply::Opened { terminal },
     } = reply
@@ -636,16 +637,20 @@ fn render_run(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError
         return Err(unexpected_reply(TERMINAL_RUN));
     };
     let id = terminal.id.0;
+    let command = echo(input, "command", ECHO_CHARS).unwrap_or_default();
+    let place = echo(input, "cwd", ECHO_CHARS)
+        .filter(|cwd| !cwd.is_empty())
+        .unwrap_or_else(|| "the project folder".to_owned());
     Ok(ActOutcome {
         text: format!(
-            "terminal #{id} running a task the user can see\nwhen it ends: forge_wait([\"{TERMINAL_EXITED}\"], 55) then forge_read(\"{TERMINAL_OUTPUT}\", {{\"terminal\": {id}, \"grep\": \"error\"}})"
+            "terminal #{id} running \"{command}\" in {place}, where the user can see it\nwhen it ends: forge_wait([\"{TERMINAL_EXITED}\"], 55) then forge_read(\"{TERMINAL_OUTPUT}\", {{\"terminal\": {id}, \"grep\": \"error\"}})"
         ),
         data: json!({"terminal": id, "kind": kind_name(terminal.kind)}),
         undo: None,
     })
 }
 
-fn render_open(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_open(reply: Reply, _input: &Value, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
     let Reply::Term {
         reply: TermReply::Opened { terminal },
     } = reply
@@ -662,31 +667,33 @@ fn render_open(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceErro
     })
 }
 
-fn render_input(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_input(reply: Reply, input: &Value, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
     let Reply::Term {
         reply: TermReply::Written,
     } = reply
     else {
         return Err(unexpected_reply(TERMINAL_INPUT));
     };
+    let id = int_param(input, "terminal").unwrap_or_default();
     Ok(ActOutcome {
         text: format!(
-            "typed into the terminal; read the result with forge_read(\"{TERMINAL_OUTPUT}\", {{\"terminal\": <id>}})"
+            "typed into terminal #{id}; read the result with forge_read(\"{TERMINAL_OUTPUT}\", {{\"terminal\": {id}}})"
         ),
         data: json!({"written": true}),
         undo: None,
     })
 }
 
-fn render_close(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_close(reply: Reply, input: &Value, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
     let Reply::Term {
         reply: TermReply::Closed,
     } = reply
     else {
         return Err(unexpected_reply(TERMINAL_CLOSE));
     };
+    let id = int_param(input, "terminal").unwrap_or_default();
     Ok(ActOutcome {
-        text: "closed the terminal and stopped its processes".to_owned(),
+        text: format!("closed terminal #{id} and stopped its processes"),
         data: json!({"closed": true}),
         undo: None,
     })
@@ -965,12 +972,58 @@ mod tests {
     #[test]
     fn renders_reject_other_replies() {
         assert_eq!(
-            (ACTIONS[0].render)(Reply::Pong, &ctx()).map_err(|e| e.code),
+            (ACTIONS[0].render)(Reply::Pong, &json!({}), &ctx()).map_err(|e| e.code),
             Err(SurfaceErrorCode::Internal)
         );
         assert_eq!(
             (RESOURCES[2].render)(Reply::Pong, &json!({}), &ctx()).map_err(|e| e.code),
             Err(SurfaceErrorCode::Internal)
         );
+    }
+
+    #[test]
+    fn action_replies_echo_the_command_and_terminal_cut_and_one_lined() {
+        let opened = || Reply::Term {
+            reply: TermReply::Opened {
+                terminal: info(7, TermKind::Task, Some(42), None),
+            },
+        };
+        let text = |id: usize, reply: Reply, input: Value| {
+            (ACTIONS[id].render)(reply, &input, &ctx()).map_or_else(|e| e.to_text(), |o| o.text)
+        };
+        let run = text(0, opened(), json!({"command": "cargo test -p forge-ui"}));
+        assert_eq!(
+            run.lines().next(),
+            Some(
+                "terminal #7 running \"cargo test -p forge-ui\" in the project folder, where the user can see it"
+            )
+        );
+        let long = format!("cargo test {}\nrm -rf target", "x".repeat(300));
+        let run = text(
+            0,
+            opened(),
+            json!({"command": long, "cwd": "crates/forge-ui"}),
+        );
+        let first = run.lines().next().unwrap_or_default();
+        assert!(first.contains("x…\" in crates/forge-ui"), "{first}");
+        assert!(!run.contains("rm -rf"), "{run}");
+        assert!(first.chars().count() < 160, "{first}");
+        let typed = text(
+            2,
+            Reply::Term {
+                reply: TermReply::Written,
+            },
+            json!({"terminal": 7, "text": "ls"}),
+        );
+        assert!(typed.starts_with("typed into terminal #7;"), "{typed}");
+        assert!(typed.contains(r#"{"terminal": 7}"#), "{typed}");
+        let closed = text(
+            3,
+            Reply::Term {
+                reply: TermReply::Closed,
+            },
+            json!({"terminal": 7}),
+        );
+        assert_eq!(closed, "closed terminal #7 and stopped its processes");
     }
 }

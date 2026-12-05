@@ -426,7 +426,11 @@ fn patch_refused(err: SessionError) -> SurfaceError {
     }
 }
 
-fn render_patch(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_patch(
+    reply: Reply,
+    _input: &Value,
+    _ctx: &RenderCtx,
+) -> Result<ActOutcome, SurfaceError> {
     let (view, dropped) = match reply {
         Reply::Session {
             reply: SessionReply::LedgerPatched { view, dropped },
@@ -759,6 +763,7 @@ mod tests {
                     dropped: 2,
                 },
             },
+            &json!({}),
             &ctx(),
         )
         .unwrap();
@@ -782,6 +787,7 @@ mod tests {
                 Reply::Session {
                     reply: SessionReply::Refused(err),
                 },
+                &json!({}),
                 &ctx(),
             )
             .unwrap_err()

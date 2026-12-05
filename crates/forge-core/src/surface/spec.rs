@@ -82,7 +82,7 @@ pub struct ActionSpec {
     pub errors: &'static [SurfaceErrorCode],
     pub undo: Undo,
     pub bind: BindFn,
-    pub render: fn(Reply, &RenderCtx) -> Result<ActOutcome, SurfaceError>,
+    pub render: fn(Reply, &serde_json::Value, &RenderCtx) -> Result<ActOutcome, SurfaceError>,
     pub self_service: bool,
     pub person: Option<&'static str>,
 }

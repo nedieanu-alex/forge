@@ -88,7 +88,7 @@ fn bind_open(input: &Value, _ctx: &BindCtx) -> Result<Request, SurfaceError> {
     Ok(Request::OpenProject { root })
 }
 
-fn render_open(reply: Reply, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
+fn render_open(reply: Reply, _input: &Value, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
     let Reply::Project { project, branch } = reply else {
         return Err(unexpected_reply(PROJECT_OPEN));
     };
@@ -239,6 +239,7 @@ mod tests {
                 project: project(4, "Site"),
                 branch: Some("main".into()),
             },
+            &json!({"root": "site"}),
             &ctx,
         );
         assert_eq!(

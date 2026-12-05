@@ -2,7 +2,7 @@
 source: crates/forge-core/src/surface/browser.rs
 expression: "lines.join(\"\\n---\\n\")"
 ---
-closed your browser tab
+closed your browser tab 4
 ---
 no_window: no Forge window is open to host browser tabs
 next: ask the user to open Forge

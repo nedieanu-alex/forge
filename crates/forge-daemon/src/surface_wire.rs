@@ -765,7 +765,7 @@ async fn act_outcome(
         only_project: grant.only_project,
         caller: caller.session(),
     };
-    (spec.render)(reply, &ctx)
+    (spec.render)(reply, input, &ctx)
 }
 
 pub(crate) fn read<'a>(

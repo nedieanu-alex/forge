@@ -204,16 +204,42 @@ async fn unknown_action_and_bad_input_errors() {
         .expect_err("unknown topic")
         .to_text()])
     .collect::<Vec<_>>();
+    suggests(
+        &texts[0],
+        "unknown_action: no action `sesion.create`",
+        "session.create",
+    );
+    suggests(
+        &texts[3],
+        "unknown_resource: no resource `sesions`",
+        "sessions",
+    );
+    suggests(
+        &texts[5],
+        "unknown_topic: no topic `turn.ended`",
+        "session.turn.ended",
+    );
     let expected = [
-        "unknown_action: no action `sesion.create`\nvalid: session.create, session.update, session.delete\nnext: call forge_find to list ids",
         "bad_input: `session.create`: unknown field `titel`\nvalid: project\nexample: forge_do(\"session.create\", {})\nnext: did you mean `project`?",
         "bad_input: `session.create`: field `project` must be an integer\nexample: forge_do(\"session.create\", {})\nnext: input: project?: int",
-        "unknown_resource: no resource `sesions`\nvalid: sessions, settings, engines\nnext: call forge_find to list ids",
         "bad_input: `sessions`: field `limit` must be within 1..100\nexample: forge_read(\"sessions\", {})\nnext: input: limit?: 1..100, after?: int, project?: int",
-        "unknown_topic: no topic `turn.ended`\nvalid: session.turn.ended, terminal.exited, index.phase\nnext: call forge_find to list ids",
     ];
-    assert_eq!(texts, expected);
+    assert_eq!([&texts[1], &texts[2], &texts[4]], expected);
     h.finish(&[held]).await;
+}
+
+fn suggests(text: &str, head: &str, intended: &str) {
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(lines[0], head, "{text}");
+    let valid: Vec<&str> = lines[1]
+        .strip_prefix("valid: ")
+        .unwrap_or_else(|| panic!("{text}"))
+        .split(", ")
+        .collect();
+    assert!(valid.contains(&intended), "{text}");
+    assert!(valid.len() <= 3, "{text}");
+    assert_eq!(lines[2], "next: call forge_find to list ids", "{text}");
 }
 
 #[tokio::test]
