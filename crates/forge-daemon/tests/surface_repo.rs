@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::harness::{Harness, code, harness};
+use forge_core::Topic;
 use forge_core::agent::AgentMode;
 use forge_core::surface::SurfaceErrorCode;
+use forge_daemon::client::Client;
 use serde_json::{Value, json};
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -260,22 +262,23 @@ async fn discard_needs_approval_and_names_the_window_path() {
         .unwrap();
     assert!(spec.person.is_some_and(|p| p.contains("Source control")));
 
+    let mut listener = Client::connect(&h.daemon.data, "repo-listener")
+        .await
+        .unwrap();
+    listener
+        .subscribe(None, Some(Topic::session(h.session)))
+        .await
+        .unwrap();
     h.client.interrupt_turn(held).await.unwrap();
-    let mut result = Err(err);
-    for _ in 0..100 {
-        result = h
-            .act(
-                None,
-                "repo.discard",
-                json!({"path": "a.txt", "project": h.project.0}),
-            )
-            .await;
-        if result.is_ok() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    let out = result.unwrap();
+    while listener.next_event().await.unwrap().1.kind != "turn.ended" {}
+    let out = h
+        .act(
+            None,
+            "repo.discard",
+            json!({"path": "a.txt", "project": h.project.0}),
+        )
+        .await
+        .unwrap();
     assert!(text(&out).starts_with("discarded"), "{}", text(&out));
     assert_eq!(
         std::fs::read_to_string(root.join("a.txt"))

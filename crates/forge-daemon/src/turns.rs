@@ -1416,9 +1416,18 @@ impl TurnService {
             ended_ms: now_ms(),
         };
         let turn = run.row.id;
+        let mut state = self.inner.state.lock().await;
         if let Err(err) = blocking(&self.inner.store, move |s| s.end_turn(turn, &completion)).await
         {
             tracing::warn!(%err, "turn end could not be persisted");
+        }
+        let row = self.session_row(session).await;
+        let remove = matches!(
+            state.running.get(&session),
+            Some(RunningState::Running { turn: id, .. }) if *id == turn
+        );
+        if remove {
+            state.remove_session(session);
         }
         if let Err(err) = self
             .publish_agent(
@@ -1445,21 +1454,12 @@ impl TurnService {
         {
             tracing::warn!(%err, "checkpoint event could not be published");
         }
-        if let Ok(row) = self.session_row(session).await
+        if let Ok(row) = row
             && let Err(err) = self
                 .publish_agent(AgentEvent::SessionUpdated(row), session)
                 .await
         {
             tracing::warn!(%err, "session update event could not be published");
-        }
-
-        let mut state = self.inner.state.lock().await;
-        let remove = matches!(
-            state.running.get(&session),
-            Some(RunningState::Running { turn: id, .. }) if *id == turn
-        );
-        if remove {
-            state.remove_session(session);
         }
         drop(state);
         self.inner.caps.revoke_turn(turn);
