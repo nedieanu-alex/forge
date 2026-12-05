@@ -248,9 +248,27 @@ fn outcome(
         PortEvent::Command {
             id,
             operation,
-            result,
+            result: result.map_err(|error| one_line(&error)),
         },
     );
+}
+
+const SHOWN_ERROR_CHARS: usize = 160;
+
+/// The UI shows one short line; the full text is already in the log.
+fn one_line(error: &str) -> String {
+    let first = error.lines().next().unwrap_or_default().trim_end();
+    if first.chars().count() <= SHOWN_ERROR_CHARS && first.len() == error.trim_end().len() {
+        return first.to_owned();
+    }
+    let mut short: String = first
+        .chars()
+        .take(SHOWN_ERROR_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_owned();
+    short.push('…');
+    short
 }
 
 const LAST_PROJECT_KEY: &str = "ui.last_project_root";
@@ -976,6 +994,48 @@ async fn run_command(client: Arc<Client>, command: LinkCommand, queue: EventQueu
 #[allow(clippy::expect_used)]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn failed_command_reaches_the_ui_as_one_short_line() {
+        let queue = std::sync::Arc::new(super::Outbox {
+            events: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            repaint: std::sync::Mutex::new(None),
+        });
+        let refs: String = (0..40)
+            .map(|n| format!("refs/forge/checkpoints/1/{n}\n"))
+            .collect();
+        let error = format!(
+            "rejected: Internal: git: git update-ref: error: cannot lock ref '{refs}': unable to create directory"
+        );
+        super::outcome(
+            &queue,
+            PortCommandId(3),
+            PortOperation::DeleteSession,
+            Err(error),
+        );
+        let event = queue.events.lock().expect("queue").pop_front();
+        let Some(PortEvent::Command {
+            result: Err(shown), ..
+        }) = event
+        else {
+            panic!("expected a failed command, got {event:?}");
+        };
+        assert!(!shown.contains('\n'), "{shown}");
+        assert!(shown.chars().count() <= 161, "{shown}");
+        assert!(shown.starts_with("rejected: Internal: git: git update-ref"));
+
+        super::outcome(
+            &queue,
+            PortCommandId(4),
+            PortOperation::DeleteSession,
+            Err("daemon busy".to_owned()),
+        );
+        let event = queue.events.lock().expect("queue").pop_front();
+        assert!(
+            matches!(&event, Some(PortEvent::Command { result: Err(shown), .. }) if shown == "daemon busy"),
+            "{event:?}"
+        );
+    }
 
     #[test]
     fn link_answers_load_last_project_from_the_kv() {

@@ -1012,6 +1012,50 @@ fn replayed_update_does_not_resurrect_deleted_or_foreign_session() {
 }
 
 #[test]
+fn created_session_announced_before_its_reply_takes_the_later_title() {
+    use forge_core::agent::AgentEvent;
+    use forge_core::{Event, EventSeq, ProjectId, Topic};
+    use forge_ui::agent::port::{PortCommandId, PortEvent, PortOperation, PortOutcome};
+    use forge_ui::agent::state::AgentState;
+
+    let (project, mut row) = replay_project_and_row(3, 1);
+    row.session.title = "New session".to_owned();
+    let mut state = AgentState {
+        project: Some(project),
+        ..AgentState::default()
+    };
+    let updated = |seq: u64, row: &forge_core::agent::SessionRow| {
+        PortEvent::Daemon(Event {
+            seq: EventSeq(seq),
+            at_ms: forge_core::now_ms(),
+            topic: Topic::project(ProjectId(1)),
+            kind: "session.updated".to_owned(),
+            payload: serde_json::to_value(AgentEvent::SessionUpdated(row.clone())).expect("json"),
+        })
+    };
+    // The daemon publishes the new row on the event connection before it answers the
+    // create on the command connection, so the event can win the race.
+    state.apply(&updated(1, &row));
+    state.apply(&PortEvent::Command {
+        id: PortCommandId(1),
+        operation: PortOperation::CreateSession,
+        result: Ok(PortOutcome::SessionCreated {
+            session: row.clone(),
+        }),
+    });
+    let mut titled = row.clone();
+    titled.session.title = "Salam alekum brother".to_owned();
+    state.apply(&updated(2, &titled));
+
+    let titles: Vec<&str> = state
+        .sessions
+        .iter()
+        .map(|row| row.session.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Salam alekum brother"]);
+}
+
+#[test]
 fn send_becomes_stop_while_running() {
     use forge_core::agent::TurnId;
     use forge_ui::agent::state::SessionUi;

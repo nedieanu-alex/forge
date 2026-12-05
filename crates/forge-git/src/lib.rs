@@ -374,23 +374,26 @@ impl Checkpointer {
         let refs = self
             .list_z(
                 repo,
-                &["for-each-ref", "--format=%(refname)", &prefix],
+                &["for-each-ref", "--format=%(refname)%00", &prefix],
                 None,
             )
             .await?;
-        for reference in refs {
-            if reference.starts_with(&prefix) {
-                self.git_ok(
-                    repo,
-                    &[
-                        OsString::from("update-ref"),
-                        OsString::from("-d"),
-                        OsString::from(reference),
-                    ],
-                    None,
-                )
-                .await?;
-            }
+        let commands: String = refs
+            .iter()
+            .map(|reference| reference.trim())
+            .filter(|reference| reference.starts_with(&prefix))
+            .map(|reference| format!("delete {reference}\n"))
+            .collect();
+        if commands.is_empty() {
+            return Ok(());
+        }
+        let args = [OsString::from("update-ref"), OsString::from("--stdin")];
+        let out = self
+            .runner
+            .raw_stdin(repo, &args, None, Some(commands.into_bytes()))
+            .await?;
+        if !out.status.success() {
+            return Err(runner::git_failure(&args, &out));
         }
         Ok(())
     }
