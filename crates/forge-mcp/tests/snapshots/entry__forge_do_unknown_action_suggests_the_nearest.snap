@@ -3,5 +3,5 @@ source: crates/forge-mcp/tests/entry.rs
 expression: text
 ---
 error unknown_action · no action `sesion.create`
-valid: session.create
+valid: session.create, session.update, session.delete
 next: call forge_find to list ids

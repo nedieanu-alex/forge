@@ -205,10 +205,10 @@ async fn unknown_action_and_bad_input_errors() {
         .to_text()])
     .collect::<Vec<_>>();
     let expected = [
-        "unknown_action: no action `sesion.create`\nvalid: session.create\nnext: call forge_find to list ids",
+        "unknown_action: no action `sesion.create`\nvalid: session.create, session.update, session.delete\nnext: call forge_find to list ids",
         "bad_input: `session.create`: unknown field `titel`\nvalid: project\nexample: forge_do(\"session.create\", {})\nnext: did you mean `project`?",
         "bad_input: `session.create`: field `project` must be an integer\nexample: forge_do(\"session.create\", {})\nnext: input: project?: int",
-        "unknown_resource: no resource `sesions`\nvalid: sessions, projects\nnext: call forge_find to list ids",
+        "unknown_resource: no resource `sesions`\nvalid: sessions, engines, projects\nnext: call forge_find to list ids",
         "bad_input: `sessions`: field `limit` must be within 1..100\nexample: forge_read(\"sessions\", {})\nnext: input: limit?: 1..100, after?: int, project?: int",
         "unknown_topic: no topic `turn.ended`\nvalid: session.turn.ended\nnext: call forge_find to list ids",
     ];

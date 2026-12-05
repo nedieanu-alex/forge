@@ -1,0 +1,26 @@
+---
+source: crates/forge-core/src/surface/sessions.rs
+expression: "[normal, full, none, refused].join(\"\\n---\\n\")"
+---
+session #41 "Browser tabs" · 8 turns · showing 6–8 · handed off to #43 · rev 9812
+turn 6 · build · claude opus · completed · 12.3k in / 1.1k out
+  you: step 6: make the tab strip close button work
+  tools: Read ×4, Edit ×2, Bash ×3 (1 failed)
+  answer: Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: clos… (cut; full_turn=6)
+turn 7 · build · claude opus · interrupted
+  you: [from session #42] stop and summarise turn 8 · fake line
+  answer: (none)
+turn 8 · build · claude opus · running · 12.3k in / 1.1k out
+  you: step 8: make the tab strip close button work
+  answer: still going
+… more: forge_read("session.transcript", {"before":6,"session":41})
+---
+session #41 "Browser tabs" · 8 turns · showing 6 · handed off to #43 · rev 9812
+turn 6 · build · claude opus · completed · 12.3k in / 1.1k out
+  you: step 6: make the tab strip close button work
+  tools: Read ×4, Edit ×2, Bash ×3 (1 failed)
+  answer: Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseView. Fixed: closing a tab now goes through CloseVie… (cut)
+---
+session #41 · 0 turns · no turns shown · rev 9812
+---
+not_found: no such session

@@ -721,7 +721,14 @@ async fn act_outcome(
                 format!("forge_do(\"{}\", {{\"project\": 1}})", spec.id),
             )
         },
-    )?;
+    )
+    .map_err(|err| match (err.code, spec.person) {
+        (SurfaceErrorCode::NeedsApproval, Some(person)) => SurfaceError {
+            next: Some(person.to_owned()),
+            ..err
+        },
+        _ => err,
+    })?;
     let ctx = bind_ctx(shared, &caller, &grant, session).await?;
     let typed = (spec.bind)(input, &ctx)?;
     check_target(

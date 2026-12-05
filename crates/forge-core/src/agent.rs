@@ -176,6 +176,28 @@ impl StartTurn {
     pub fn agent(&self) -> Option<&AgentId> {
         self.acp.as_ref().map(|acp| &acp.agent)
     }
+
+    pub fn from_settings(session: SessionId, prompt: String, settings: &SessionSettings) -> Self {
+        let spec = settings.effective_engine_spec();
+        let acp = spec.agent.map(|agent| {
+            settings
+                .acp
+                .clone()
+                .filter(|acp| acp.agent == agent)
+                .unwrap_or_else(|| AcpSelection::new(agent))
+        });
+        StartTurn {
+            session,
+            prompt,
+            mode: settings.mode,
+            engine: spec.engine,
+            model: spec.model,
+            effort: spec.effort,
+            attachments: Vec::new(),
+            approves_plan: None,
+            acp,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
