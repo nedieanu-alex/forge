@@ -723,3 +723,204 @@ fn ide_agent_transcript_scrolls_up_with_the_wheel() {
         "one wheel notch up did not scroll: {bottom} -> {after}"
     );
 }
+
+const NARROW_PANEL: f32 = 340.0;
+const LONG_ERROR: &str = "rejected: Internal: git: fatal: refs/heads/forge/session-0001-build-the-approve-flow-for-the-plan-card-and-the-heads-panel-in-the-ide-mode cannot be locked: G:/Forge/.claude/worktrees/agent-a93ad87e7689aff8d/.git/refs/heads/forge.lock exists\nAnother git process seems to be running in this repository.";
+
+fn layout_state() -> forge_ui::agent::state::AgentState {
+    let mut state = long_session_state();
+    let session = state.ui_for(forge_core::SessionId(1));
+    session.model = TranscriptModel::default();
+    let model = &mut session.model;
+    let mut first = turn_started(1, 1, AgentMode::Build);
+    if let AgentEvent::TurnStarted { prompt, .. } = &mut first {
+        *prompt = "Build the approve flow for the plan card so the lead can sign off every step before the heads start".to_owned();
+    }
+    model.apply_agent(&first);
+    for (index, name) in ["Read a.rs", "Read b.rs", "Read c.rs"].iter().enumerate() {
+        let id = format!("t{index}");
+        model.apply_engine_at(
+            &EngineEvent::ToolCallStarted {
+                id: id.clone(),
+                name: (*name).to_owned(),
+                input_summary: ToolSummary::truncate(""),
+            },
+            100,
+        );
+        model.apply_engine_at(
+            &EngineEvent::ToolCallEnded {
+                id,
+                is_error: false,
+                output_summary: None,
+            },
+            200,
+        );
+    }
+    model.apply_engine_at(
+        &EngineEvent::TextFinal {
+            text: "The daemon is running. It is idle and uses the default engine for every new session you open from the sidebar.\n\n1. **Solve the CAPTCHA yourself** in the browser tab, and I'll carry on from there.\n\nSessions:\n\n- `#1`: running, \"New session\", claude claude-sonnet-5-5.\n".to_owned(),
+        },
+        300,
+    );
+    model.apply_engine_at(
+        &EngineEvent::Error {
+            kind: forge_core::engine::EngineErrorKind::Internal,
+            message: LONG_ERROR.to_owned(),
+            recoverable: false,
+        },
+        310,
+    );
+    model.apply_agent(&completed(1));
+    model.apply_agent(&turn_started(2, 2, AgentMode::Plan));
+    model.apply_engine_at(
+        &EngineEvent::TextFinal {
+            text: "Plan.\n\n1. Run `forge_find` to confirm `session.create` is still available in the daemon API\n2. Wire the Approve button\n".to_owned(),
+        },
+        400,
+    );
+    model.apply_agent(&completed(2));
+    session.last_error = Some(LONG_ERROR.to_owned());
+    state
+}
+
+struct Painted {
+    text: String,
+    rect: Rect,
+}
+
+fn paint_layout(width: f32, height: f32, ide: bool) -> Vec<Painted> {
+    use forge_ui::ide::right::{RightTab, show_right_panel};
+
+    let theme = Theme::forge_dark();
+    let ctx = Context::default();
+    Theme::install_fonts(&ctx);
+    theme.apply(&ctx);
+    let mut state = layout_state();
+    let mut texts = Vec::new();
+    for frame in 0..6 {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))),
+            time: Some(frame as f64 * 0.05),
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(input, |ui| {
+            if ide {
+                let rect = ui.max_rect();
+                let mut tab = RightTab::Agent;
+                show_right_panel(ui, &theme, rect, &mut tab, &mut state, false);
+            } else {
+                let session = state.ui_for(forge_core::SessionId(1));
+                show_transcript(ui, &mut session.model, &mut session.list, &theme);
+            }
+        });
+        full.textures_delta.clear();
+        texts.clear();
+        for clipped in &full.shapes {
+            painted_texts(&clipped.shape, &mut texts);
+        }
+    }
+    texts
+        .into_iter()
+        .filter(|(text, _)| !text.trim().is_empty())
+        .map(|(text, rect)| Painted { text, rect })
+        .collect()
+}
+
+fn find_painted<'a>(texts: &'a [Painted], needle: &str) -> &'a Painted {
+    texts
+        .iter()
+        .find(|painted| painted.text.contains(needle))
+        .unwrap_or_else(|| {
+            let all: Vec<&str> = texts.iter().map(|p| p.text.as_str()).collect();
+            panic!("no `{needle}` painted: {all:?}")
+        })
+}
+
+#[test]
+fn narrow_ide_chat_keeps_every_text_inside_the_panel() {
+    let mut texts = paint_layout(NARROW_PANEL, 1400.0, true);
+    texts.extend(paint_layout(NARROW_PANEL, 420.0, true));
+    for painted in &texts {
+        assert!(
+            painted.rect.right() <= NARROW_PANEL + 0.5,
+            "`{}` runs past the {NARROW_PANEL} px panel: {:?}",
+            painted.text,
+            painted.rect
+        );
+    }
+    find_painted(&texts, "Wire the Approve button");
+}
+
+#[test]
+fn wide_agentic_transcript_keeps_every_text_inside_the_column() {
+    let theme = Theme::forge_dark();
+    let texts = paint_layout(1440.0, 1400.0, false);
+    let column = theme.sizes.transcript_max_width;
+    let left = (1440.0 - column) / 2.0;
+    for painted in &texts {
+        assert!(
+            painted.rect.right() <= left + column + 0.5 && painted.rect.left() >= left - 0.5,
+            "`{}` leaves the {column} px column at x {left}: {:?}",
+            painted.text,
+            painted.rect
+        );
+    }
+}
+
+#[test]
+fn list_item_text_starts_on_the_marker_line_after_a_space() {
+    for (width, ide) in [(NARROW_PANEL, true), (1440.0, false)] {
+        let texts = paint_layout(width, 1400.0, ide);
+        for (marker, first, rest) in [
+            ("1.", "Solve the CAPTCHA", "in the browser tab"),
+            ("•", "#1", ": running"),
+        ] {
+            let marker = texts
+                .iter()
+                .find(|painted| painted.text == marker)
+                .unwrap_or_else(|| panic!("no `{marker}` marker painted"));
+            for needle in [first, rest] {
+                let text = find_painted(&texts, needle);
+                assert!(
+                    text.rect.top() < marker.rect.bottom() - 1.0,
+                    "`{needle}` drops below its marker at width {width}: {:?} vs {:?}",
+                    text.rect,
+                    marker.rect
+                );
+            }
+            let first = find_painted(&texts, first);
+            assert!(
+                first.rect.left() - marker.rect.right() >= 2.0,
+                "no space after the marker at width {width}: {:?} vs {:?}",
+                marker.rect,
+                first.rect
+            );
+        }
+    }
+}
+
+#[test]
+fn long_errors_never_overlap_other_blocks() {
+    for (width, ide) in [(NARROW_PANEL, true), (1440.0, false)] {
+        let texts = paint_layout(width, 1400.0, ide);
+        let is_error = |painted: &Painted| painted.text.contains("rejected: Internal");
+        let errors: Vec<&Painted> = texts.iter().filter(|p| is_error(p)).collect();
+        assert!(!errors.is_empty(), "no error painted at width {width}");
+        for error in &errors {
+            assert!(
+                error.rect.right() <= width + 0.5,
+                "error runs out of the {width} px column: {:?}",
+                error.rect
+            );
+            for other in texts.iter().filter(|p| !is_error(p)) {
+                assert!(
+                    !error.rect.shrink(0.5).intersects(other.rect.shrink(0.5)),
+                    "error {:?} overlaps `{}` {:?} at width {width}",
+                    error.rect,
+                    other.text,
+                    other.rect
+                );
+            }
+        }
+    }
+}
