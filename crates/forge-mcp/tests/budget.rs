@@ -38,9 +38,8 @@ impl ToolBackend for Scoped {
     }
 }
 
-#[tokio::test]
-async fn tools_list_fits_the_token_budget_for_every_turn_kind() {
-    let kinds = [
+fn turn_kinds() -> [(&'static str, McpScope); 6] {
+    [
         (
             "ask/plan",
             McpScope::index_only().with_browser(BrowserAccess::ReadOnly),
@@ -78,8 +77,28 @@ async fn tools_list_fits_the_token_budget_for_every_turn_kind() {
                 .with_browser(BrowserAccess::Full)
                 .with_ui(UiAccess::Drive),
         ),
-    ];
-    for (kind, scope) in kinds {
+    ]
+}
+
+#[tokio::test]
+async fn tools_list_names_do_not_grow_with_the_catalogue() {
+    let mut text = String::new();
+    for (kind, scope) in turn_kinds() {
+        let list = tools_list(&Scoped(scope)).await.expect("tools/list");
+        let names: Vec<&str> = list["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        text.push_str(&format!("{kind}: {}\n", names.join(", ")));
+    }
+    insta::assert_snapshot!(text);
+}
+
+#[tokio::test]
+async fn tools_list_fits_the_token_budget_for_every_turn_kind() {
+    for (kind, scope) in turn_kinds() {
         let list = tools_list(&Scoped(scope)).await.expect("tools/list");
         let bytes = serde_json::to_string(&list).expect("encode").len();
         let tokens = bytes.div_ceil(4);

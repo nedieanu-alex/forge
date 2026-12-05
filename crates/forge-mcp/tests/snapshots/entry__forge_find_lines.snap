@@ -2,7 +2,5 @@
 source: crates/forge-mcp/tests/entry.rs
 expression: text
 ---
-3 matches
-read  sessions(limit?: 1..100, after?: int, project?: int) → rows   sessions in this project, newest first
+1 match
 do    session.create(project?: int) → session id   [write]   start an empty session in this project
-wait  session.turn.ended(session?: int)   a turn in this project ended

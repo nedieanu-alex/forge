@@ -184,7 +184,32 @@ fn find(arguments: Value, scope: McpScope) -> Result<String, String> {
     ))
 }
 
+fn features_text() -> String {
+    let features = catalogue().features();
+    let total: usize = features.iter().map(|f| f.count).sum();
+    let example = features.first().map_or("sessions", |f| f.feature);
+    let mut text = format!(
+        "{total} entries in {} features; add a word, or forge_find(feature=\"{example}\")",
+        features.len()
+    );
+    for feature in &features {
+        text.push_str(&format!(
+            "\n{} ({}): {}",
+            feature.feature,
+            feature.count,
+            feature.first.join(", ")
+        ));
+        if feature.count > feature.first.len() {
+            text.push_str(", …");
+        }
+    }
+    text
+}
+
 fn find_text(query: Option<&str>, feature: Option<&str>, scope: McpScope) -> String {
+    if query.is_none() && feature.is_none() {
+        return features_text();
+    }
     let mut lines = catalogue().find(query, feature);
     if lines.is_empty() {
         return "0 matches\nnext: forge_find() lists everything".to_owned();

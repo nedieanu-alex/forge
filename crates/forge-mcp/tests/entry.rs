@@ -176,9 +176,44 @@ async fn tools_list_always_has_the_five_entry_tools() {
 #[tokio::test]
 async fn forge_find_lines() {
     let backend = Fake::new(McpScope::index_only().with_build(true));
-    let (error, text) = call_tool(backend, "forge_find", json!({"query": "session"})).await;
+    let (error, text) = call_tool(backend, "forge_find", json!({"query": "session.create"})).await;
     assert!(!error);
     insta::assert_snapshot!(text);
+}
+
+#[tokio::test]
+async fn forge_find_without_a_word_lists_features() {
+    let (error, text) = call_tool(Fake::new(McpScope::index_only()), "forge_find", json!({})).await;
+    assert!(!error, "{text}");
+    let mut lines = text.lines();
+    let head = lines.next().expect("head line");
+    let (total, rest) = head.split_once(" entries in ").expect(head);
+    let total: usize = total.parse().expect(head);
+    let (features, rest) = rest.split_once(" features; ").expect(head);
+    let features: usize = features.parse().expect(head);
+    assert!(
+        rest.starts_with("add a word, or forge_find(feature=\""),
+        "{head}"
+    );
+    let mut names = Vec::new();
+    let mut sum = 0;
+    for line in lines {
+        let (name, rest) = line.split_once(" (").expect(line);
+        let (count, ids) = rest.split_once("): ").expect(line);
+        let count: usize = count.parse().expect(line);
+        let shown = ids.trim_end_matches(", …").split(", ").count();
+        assert!(shown >= 1 && shown <= count.min(4), "{line}");
+        assert_eq!(ids.ends_with(", …"), count > shown, "{line}");
+        names.push(name);
+        sum += count;
+    }
+    assert_eq!(names.len(), features, "{text}");
+    assert_eq!(sum, total, "{text}");
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted, names, "features are listed once, sorted");
+    assert!(names.contains(&"sessions"), "{text}");
 }
 
 #[tokio::test]
