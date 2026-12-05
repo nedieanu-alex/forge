@@ -54,6 +54,7 @@ struct ForgeApp {
     webviews: webviews::WebViews,
     views: Option<browser_link::ViewChannel>,
     native_state: (bool, bool),
+    srgb_target: bool,
     #[cfg(feature = "dev-ui-drive")]
     ui_drive: Option<(ui_link::UiLink, ui_link::UiPump)>,
 }
@@ -169,6 +170,10 @@ impl ForgeApp {
 }
 
 impl eframe::App for ForgeApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        self.shell.theme().clear_color(self.srgb_target)
+    }
+
     #[cfg(feature = "dev-ui-drive")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if let Some((_, pump)) = &mut self.ui_drive {
@@ -287,6 +292,7 @@ fn log_adapter(cc: &eframe::CreationContext<'_>) {
         device_type = ?info.device_type,
         driver = %info.driver,
         available = state.available_adapters.len(),
+        surface_format = ?state.target_format,
         "wgpu adapter"
     );
     for other in &state.available_adapters {
@@ -509,6 +515,10 @@ fn run() -> anyhow::Result<ExitCode> {
                 webviews: webviews::WebViews::default(),
                 views,
                 native_state: (false, false),
+                srgb_target: cc
+                    .wgpu_render_state
+                    .as_ref()
+                    .is_some_and(|state| state.target_format.is_srgb()),
                 #[cfg(feature = "dev-ui-drive")]
                 ui_drive: match (&data, screenshot_run, forge_daemon::ui_wire::env_value()) {
                     (Some(data), false, Some(_)) => Some(ui_link::start(data, cc.egui_ctx.clone())),

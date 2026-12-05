@@ -462,6 +462,14 @@ impl Theme {
         ctx.set_fonts(fonts);
     }
 
+    pub fn clear_color(&self, srgb_target: bool) -> [f32; 4] {
+        if srgb_target {
+            egui::Rgba::from(self.colors.bg).to_array()
+        } else {
+            self.colors.bg.to_normalized_gamma_f32()
+        }
+    }
+
     pub fn apply(&self, ctx: &egui::Context) {
         let c = &self.colors;
         let mut v = egui::Visuals::dark();
