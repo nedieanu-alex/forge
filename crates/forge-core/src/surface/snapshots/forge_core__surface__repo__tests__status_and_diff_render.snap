@@ -1,0 +1,35 @@
+---
+source: crates/forge-core/src/surface/repo.rs
+expression: "texts.join(\"\\n---\\n\")"
+---
+repo.status · project 3 · main ↑2 · head 5cde861 · rev 9900
+M. crates/forge-core/src/surface/repo.rs
+.M crates/forge-daemon/src/repo.rs
+R. new.txt (from old.txt)
+?? notes.txt
+UU clash.rs
+---
+repo.status · project 3 · detached ↓3 · head 5cde861 · rev 9900
+clean
+---
+repo.diff · src/lib.rs · unstaged · 2 hunks · rev 9900
+hunk 3f2a9c0d41e7b2a8 @@ -10,6 +10,8 @@ fn main
+ let a = 1;
++let b = 2;
+hunk 0c9d1e2f3a4b5c6d @@ -40,3 +42,4 @@
+-old
++new
+stage one: forge_do("repo.stage", {"path": "src/lib.rs", "hunk": "3f2a9c0d41e7b2a8"})
+---
+repo.diff · src/lib.rs · staged · 1 hunk · rev 9900
+hunk 77aa77aa77aa77aa @@ -1 +1 @@
+-x
++y
+unstage one: forge_do("repo.unstage", {"path": "src/lib.rs", "hunk": "77aa77aa77aa77aa"})
+---
+repo.diff · logo.png · unstaged · 0 hunks · rev 9900
+binary file; no hunks to pick, use repo.stage on the whole path
+---
+repo.branches · project 3 · current main · 2 branches · rev 9900
+  feature/x
+* main
