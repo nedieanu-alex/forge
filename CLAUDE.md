@@ -16,6 +16,7 @@ Read these first, in this order, before any work: `docs/PRODUCT.md`, `docs/ARCHI
 8. **Every bug fix adds a test** that failed before the fix.
 9. **Windows and macOS both.** No platform-specific code without a `#[cfg]` twin or a documented reason. The CI workflow (`windows-latest` + `macos-latest`) is manual-only for now (D26); run it when macOS proof is needed.
 10. **Secrets never leave the Vault.** No secret in logs, prompts, URLs, test fixtures or commits.
+11. **Agents first.** A feature is done only when an agent can use it through the catalogue (`forge-core::surface`, the five entry tools) with tests: its actions, readable state and events, a permission class on every action, named controls with the dangerous ones protected, errors that say what to do next, and a token budget. No feature adds its own top-level agent tools. Plan: `docs/plans/agent-native.md`.
 
 ## How we work
 

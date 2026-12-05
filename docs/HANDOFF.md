@@ -216,3 +216,9 @@ Work through the ROADMAP in order, **one milestone at a time**: plan (`docs/plan
 - Tester side effects to know about: run 1's terminal cargo used the user's `G:\rust` cargo home and touched `G:\rust\cargo\.global-cache` (Forge launched without the Forge env; D40); run 1's `cargo init` under `G:\Forge\.tmp` added a member to Forge's `Cargo.toml` (reverted; `exclude = [".tmp"]` being added). Test agents must launch Forge through `scripts/forge-env`.
 
 Start by reading the docs above. M7 is built: run the post-M7 real-exe checkpoint (codex tester head, at most 3 launches, scratch under `G:\Forge\.tmp`, launch through `scripts/forge-env`), then plan M8 with the `architect` head (`docs/plans/M8-*.md`) and continue. Ask the user how they want the work run (Lead codes directly, subagents in worktrees, or Hydra heads) if that was not already decided.
+
+## Next session (written 2026-12-05)
+
+- AN3/AN4: waves 1 to 3 and the clean-ups are on main; wave 4 (H1 hand-off and fork, C1 compaction), wave 5 (T1, T2) and the docs pass remain. Plan: `docs/plans/AN3-AN4-catalogue.md`. AN5 is skipped by the owner.
+- Owner approved (2026-12-05): the architect writes an agent-side addendum for M8 to M16 (catalogue entries, classes and scopes per milestone; plugins and artifacts add catalogue entries instead of their own tools; amended acceptance criteria). Hard rule 11 in `CLAUDE.md` states the standing rule.
+- Docs pass owes D-rows for: store schema 6 (settings tombstones), the turn-end race fix, AN5 skipped, hard rule 11.
