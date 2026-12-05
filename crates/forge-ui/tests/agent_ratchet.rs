@@ -140,6 +140,39 @@ fn title_bar_controls_have_agent_ids() {
 }
 
 #[test]
+fn tab_strip_controls_are_named_and_close_is_protected() {
+    let mut screen = sample();
+    screen.shell.open_sample_browser();
+    let ids: Vec<u64> = screen
+        .shell
+        .browser_pane()
+        .expect("sample browser")
+        .segment_tabs()
+        .iter()
+        .map(|tab| tab.id.0)
+        .collect();
+    assert!(!ids.is_empty());
+    let tree = screen.tree();
+    for id in ids {
+        let tab = tree
+            .find_author(&format!("browser.tab:{id}"))
+            .unwrap_or_else(|| panic!("missing browser.tab:{id}"));
+        assert!(!tree.mark(tab).protected, "browser.tab:{id}");
+        let close = tree
+            .find_author(&format!("browser.tab.close:{id}"))
+            .unwrap_or_else(|| panic!("missing browser.tab.close:{id}"));
+        assert!(
+            tree.mark(close).protected,
+            "browser.tab.close:{id} must be a person's control"
+        );
+    }
+    let new = tree
+        .find_author("browser.tab.new")
+        .expect("browser.tab.new");
+    assert!(!tree.mark(new).protected);
+}
+
+#[test]
 fn disabled_controls_say_why() {
     let mut screen = sample();
     let tree = screen.tree();

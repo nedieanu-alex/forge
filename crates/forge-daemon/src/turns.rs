@@ -44,6 +44,7 @@ use crate::hub::{EventHub, blocking};
 const DELTA_WINDOW: Duration = Duration::from_millis(100);
 const DELTA_CAP_BYTES: usize = 8 * 1024;
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(6);
+const TURN_TAIL_WAIT: Duration = Duration::from_secs(2);
 
 /// Errors from the turn service. The IPC shell maps these to wire error codes.
 #[derive(Debug, thiserror::Error)]
@@ -802,6 +803,40 @@ impl TurnService {
         })
         .await?;
 
+        let mut session_ended = self.inner.session_ended.subscribe();
+        let mut waited_for_tail = false;
+        loop {
+            let running_turn = {
+                let state = self.inner.state.lock().await;
+                match state.running.get(&start.session) {
+                    Some(RunningState::Running { turn, .. }) => Some(*turn),
+                    Some(RunningState::Claimed { .. }) => {
+                        return Err(TurnError::SessionBusy("session already has a running turn"));
+                    }
+                    None => None,
+                }
+            };
+            let Some(turn) = running_turn else { break };
+            let session = start.session;
+            let ending = blocking(&self.inner.store, move |s| s.turns(session))
+                .await?
+                .iter()
+                .any(|row| row.id == turn && row.ended_ms.is_some());
+            if !ending || waited_for_tail {
+                return Err(TurnError::SessionBusy("session already has a running turn"));
+            }
+            waited_for_tail = true;
+            let _ = tokio::time::timeout(TURN_TAIL_WAIT, async {
+                loop {
+                    match session_ended.recv().await {
+                        Ok(ended) if ended != session => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        _ => break,
+                    }
+                }
+            })
+            .await;
+        }
         {
             let mut state = self.inner.state.lock().await;
             if state.running.contains_key(&start.session) {

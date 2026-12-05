@@ -3,6 +3,7 @@ use forge_core::browser::Control;
 
 use super::toolbar::display_url;
 use super::{BrowserAction, BrowserOutput, BrowserPane, BrowserTabSegment};
+use crate::drive::AgentControl;
 use crate::theme::{Theme, font_regular};
 
 pub fn tab_label<'a>(title: &'a str, url: &'a str) -> &'a str {
@@ -70,6 +71,9 @@ pub fn show_tab_strip(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &
             ui.scope_id().with(("browser_tab", tab.id)),
             Sense::click(),
         );
+        AgentControl::tab(format!("browser.tab:{}", tab.id.0), label.as_str())
+            .selected(active)
+            .attach(ui, &response);
         if response.clicked() {
             pane.selected = Some(tab.id);
         }
@@ -127,6 +131,9 @@ pub fn show_tab_strip(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &
             ui.scope_id().with(("browser_close_tab", tab.id)),
             Sense::click(),
         );
+        AgentControl::button(format!("browser.tab.close:{}", tab.id.0), "Close tab")
+            .protected()
+            .attach(ui, &close);
         if close.hovered() {
             ui.painter().rect_filled(
                 close_rect,
@@ -163,6 +170,7 @@ pub fn show_tab_strip(ui: &mut Ui, theme: &Theme, pane: &mut BrowserPane, out: &
         ui.scope_id().with("browser_new_user_tab"),
         Sense::click(),
     );
+    AgentControl::button("browser.tab.new", "New tab").attach(ui, &plus);
     ui.painter().text(
         plus_rect.center(),
         egui::Align2::CENTER_CENTER,
