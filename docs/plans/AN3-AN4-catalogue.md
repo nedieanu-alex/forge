@@ -356,7 +356,7 @@ CREATE TABLE settings (
 );
 ```
 
-`settings.project_id = 0` is the app layer (a NULL in a composite SQLite primary key would not be unique). `rev` is one counter across the table (`MAX(rev) + 1`), so a project's view revision is `MAX(rev)` over its rows and the app rows. `updated_by` is `user` or `session:<id>`.
+`settings.project_id = 0` is the app layer (a NULL in a composite SQLite primary key would not be unique). `rev` is one counter across the table, kept in the single-row table `settings_counter` so it only goes up (a clear consumes a rev too; `MAX(rev) + 1` would reuse numbers after a clear). A project's view revision is that counter (`Store::settings_rev()`). `updated_by` is `user` or `session:<id>`.
 
 ### 3.4 Daemon (signatures)
 
