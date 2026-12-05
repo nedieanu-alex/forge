@@ -1,0 +1,15 @@
+---
+source: crates/forge-core/src/ledger.rs
+expression: compact
+---
+[forge] this session was compacted: the engine conversation restarted at turn 9.
+ledger rev 7
+goal: Make the terminal keep focus after Enter
+phase: implementing
+next: run cargo nextest -p forge-ui terminal
+decisions:
+- keep focus in TerminalView::show, not in Shell
+questions:
+- should Esc release focus?
+files: crates/forge-ui/src/ide/terminal_view.rs, crates/forge-ui/tests/terminal.rs
+Keep this ledger current with session.ledger.patch.

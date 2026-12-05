@@ -1,0 +1,19 @@
+---
+source: crates/forge-core/src/ledger.rs
+expression: with_ledger
+---
+[forge] hand-off from session #42 "Make the terminal keep focus". You start fresh; this is what it knew.
+ledger rev 7
+goal: Make the terminal keep focus after Enter
+phase: implementing
+next: run cargo nextest -p forge-ui terminal
+decisions:
+- keep focus in TerminalView::show, not in Shell
+questions:
+- should Esc release focus?
+files: crates/forge-ui/src/ide/terminal_view.rs, crates/forge-ui/tests/terminal.rs
+last turns:
+- turn 7 · you: older · answer: older answer
+- turn 8 · you: add a test for Enter · answer: Added terminal_keeps_focus xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx… (cut)
+brief: finish: write the tests
+Keep this ledger current with session.ledger.patch. Read session #42 only if this is not enough: forge_read("session.transcript", {"session": 42}).

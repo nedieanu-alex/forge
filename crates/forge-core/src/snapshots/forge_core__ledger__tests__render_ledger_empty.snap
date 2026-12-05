@@ -1,0 +1,8 @@
+---
+source: crates/forge-core/src/ledger.rs
+expression: "super::render_ledger(&empty, view.updated_ms)"
+---
+ledger · session #42 · rev 7 · updated just now
+goal: (not set)
+phase: (not set)
+next: (not set)

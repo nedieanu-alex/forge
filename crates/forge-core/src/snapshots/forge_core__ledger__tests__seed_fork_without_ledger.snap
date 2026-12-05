@@ -1,0 +1,9 @@
+---
+source: crates/forge-core/src/ledger.rs
+expression: none
+---
+[forge] this session is a fork of session #42. You start fresh; this is what it knew.
+no ledger was kept; the brief and the last turns are all there is
+last turns:
+- turn 8 · you: add a test for Enter · answer: Added terminal_keeps_focus xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx… (cut)
+Keep this ledger current with session.ledger.patch. Read session #42 only if this is not enough: forge_read("session.transcript", {"session": 42}).

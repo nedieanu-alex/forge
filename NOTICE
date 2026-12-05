@@ -1,0 +1,9 @@
+Forge
+Copyright (c) the Forge authors. Forge's own code is proprietary.
+
+This file credits work that inspired parts of Forge. Third-party binaries and patched crates that ship inside the Forge executable are listed in THIRD-PARTY-NOTICES.md.
+
+KiroCrew
+- What: the session ledger behaviour (one small, bounded record per session holding goal, phase, next step, decisions, open questions and files in play, which hands a session over to a fresh one).
+- How it is used: Forge follows that behaviour. The code in `crates/forge-core/src/ledger.rs` is written from scratch; no KiroCrew source is included in Forge.
+- Licence: Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0

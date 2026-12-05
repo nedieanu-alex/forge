@@ -1,0 +1,15 @@
+---
+source: crates/forge-core/src/ledger.rs
+expression: "super::render_ledger(&view, now)"
+---
+ledger · session #42 · rev 7 · updated 3m ago
+goal: Make the terminal keep focus after Enter
+phase: implementing ("plan approved by the user")
+next: run cargo nextest -p forge-ui terminal
+decisions:
+  1. keep focus in TerminalView::show, not in Shell
+questions:
+  1. should Esc release focus?
+files: crates/forge-ui/src/ide/terminal_view.rs, crates/forge-ui/tests/terminal.rs
+tried:
+  1. request_focus in shell.rs - lost on tab switch
