@@ -19,7 +19,7 @@ next: forge_read("session.ledger", {"session": 2}) reads it
 not_found: no session #999
 next: forge_read("sessions") lists this project's sessions
 ---
-needs_grant: project 2 is not this turn's project; the workspace grant is not set up yet; ask the user
+needs_grant: project 2 is not this turn's project; reaching it needs workspace.grant (read or write) on your project, which only the user can set
 ---
 not_found: no session #999
 next: forge_read("sessions") lists this project's sessions
