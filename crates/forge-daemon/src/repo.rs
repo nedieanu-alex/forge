@@ -121,6 +121,7 @@ impl RepoService {
         F: FnOnce(Repo, PathBuf) -> Fut,
         Fut: std::future::Future<Output = Result<RepoOutcome, GitError>>,
     {
+        let actor = crate::surface_wire::current_actor();
         let lock = {
             let mut locks = self.mutation_locks.lock().await;
             Arc::clone(
@@ -130,7 +131,7 @@ impl RepoService {
             )
         };
         let _guard = lock.lock().await;
-        if self.turns.project_busy(project).await {
+        if self.turns.project_busy_except(project, actor).await {
             return Err(RepoError::BusyProject);
         }
         op(self.git.clone(), root).await.map_err(repo_error)
@@ -171,5 +172,151 @@ fn repo_error(err: GitError) -> RepoError {
         GitError::IndexLocked => RepoError::IndexLocked,
         GitError::NotARepo => RepoError::NotARepo,
         other => RepoError::Refused(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use std::path::Path;
+
+    use forge_core::agent::{AgentMode, StartTurn};
+    use forge_core::engine::{Capabilities, EngineEvent, EngineKind};
+    use forge_core::ipc::EngineInfo;
+    use forge_core::ipc_repo::RepoReply;
+    use forge_core::{ProjectId, SessionId};
+    use forge_engines::backend::{BoxFuture, TurnRequest};
+    use forge_paths::fence::ProcessFence;
+    use forge_store::{SqliteStore, Store};
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::BusyCounter;
+    use crate::hub::EventHub;
+    use crate::surface_wire::ACTOR;
+    use crate::turns::{DrivenTurn, TurnDriver, TurnDriverError, TurnInterrupt};
+
+    const CAPS: Capabilities = Capabilities {
+        streaming_text: true,
+        thinking: false,
+        tool_calls: false,
+        usage: true,
+        exact_cost: false,
+        resume: true,
+        plan_usage: false,
+        effort: false,
+    };
+
+    #[derive(Debug)]
+    struct Hold;
+
+    struct Open(mpsc::Sender<EngineEvent>);
+
+    impl TurnInterrupt for Open {
+        fn interrupt(&self) {
+            let _ = self.0.try_send(EngineEvent::Exited {
+                outcome: forge_core::engine::TurnEnd::Interrupted,
+            });
+        }
+    }
+
+    impl TurnDriver for Hold {
+        fn engines<'a>(&'a self) -> BoxFuture<'a, Vec<EngineInfo>> {
+            Box::pin(async {
+                vec![EngineInfo {
+                    kind: EngineKind::Claude,
+                    command: "fake".into(),
+                    installed: true,
+                    version: Some("1".into()),
+                    capabilities: CAPS,
+                    models: Vec::new(),
+                    models_source: None,
+                    model_choices: Vec::new(),
+                    acp: None,
+                }]
+            })
+        }
+
+        fn start_turn<'a>(
+            &'a self,
+            _project: &'a Path,
+            _engine: EngineKind,
+            _req: TurnRequest,
+        ) -> BoxFuture<'a, Result<DrivenTurn, TurnDriverError>> {
+            Box::pin(async {
+                let (tx, rx) = mpsc::channel(4);
+                Ok(DrivenTurn {
+                    events: rx,
+                    interrupt: Arc::new(Open(tx)),
+                })
+            })
+        }
+    }
+
+    fn start(session: SessionId) -> StartTurn {
+        StartTurn {
+            session,
+            prompt: "hold".into(),
+            mode: AgentMode::Build,
+            engine: EngineKind::Claude,
+            model: None,
+            effort: None,
+            attachments: Vec::new(),
+            approves_plan: None,
+            acp: None,
+        }
+    }
+
+    fn busy(reply: &RepoReply) -> bool {
+        matches!(reply.result, Err(RepoError::BusyProject))
+    }
+
+    #[tokio::test]
+    async fn own_turn_does_not_block_own_repo_commit_but_another_session_does() {
+        let base = std::env::current_exe()
+            .expect("test exe")
+            .parent()
+            .expect("deps dir")
+            .join(format!("forge-daemon-repo-actor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).expect("project root");
+        let data = forge_paths::DataDir::from_flag(&base.join("data")).expect("data");
+        let store: Arc<dyn Store> = Arc::new(SqliteStore::open_in_memory().expect("store"));
+        let hub = Arc::new(EventHub::new(Arc::clone(&store), 64));
+        let fence = ProcessFence::for_data(&data).expect("fence");
+        let scratch = data.tmp_dir().expect("tmp").join("git");
+        let checkpointer =
+            forge_git::Checkpointer::new(fence.clone(), scratch.clone()).expect("checkpointer");
+        let turns = TurnService::new(
+            Arc::clone(&store),
+            hub,
+            Arc::new(Hold),
+            checkpointer,
+            BusyCounter::new(),
+        );
+        let repo = RepoService::new(Repo::new(fence, scratch).expect("git"), turns.clone());
+        let project: ProjectId = store.upsert_project(&root, "actor").expect("project").id;
+        let own = store.create_session(project, "own").expect("own").id;
+        let other = store.create_session(project, "other").expect("other").id;
+        let commit = || RepoRequest::Commit {
+            project,
+            message: "agent commit".into(),
+        };
+
+        let own_turn = turns.start_turn(start(own)).await.expect("own turn");
+        assert!(busy(&repo.handle(commit()).await), "no actor: busy");
+        let mine = ACTOR.scope(Some(own), repo.handle(commit())).await;
+        assert!(!busy(&mine), "own turn must not block: {mine:?}");
+        let sibling = ACTOR.scope(Some(other), repo.handle(commit())).await;
+        assert!(busy(&sibling), "another session's turn blocks");
+
+        let other_turn = turns.start_turn(start(other)).await.expect("other turn");
+        let blocked = ACTOR.scope(Some(own), repo.handle(commit())).await;
+        assert!(busy(&blocked), "another session's turn blocks the actor");
+
+        turns.interrupt_turn(own_turn).await;
+        turns.interrupt_turn(other_turn).await;
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
