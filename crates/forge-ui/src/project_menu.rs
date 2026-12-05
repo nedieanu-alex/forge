@@ -9,6 +9,7 @@ use egui::{
 };
 
 use crate::copy;
+use crate::drive::AgentControl;
 use crate::theme::{Theme, font_regular, font_semibold};
 
 /// Total popup width: the canvas card is 340 px minus 16 px of page padding on each side.
@@ -135,14 +136,15 @@ pub fn show(button: &Response, theme: &Theme, recent: &[RecentProject]) {
                 match *entry {
                     Entry::Header(text) => {
                         header(ui, theme, text);
-                        for project in recent.iter().take(MAX_RECENT) {
+                        for (slot, project) in recent.iter().take(MAX_RECENT).enumerate() {
                             let hint = root_hint(&project.root);
                             let state = if project.active {
                                 ItemState::Active
                             } else {
                                 ItemState::Enabled
                             };
-                            let response = item(ui, theme, &project.name, Some(&hint), state);
+                            let id = format!("project.menu.recent:{slot}");
+                            let response = item(ui, theme, &id, &project.name, Some(&hint), state);
                             let response =
                                 response.on_hover_text(project.root.display().to_string());
                             if response.clicked() {
@@ -156,10 +158,10 @@ pub fn show(button: &Response, theme: &Theme, recent: &[RecentProject]) {
                     }
                     Entry::Divider => divider(ui, theme),
                     Entry::Item { label, hint, .. } if index == 1 && any_active => {
-                        item(ui, theme, label, hint, ItemState::Disabled);
+                        item(ui, theme, entry_id(label), label, hint, ItemState::Disabled);
                     }
                     Entry::Item { label, hint, state } => {
-                        if item(ui, theme, label, hint, state).clicked() {
+                        if item(ui, theme, entry_id(label), label, hint, state).clicked() {
                             if label == copy::MENU_OPEN_FOLDER && state == ItemState::Enabled {
                                 OPEN_FOLDER_CLICKED.store(true, Ordering::SeqCst);
                             }
@@ -219,7 +221,25 @@ fn divider(ui: &mut Ui, theme: &Theme) {
     }
 }
 
-fn item(ui: &mut Ui, theme: &Theme, label: &str, hint: Option<&str>, state: ItemState) -> Response {
+fn entry_id(label: &str) -> &'static str {
+    match label {
+        copy::PROJECT_NONE => "project.menu.none",
+        copy::MENU_OPEN_FOLDER => "project.menu.open_folder",
+        copy::MENU_CLONE => "project.menu.clone",
+        copy::MENU_NEW_PROJECT => "project.menu.new",
+        copy::MENU_LINK_SEO => "project.menu.link_seo",
+        _ => "project.menu.item",
+    }
+}
+
+fn item(
+    ui: &mut Ui,
+    theme: &Theme,
+    agent_id: &str,
+    label: &str,
+    hint: Option<&str>,
+    state: ItemState,
+) -> Response {
     let c = theme.colors;
     let t = theme.text;
     let height = (t.dense * t.line + 2.0 * 7.0).round();
@@ -231,6 +251,16 @@ fn item(ui: &mut Ui, theme: &Theme, label: &str, hint: Option<&str>, state: Item
     };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    let reason = if label == copy::PROJECT_NONE {
+        "a project is open"
+    } else {
+        "not built yet"
+    };
+    AgentControl::menu_item(agent_id, label)
+        .enabled(enabled, reason)
+        .selected(state == ItemState::Active)
+        .protected()
+        .attach(ui, &response);
     if !ui.is_rect_visible(rect) {
         return response;
     }

@@ -560,7 +560,7 @@ fn plus_menu(
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::NONE),
             );
-            AgentControl::menu_item("composer.attach", "Attach file…").attach(ui, &attach);
+            AgentControl::menu_item("composer.plus.attach", "Attach file…").attach(ui, &attach);
             if attach.clicked() {
                 output.attach_file = true;
                 egui::Popup::close_all(ui.ctx());
@@ -574,7 +574,7 @@ fn plus_menu(
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::NONE),
             );
-            AgentControl::menu_item("composer.mention", "Mention file").attach(ui, &mention);
+            AgentControl::menu_item("composer.plus.mention", "Mention file").attach(ui, &mention);
             if mention.clicked() {
                 *ui_insert = true;
                 egui::Popup::close_all(ui.ctx());

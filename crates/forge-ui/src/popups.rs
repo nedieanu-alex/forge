@@ -22,6 +22,7 @@ pub fn rewind_dialog(ui: &mut Ui, theme: &Theme, checkpoint: u32) -> DialogChoic
         ConfirmCopy {
             id: "rewind_dialog",
             agent_id: "dialog.rewind.confirm",
+            cancel_agent_id: "dialog.rewind.cancel",
             title: &format!("Rewind files to checkpoint {checkpoint}?"),
             body: "Changes from later turns will be reverted. A snapshot is kept so you can undo.",
             confirm_label: "Rewind",
@@ -36,6 +37,7 @@ pub fn delete_dialog(ui: &mut Ui, theme: &Theme, title: &str) -> DialogChoice {
         ConfirmCopy {
             id: "delete_session_dialog",
             agent_id: "dialog.delete_session.confirm",
+            cancel_agent_id: "dialog.delete_session.cancel",
             title: &format!("Delete “{title}”?"),
             body: "The session and its transcript are removed. Files in the project are untouched.",
             confirm_label: "Delete",
@@ -46,6 +48,7 @@ pub fn delete_dialog(ui: &mut Ui, theme: &Theme, title: &str) -> DialogChoice {
 struct ConfirmCopy<'a> {
     id: &'a str,
     agent_id: &'a str,
+    cancel_agent_id: &'a str,
     title: &'a str,
     body: &'a str,
     confirm_label: &'a str,
@@ -56,6 +59,7 @@ fn confirm_dialog(ui: &mut Ui, theme: &Theme, copy: ConfirmCopy<'_>) -> DialogCh
     let ConfirmCopy {
         id,
         agent_id,
+        cancel_agent_id,
         title,
         body,
         confirm_label,
@@ -119,6 +123,7 @@ fn confirm_dialog(ui: &mut Ui, theme: &Theme, copy: ConfirmCopy<'_>) -> DialogCh
                                 .stroke(Stroke::new(1.0, c.border))
                                 .corner_radius(CornerRadius::same(theme.radii.r8)),
                             );
+                            AgentControl::button(cancel_agent_id, "Cancel").attach(ui, &cancel);
                             if cancel.clicked() {
                                 choice = DialogChoice::Cancelled;
                             }

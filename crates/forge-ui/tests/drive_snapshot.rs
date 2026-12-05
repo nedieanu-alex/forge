@@ -2,10 +2,10 @@
 
 use egui::accesskit::Role;
 use egui::{Context, Id, Pos2, RawInput, Rect, Sense, TextEdit, Ui, vec2};
-use forge_core::ui_drive::{UiError, UiRegion, UiTarget};
+use forge_core::ui_drive::{UiCall, UiError, UiRegion, UiReply, UiRequest, UiTarget};
 use forge_ui::drive::{
-    AgentControl, DEFAULT_MAX_BYTES, DriveContext, Refs, SnapshotArgs, Tree, agent_list,
-    agent_region, marks, snapshot,
+    AgentControl, DEFAULT_MAX_BYTES, DriveContext, HeadlessWindow, Refs, SnapshotArgs, Tree,
+    agent_list, agent_region, marks, snapshot, view_only,
 };
 
 fn input() -> RawInput {
@@ -338,4 +338,183 @@ fn shell_drive_context_has_title_and_no_web_view_by_default() {
     assert_eq!(dctx.project, None);
     assert_eq!(dctx.title, "Forge");
     assert!(dctx.web_views.is_empty());
+}
+
+fn popup_ui(ui: &mut Ui) {
+    ui.scope(|ui| {
+        agent_region(ui, UiRegion::Composer);
+        let button = ui.button("Agent");
+        AgentControl::button("composer.agent", "Agent").attach(ui, &button);
+        egui::Popup::open_id(ui.ctx(), button.id.with("popup"));
+        egui::Popup::menu(&button).show(|ui| {
+            ui.label("Pick one");
+            let claude = ui.button("Claude Code");
+            AgentControl::menu_item("composer.agent.claude", "Claude Code")
+                .selected(true)
+                .attach(ui, &claude);
+            let codex = ui.button("Codex");
+            AgentControl::menu_item("composer.agent.codex", "Codex")
+                .disabled("not installed")
+                .attach(ui, &codex);
+        });
+    });
+}
+
+#[test]
+fn popup_items_are_listed_under_their_button() {
+    let ctx = Context::default();
+    pass(&ctx, popup_ui);
+    let tree = pass(&ctx, popup_ui);
+    let text = snap(&tree, &mut Refs::new(), &SnapshotArgs::default());
+    let lines: Vec<&str> = text.lines().collect();
+    let at = |needle: &str| lines.iter().position(|line| line.contains(needle)).unwrap();
+    let indent = |index: usize| lines[index].len() - lines[index].trim_start().len();
+    let button = at("[composer.agent]");
+    assert!(
+        indent(at("[composer.agent.claude]")) > indent(button),
+        "{text}"
+    );
+    assert!(
+        indent(at("[composer.agent.codex]")) > indent(button),
+        "{text}"
+    );
+    assert!(text.contains("menu_item \"Codex\" disabled: \"not installed\""));
+    assert_eq!(text.matches("\"Agent\"").count(), 1, "{text}");
+}
+
+#[test]
+fn repeated_view_only_siblings_collapse() {
+    let ctx = Context::default();
+    let tree = pass(&ctx, |ui| {
+        ui.scope(|ui| {
+            agent_region(ui, UiRegion::TitleBar);
+            for index in 0..8 {
+                let rect =
+                    Rect::from_min_size(Pos2::new(index as f32 * 20.0, 0.0), vec2(10.0, 10.0));
+                let edge = ui.interact(rect, Id::unique(("edge", index)), Sense::drag());
+                view_only(ui, &edge, "window edge");
+            }
+            let other = ui.interact(
+                Rect::from_min_size(Pos2::new(0.0, 40.0), vec2(10.0, 10.0)),
+                Id::unique("gutter"),
+                Sense::drag(),
+            );
+            view_only(ui, &other, "gutter");
+        });
+    });
+    let text = snap(&tree, &mut Refs::new(), &SnapshotArgs::default());
+    assert_eq!(text.matches("window edge").count(), 1, "{text}");
+    assert!(text.contains("    view \"window edge\" ×8\n"), "{text}");
+    assert!(text.contains("    view \"gutter\" [n"), "{text}");
+}
+
+#[test]
+fn agent_picker_items_show_after_clicking_composer_agent() {
+    let mut window = HeadlessWindow::sample();
+    click(&mut window, "composer.agent");
+    let hydra = composer_snapshot(&mut window);
+    assert_under_chip(
+        &hydra,
+        &["composer.agent.tab.single", "composer.agent.tab.hydra"],
+    );
+    assert!(hydra.contains("[composer.pair."), "{hydra}");
+
+    click(&mut window, "composer.agent.tab.single");
+    let single = composer_snapshot(&mut window);
+    assert_under_chip(
+        &single,
+        &[
+            "composer.agent.claude",
+            "composer.agent.more",
+            "composer.model.default",
+        ],
+    );
+    assert!(single.contains("[composer.effort."), "{single}");
+
+    click(&mut window, "composer.agent.more");
+    let more = composer_snapshot(&mut window);
+    assert_under_chip(&more, &["composer.agent.add.open"]);
+}
+
+fn click(window: &mut HeadlessWindow, id: &str) {
+    let request = UiRequest::Click {
+        target: target(id),
+        double: false,
+        secondary: false,
+    };
+    let reply = window.call(UiCall {
+        project: None,
+        request,
+    });
+    assert!(matches!(reply, Ok(UiReply::Acted(_))), "{id}: {reply:?}");
+}
+
+fn composer_snapshot(window: &mut HeadlessWindow) -> String {
+    let request = UiRequest::Snapshot {
+        root: Some(target("composer")),
+        depth: None,
+        interactive_only: true,
+    };
+    match window.call(UiCall {
+        project: None,
+        request,
+    }) {
+        Ok(UiReply::Snapshot { text, .. }) => text,
+        other => panic!("expected a snapshot, got {other:?}"),
+    }
+}
+
+fn assert_under_chip(text: &str, ids: &[&str]) {
+    let lines: Vec<&str> = text.lines().collect();
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let chip = lines
+        .iter()
+        .find(|line| line.ends_with("[composer.agent]"))
+        .unwrap_or_else(|| panic!("no agent chip in\n{text}"));
+    for id in ids {
+        let line = lines
+            .iter()
+            .find(|line| line.ends_with(&format!("[{id}]")))
+            .unwrap_or_else(|| panic!("missing {id} in\n{text}"));
+        assert!(
+            indent(line) > indent(chip),
+            "{id} is not under the chip\n{text}"
+        );
+    }
+}
+
+#[test]
+fn plan_approve_is_protected() {
+    let mut window = HeadlessWindow::sample();
+    let UiReply::Snapshot { text, .. } = window
+        .call(UiCall {
+            project: None,
+            request: UiRequest::Snapshot {
+                root: None,
+                depth: None,
+                interactive_only: true,
+            },
+        })
+        .expect("snapshot")
+    else {
+        panic!("expected a snapshot");
+    };
+    let line = text
+        .lines()
+        .find(|line| line.contains("[plan.approve:"))
+        .unwrap_or_else(|| panic!("no plan card in\n{text}"));
+    assert!(line.contains(" protected "), "{line}");
+    let tag = line.rsplit_once('[').unwrap().1.trim_end_matches(']');
+    let refused = window.call(UiCall {
+        project: None,
+        request: UiRequest::Click {
+            target: target(tag),
+            double: false,
+            secondary: false,
+        },
+    });
+    assert!(
+        matches!(&refused, Err(UiError::Protected { what }) if what == tag),
+        "{refused:?}"
+    );
 }

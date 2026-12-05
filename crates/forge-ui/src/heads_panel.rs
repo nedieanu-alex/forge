@@ -6,6 +6,7 @@ use forge_core::SessionId;
 use forge_core::hydra::{HeadCall, HeadId, HeadPhase};
 
 use crate::agent::state::AgentState;
+use crate::drive::AgentControl;
 use crate::heads::lines::HeadLineKind;
 use crate::heads::model::{HeadUi, HeadsModel, head_display_name};
 use crate::theme::{Theme, font_regular, font_semibold};
@@ -135,9 +136,16 @@ fn role_chip(ui: &mut Ui, theme: &Theme, role: &str) {
         });
 }
 
-fn small_button(ui: &mut Ui, theme: &Theme, label: &str, enabled: bool) -> egui::Response {
+fn small_button(
+    ui: &mut Ui,
+    theme: &Theme,
+    agent_id: String,
+    label: &str,
+    off: Option<&str>,
+) -> egui::Response {
     let c = theme.colors;
-    ui.add_enabled(
+    let enabled = off.is_none();
+    let response = ui.add_enabled(
         enabled,
         egui::Button::new(
             RichText::new(label)
@@ -148,7 +156,11 @@ fn small_button(ui: &mut Ui, theme: &Theme, label: &str, enabled: bool) -> egui:
         .stroke(Stroke::new(1.0, c.border_strong))
         .corner_radius(CornerRadius::same(theme.radii.r7))
         .min_size(vec2(0.0, 24.0)),
-    )
+    );
+    AgentControl::button(agent_id, label)
+        .enabled(enabled, off.unwrap_or_default())
+        .attach(ui, &response);
+    response
 }
 
 fn state_sentence(phase: HeadPhase) -> Option<&'static str> {
@@ -301,6 +313,7 @@ fn head_card(
             Stroke::new(1.0, c.border),
         );
         ui.add_space(5.0);
+        let hid = head.row.id.0;
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -311,7 +324,15 @@ fn head_card(
             } else {
                 "❚❚ Interrupt"
             };
-            if small_button(ui, theme, interrupt_label, running || paused).clicked() {
+            let (interrupt_id, interrupt_off) = if paused {
+                (format!("head.resume:{hid}"), None)
+            } else {
+                (
+                    format!("head.stop:{hid}"),
+                    (!running).then_some("the head is not running"),
+                )
+            };
+            if small_button(ui, theme, interrupt_id, interrupt_label, interrupt_off).clicked() {
                 if running {
                     actions.push(HeadsAction::Interrupt {
                         lead,
@@ -323,10 +344,19 @@ fn head_card(
                     head.message_open = true;
                 }
             }
-            if small_button(ui, theme, "Message", !dimmed).clicked() {
+            let message_off = dimmed.then_some("the head is closed");
+            if small_button(
+                ui,
+                theme,
+                format!("head.message:{hid}"),
+                "Message",
+                message_off,
+            )
+            .clicked()
+            {
                 head.message_open = !head.message_open;
             }
-            if small_button(ui, theme, "Diff", true).clicked() {
+            if small_button(ui, theme, format!("head.diff:{hid}"), "Diff", None).clicked() {
                 actions.push(HeadsAction::Diff {
                     lead,
                     head: head.row.id,
@@ -334,7 +364,13 @@ fn head_card(
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(10.0);
-                if small_button(ui, theme, "Open ↗", head.row.branch.is_some()).clicked() {
+                let open_off = head
+                    .row
+                    .branch
+                    .is_none()
+                    .then_some("the head has no branch yet");
+                if small_button(ui, theme, format!("head.open:{hid}"), "Open ↗", open_off).clicked()
+                {
                     actions.push(HeadsAction::Open {
                         lead,
                         head: head.row.id,
@@ -351,10 +387,14 @@ fn head_card(
                     .desired_width(width)
                     .font(font_regular(theme.text.small));
                 let response = ui.add(edit);
+                AgentControl::text_input(format!("head.message.text:{hid}"), "Message this head")
+                    .attach(ui, &response);
                 let enter =
                     response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
                 let can_send = !head.message_draft.trim().is_empty();
-                if small_button(ui, theme, "Send", can_send).clicked() || (enter && can_send) {
+                let send_off = (!can_send).then_some("type a message first");
+                let send = small_button(ui, theme, format!("head.send:{hid}"), "Send", send_off);
+                if send.clicked() || (enter && can_send) {
                     actions.push(HeadsAction::Send {
                         lead,
                         head: head.row.id,

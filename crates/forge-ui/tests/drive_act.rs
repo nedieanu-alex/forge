@@ -102,6 +102,10 @@ fn click_by_agent_id_is_a_real_pointer_click() {
 #[test]
 fn click_on_the_sample_shell_by_ref() {
     let mut hw = HeadlessWindow::sample();
+    hw.shell_mut()
+        .set_layout_mode(forge_ui::ide::LayoutMode::Ide);
+    hw.frame(Vec::new());
+    hw.frame(Vec::new());
     let text = match hw.call(call(UiRequest::Snapshot {
         root: None,
         depth: None,
@@ -115,7 +119,10 @@ fn click_on_the_sample_shell_by_ref() {
     };
     let line = text
         .lines()
-        .find(|line| line.trim_start().starts_with("button ") && line.contains("[n"))
+        .find(|line| {
+            let line = line.trim_start();
+            (line.starts_with("button ") || line.starts_with("link ")) && line.contains("[n")
+        })
         .unwrap_or_else(|| panic!("no unnamed button in\n{text}"));
     let reference = line
         .rsplit_once('[')
